@@ -18,6 +18,9 @@ contextBridge.exposeInMainWorld('api', {
   viewSource: (id) => ipcRenderer.invoke('tabs:viewSource', id),
   reopenClosedTab: () => ipcRenderer.invoke('tabs:reopenClosed'),
   reorderTabs: (orderedIds) => ipcRenderer.send('tabs:reorder', orderedIds),
+  // tab tear-off: drag a tab out of the strip and release it below the
+  // toolbar — it moves into a new window placed at the cursor's position
+  detachTab: (id) => ipcRenderer.invoke('tabs:detach', id),
 
   // navigation
   navigate: (id, url) => ipcRenderer.invoke('nav:go', { id, url }),
@@ -101,5 +104,16 @@ contextBridge.exposeInMainWorld('api', {
     const listener = () => callback();
     ipcRenderer.on('bookmark:toggle-request', listener);
     return () => ipcRenderer.removeListener('bookmark:toggle-request', listener);
-  }
+  },
+
+  // save-password bar: main.js pushes a prompt after a login form was
+  // submitted on the active tab. The payload carries ONLY the host, the
+  // username and the mode (save/update) — the password never crosses IPC
+  // to this overlay; the answer is fire-and-forget, validated in main.
+  onPwPrompt: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('pw:prompt', listener);
+    return () => ipcRenderer.removeListener('pw:prompt', listener);
+  },
+  respondPasswordPrompt: (action) => ipcRenderer.send('pw:prompt-respond', action)
 });

@@ -108,6 +108,7 @@
   .tab.active { background: var(--bg); color: var(--text); }
   .tab.pinned { min-width: 32px; max-width: 32px; padding: 0; justify-content: center; }
   .tab.tab-dragging { opacity: 0.5; cursor: grabbing; }
+  .tab.tab-detaching { opacity: 0.35; outline: 1px dashed currentColor; cursor: grabbing; }
   .tab .tab-monogram {
     display: none;
     width: 16px; height: 16px; border-radius: 4px; flex-shrink: 0;
@@ -313,6 +314,31 @@
   .bm-editor-actions button:hover { background: var(--hover); }
   .bm-editor-actions button.primary { background: var(--accent); color: #fff; }
   .bm-editor-actions button.primary:hover { background: var(--accent); filter: brightness(1.1); }
+
+  /* =============== save-password bar =============== */
+  /* A slim decision bar under the toolbar, shown while a login was submitted
+     on the active tab and main.js is waiting for an answer. It reserves
+     overlay height exactly like a floating menu (growToFit), but — unlike a
+     menu — it deliberately survives page clicks: it is a decision the user
+     must answer, not something to lose by clicking the page. */
+  #pwBar {
+    position: fixed; left: 0; right: 0; z-index: 9997;
+    display: none; align-items: center; gap: 10px;
+    padding: 8px 14px; background: var(--bg); border-bottom: 1px solid var(--border);
+    box-shadow: 0 4px 18px rgba(0,0,0,0.14);
+    font-size: 12px; color: var(--text);
+  }
+  #pwBar.show { display: flex; }
+  #pwBar > svg { width: 15px; height: 15px; flex-shrink: 0; color: var(--text-dim); }
+  #pwBarText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #pwBarText b { font-weight: 600; }
+  #pwBar button { border: none; border-radius: 6px; padding: 5px 12px; font-size: 12px; cursor: pointer; flex-shrink: 0; }
+  #pwSave { background: var(--accent); color: #fff; }
+  #pwSave:hover { filter: brightness(1.08); }
+  #pwNever { background: transparent; color: var(--text-dim); }
+  #pwNever:hover { background: var(--hover); color: var(--text); }
+  #pwDismiss { background: transparent; color: var(--text-dim); padding: 5px 8px; font-size: 13px; }
+  #pwDismiss:hover { background: var(--hover); color: var(--text); }
 </style>
 </head>
 <body>
@@ -362,6 +388,7 @@
     <div class="menu-item" id="menuBookmarks"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><polygon points="12 3 14.9 9.3 21.8 10 16.5 14.6 18 21.4 12 17.8 6 21.4 7.5 14.6 2.2 10 9.1 9.3"/></svg></span><span class="mi-label">Bookmarks</span></div>
     <div class="menu-item" id="menuHistory"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><polyline points="12 7.5 12 12 15.5 14"/></svg></span><span class="mi-label">History</span></div>
     <div class="menu-item" id="menuDownloads"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><polyline points="7.5 10 12 14.5 16.5 10"/><path d="M5 19h14"/></svg></span><span class="mi-label">Downloads</span></div>
+    <div class="menu-item" id="menuPasswords"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15.5" r="4.5"/><path d="M11.3 12.2 20 3.5"/><path d="m16.5 7 2.6 2.6"/></svg></span><span class="mi-label">Passwords</span></div>
     <div class="menu-item" id="menuApps"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.2"/></svg></span><span class="mi-label">Apps</span></div>
     <div class="menu-divider"></div>
     <div class="menu-item" id="menuFind"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><line x1="20" y1="20" x2="15.3" y2="15.3"/></svg></span><span class="mi-label">Find in page</span><span class="mi-shortcut">Ctrl+F</span></div>
@@ -406,6 +433,14 @@
       <button id="bmEditCancel">Cancel</button>
       <button id="bmEditSave" class="primary">Save</button>
     </div>
+  </div>
+
+  <div id="pwBar">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15.5" r="4.5"/><path d="M11.3 12.2 20 3.5"/><path d="m16.5 7 2.6 2.6"/></svg>
+    <span id="pwBarText"><span id="pwBarVerb">Save password for</span> <b id="pwBarHost"></b><span id="pwBarUser"></span>?</span>
+    <button id="pwSave">Save</button>
+    <button id="pwNever">Never</button>
+    <button id="pwDismiss" title="Dismiss">&#10005;</button>
   </div>
 
 <script>
@@ -493,6 +528,7 @@
   var tabDrag = null; // { id, startX, startY, dragging, pinned, el }
   var suppressNextTabClick = false;
   var TAB_DRAG_THRESHOLD = 5;
+  var TAB_DETACH_DROP = 36; // px below the toolbar edge before a drag means "tear off"
 
   function ensureTabElement(tab) {
     var el = tabElById[tab.id];
@@ -656,6 +692,16 @@
       tabDrag.dragging = true;
       tabDrag.el.classList.add('tab-dragging');
     }
+    // Tab tear-off: dragging a tab clearly BELOW the toolbar arms the detach
+    // gesture — the overlay's viewport is the toolbar strip itself, so any
+    // point past its bottom edge is outside the tab row entirely. The flag
+    // dims the tab so releasing there visibly moves it to a new window;
+    // dragging back up into the strip disarms it and reordering resumes.
+    var detaching = e.clientY > document.documentElement.clientHeight + TAB_DETACH_DROP;
+    if (detaching !== tabDrag.detaching) {
+      tabDrag.detaching = detaching;
+      tabDrag.el.classList.toggle('tab-detaching', detaching);
+    }
     var overEl = document.elementFromPoint(e.clientX, e.clientY);
     var overTab = overEl ? overEl.closest('.tab') : null;
     if (!overTab || overTab === tabDrag.el) return;
@@ -669,9 +715,17 @@
     if (!tabDrag) return;
     if (tabDrag.dragging) {
       tabDrag.el.classList.remove('tab-dragging');
+      tabDrag.el.classList.remove('tab-detaching');
       suppressNextTabClick = true;
-      var orderedIds = Array.prototype.map.call(tabstrip.children, function (child) { return child.dataset.tabId; });
-      window.api.reorderTabs(orderedIds);
+      if (tabDrag.detaching) {
+        // Released below the toolbar: the tab moves to its own new window.
+        // No reorder call — main.js removes the tab from this window and the
+        // next state push rebuilds the strip without it.
+        window.api.detachTab(tabDrag.id);
+      } else {
+        var orderedIds = Array.prototype.map.call(tabstrip.children, function (child) { return child.dataset.tabId; });
+        window.api.reorderTabs(orderedIds);
+      }
     }
     tabDrag = null;
   });
@@ -861,6 +915,20 @@
     else window.api.addBookmark(active.url, active.title, active.favicon);
   });
 
+  // Clicking the address bar grabs the whole URL, the way desktop browsers
+  // do: the first click selects everything so typing replaces it, while a
+  // click into an already-focused bar just places the caret normally (and
+  // never wipes a sub-selection the user is dragging out). Ctrl+L keeps its
+  // own select-all via focus-urlbar.
+  var urlbarFocusedBeforeClick = false;
+  urlbar.addEventListener('mousedown', function () {
+    urlbarFocusedBeforeClick = document.activeElement === urlbar;
+  });
+  urlbar.addEventListener('click', function () {
+    if (urlbarFocusedBeforeClick) return;
+    if (urlbar.selectionStart !== urlbar.selectionEnd) return;
+    urlbar.select();
+  });
   urlbar.addEventListener('focus', function () { editingUrl = true; });
   urlbar.addEventListener('blur', function () { editingUrl = false; renderToolbarState(); });
   urlbar.addEventListener('keydown', function (e) {
@@ -882,7 +950,7 @@
   // floating UI below that edge needs to temporarily grow the overlay's
   // bounds first, or it gets clipped.
   function shrinkOverlayIfIdle() {
-    if (!anyMenuOpen() && !findBar.classList.contains('show')) window.api.setOverlayExtra(0);
+    if (!anyMenuOpen() && !findBar.classList.contains('show') && !pwBar.classList.contains('show')) window.api.setOverlayExtra(0);
   }
   function closeAllMenus() {
     menuDropdown.classList.remove('show');
@@ -970,6 +1038,7 @@
   document.getElementById('menuBookmarks').addEventListener('click', function () { window.api.createTab('daybreak://bookmarks'); closeAllMenus(); });
   document.getElementById('menuHistory').addEventListener('click', function () { window.api.createTab('daybreak://history'); closeAllMenus(); });
   document.getElementById('menuDownloads').addEventListener('click', function () { window.api.createTab('daybreak://downloads'); closeAllMenus(); });
+  document.getElementById('menuPasswords').addEventListener('click', function () { window.api.createTab('daybreak://passwords'); closeAllMenus(); });
   document.getElementById('menuApps').addEventListener('click', function () { window.api.createTab('daybreak://apps'); closeAllMenus(); });
   document.getElementById('menuPerformance').addEventListener('click', function () { window.api.createTab('daybreak://performance'); closeAllMenus(); });
   document.getElementById('menuReopen').addEventListener('click', function () { window.api.reopenClosedTab(); closeAllMenus(); });
@@ -1076,6 +1145,42 @@
   });
   bmEditUrl.addEventListener('keydown', function (e) {
     if (e.key === 'Enter') { e.preventDefault(); saveBmEditor(); }
+  });
+
+  // ---- save-password bar ----
+  // main.js pushes a prompt after a login form was submitted on the active
+  // tab. The payload only ever carries the host, the username and the mode
+  // (save/update) — the password itself never crosses IPC to this overlay;
+  // Save/Never/Dismiss just name a choice and main.js does the (validated)
+  // work from the copy it kept to itself. Positioned right below the
+  // toolbar, with the overlay's extra height reserved for it like any other
+  // floating UI.
+  var pwBar = document.getElementById('pwBar');
+  var chromeEl = document.getElementById('chrome');
+  function hidePwBar() {
+    pwBar.classList.remove('show');
+    shrinkOverlayIfIdle();
+  }
+  window.api.onPwPrompt(function (p) {
+    if (!p) { hidePwBar(); return; }
+    document.getElementById('pwBarVerb').textContent = p.mode === 'update' ? 'Update password for' : 'Save password for';
+    document.getElementById('pwBarHost').textContent = p.host || '';
+    document.getElementById('pwBarUser').textContent = p.username ? ' (' + p.username + ')' : '';
+    pwBar.style.top = Math.round(chromeEl.getBoundingClientRect().bottom) + 'px';
+    pwBar.classList.add('show');
+    growToFit(pwBar);
+  });
+  document.getElementById('pwSave').addEventListener('click', function () {
+    window.api.respondPasswordPrompt('save');
+    hidePwBar();
+  });
+  document.getElementById('pwNever').addEventListener('click', function () {
+    window.api.respondPasswordPrompt('never');
+    hidePwBar();
+  });
+  document.getElementById('pwDismiss').addEventListener('click', function () {
+    window.api.respondPasswordPrompt('dismiss');
+    hidePwBar();
   });
 
   // Clicking the PAGE (outside the overlay's toolbar area) never reaches

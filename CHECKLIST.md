@@ -39,7 +39,8 @@ on a build that could not even boot.
 - [ ] P6. IPC cross-check: every `ipcRenderer.invoke(...)` / `send(...)` channel used by `preload.js` and `tab-preload.js` has a matching `ipcMain.handle(...)` or `ipcMain.on(...)` in `main.js` — the exact bug class that once left the list pages stuck on "Loading…" forever.
 - [ ] P7. Bridge cross-check: every `window.internalAPI.x(...)` call inside the generated pages is exposed by `tab-preload.js`, and every `window.api.x(...)` call in `index.html` is exposed by `preload.js`.
 - [ ] P8. Defaults and handlers are in place: `settings.json` defaults include the New Tab tile preferences (`hiddenTiles`, `tileOrder`), and `main.js` registers `data:export`, `data:import`, `tiles:hide`, `tiles:restore`, `tiles:order`.
-- [ ] P9. Structure check: bookmarks, history, downloads, apps, performance, about, view-source and the error pages all render the shared sidebar (search box where there is a list to filter, page links, section cards); Settings renders its own section sidebar; the New Tab page and `2FA.html` contain no sidebar markup.
+- [ ] P9. Structure check: bookmarks, history, downloads, passwords, apps, performance, about, view-source and the error pages all render the shared sidebar (search box where there is a list to filter, page links, section cards); Settings renders its own section sidebar; the New Tab page and `2FA.html` contain no sidebar markup.
+- [ ] P10. Password manager wiring: `safeStorage` + `passwords.json` + capture/prompt/fill present in `main.js`; the login-capture relay present in `tab-preload.js` (http(s) pages only); the save bar + menu entry present in the overlay; `daybreak://passwords` renders and every `pw:*` handler is registered; the page's list pipeline never touches raw passwords.
 
 ---
 
@@ -63,6 +64,7 @@ on a build that could not even boot.
 - [ ] T8. Open more tabs than fit and wheel-scroll the strip; a newly opened tab scrolls into view.
 - [ ] T9. `Ctrl+Shift+T` reopens the last closed tab at its last URL; 25-entry memory holds several in a row.
 - [ ] T10. Right-click a tab — menu items (close, close others, pin, mute, duplicate) all act on the right tab.
+- [ ] T11. Drag a tab downward out of the strip and release it below the toolbar — it tears off into its own window near the drop point; the source window keeps its remaining tabs; dragging the LAST tab out closes the emptied source window; a private tab detaches into a private window; dragging back up into the strip reorders instead of detaching.
 
 ## 3. Address bar and navigation (NAV)
 
@@ -73,6 +75,7 @@ on a build that could not even boot.
 - [ ] N5. Toolbar Reload / `Ctrl+R` reloads the committed URL, not a pending one.
 - [ ] N6. The address bar always shows the current page's URL, including after a failed load (see section 8).
 - [ ] N7. Typing a `daybreak://` page name in the address bar opens that internal page.
+- [ ] N8. Click the address bar — the whole URL selects at once (typing replaces it); click again while it is focused — the caret places where you clicked, so selecting part of the URL by hand works; `Ctrl+L` still selects everything.
 
 ## 4. Bookmarks bar (B)
 
@@ -202,6 +205,7 @@ About Daybreak.
 - [ ] G8. There is no Save button — flipping a toggle, picking an engine or editing the homepage applies at once in every open window and survives **restart**; a failed save shows a toast instead of failing silently.
 - [ ] G9. The destructive rows (Delete browsing history, Clear list under Downloads) ask for confirmation first, then update the History / Downloads pages; "Open page" opens `daybreak://downloads` as a new tab inside Daybreak.
 - [ ] G10. The About Daybreak section shows the real version and Electron / Chromium / Node lines, and the developer / organization / source-code links match the size of the surrounding text and open inside Daybreak only (the source-code link is labeled "Daybreak", same URL as before).
+- [ ] G11. The Privacy and security section has the "Offer to save passwords" toggle (persists across **restart**) and a "Saved passwords" row whose Open page button opens `daybreak://passwords` in a new tab.
 
 ## 18. Menus and floating UI (MENU)
 
@@ -241,17 +245,34 @@ About Daybreak.
 
 - [ ] PK1. `npm run pack` — unpacked build lands in `dist/` and launches with the same behavior as source.
 - [ ] PK2. `npm run dist` — installer for the current platform builds cleanly; the Windows installer's publisher metadata reads **WhiteDragon Software**.
-- [ ] PK3. The packaged app keeps its userData (bookmarks, history, settings) between runs of the packaged build.
+- [ ] PK3. The packaged app keeps its userData (bookmarks, history, settings, passwords) between runs of the packaged build.
+
+## 23. Password manager (PW)
+
+- [ ] PM1. Sign in on any website with a login form — a bar appears under the toolbar: "Save password for <site> (username)?". It never shows the password.
+- [ ] PM2. Save — the bar disappears; the login is on `daybreak://passwords` (site, username, masked password) and survives **restart**.
+- [ ] PM3. Sign in again with the exact same credentials — no bar appears. Change the password for the same username — the bar says "Update password for …" and saving replaces the stored one.
+- [ ] PM4. Never — the bar retires and that site never prompts again; it is listed under "Never save" on the Passwords page, and "Allow again" restores prompting.
+- [ ] PM5. Dismiss — nothing is stored; navigating to a different site removes an unanswered bar, while the same-site hop after a login POST keeps it.
+- [ ] PM6. Right-click a field on the site — "Fill password — username" entries fill both fields (username only if it was empty); works after a **restart**.
+- [ ] PM7. On the Passwords page: Show reveals the real password (Hide restores the dots), Copy puts the password on the clipboard, Edit changes username/password, Delete (with confirm) removes one entry, "Delete all" (with confirm) empties the list.
+- [ ] PM8. "Add password" — a bare domain like `example.com` is normalized to `https://example.com`; non-http(s) sites are rejected with a toast.
+- [ ] PM9. The sidebar search box filters both cards on the Passwords page; `Escape` clears it.
+- [ ] PM10. Turning "Offer to save passwords" off in Settings stops the bar until it is turned back on (persists across **restart**).
+- [ ] PM11. The Passwords page is reachable from the main menu, the sidebar of every internal page, and `daybreak://passwords` typed in the address bar; passwords are only ever written under the sending user's OS credential store — on a system without one the page shows a warning banner instead of saving.
 
 ---
 
 ## Test-run log
 
 One line per delivered version. Pre-flight = section 0; Manual = sections
-1–22 (run by the user on a desktop). "Regression rows" lists any row that
+1–23 (run by the user on a desktop). "Regression rows" lists any row that
 failed and was fixed before delivery.
 
 | Version | Date | Pre-flight (assistant, terminal) | Manual (desktop) | Regression rows |
 |---|---|---|---|---|
-| 1.2.0 | 2026-11-18 | PASS — P1–P8 all green (4 files syntax-clean; package.json identity fields OK; all 9 page generators render incl. the rebuilt settings page, About contains both credit links with `data-ext`; IPC + bridge cross-checks clean; tile prefs + export/import handlers registered). GUI rows cannot run in the sandbox — desktop pass pending. | desktop finding on the first try: About page shows "Version 1.2.0 / Electron 45.2.3" and the Developer / Organization / Source code credit rows | C2/C3: the About page rendered "Developer: [object Object]" with no Organization row because the new `package.json` was applied while `pages.js` stayed on the old copy (the old template interpolates the author object raw, and the old page has no credit click wiring). Fixed by delivering `pages.js` in full and hardening the credit script: if the tab bridge lacks the open-tab call, the credit opens in the current tab inside Daybreak instead of doing nothing. Also: an interim version bump to 1.2.1 was reverted — the credits and checklist work ships as part of 1.2.0. Settings redesign re-verified after the rebuild (P3 render + P7 bridge cross-check). |
-| 1.2.0 | 2026-11-22 | PASS — P1–P9 all green (4 files syntax-clean; all 9 generators render; P9 confirms the shared sidebar on bookmarks / history / downloads / apps / performance / about / view-source / error, the section sidebar on Settings, and no sidebar on New Tab or `2FA.html`; export/import + tiles wiring intact; About credits present with 3 `data-ext` anchors; IPC + bridge cross-checks clean). Visual spot-check of the rendered pages done in a headless browser (sidebar, cards, search filtering, credit sizing). GUI rows cannot run in the sandbox — desktop pass pending. | desktop pass pending | none — this pass only moved the internal pages (except New Tab and the 2FA app) onto the shared sidebar structure, sized the About credit rows to the surrounding text, relabeled the source-code link "Daybreak", and condensed the 1.2.0 changelog; preflight was extended with the P9 structure check. |
+| 1.3.0 | 2026-11-18 | PASS — P1–P8 all green (4 files syntax-clean; package.json identity fields OK; all 9 page generators render incl. the rebuilt settings page, About contains both credit links with `data-ext`; IPC + bridge cross-checks clean; tile prefs + export/import handlers registered). GUI rows cannot run in the sandbox — desktop pass pending. | desktop finding on the first try: About page shows "Version 1.2.0 / Electron 45.2.3" — the version package.json carried at the time; the page reads it live, so it followed every later bump, including the 1.3.0 renumber — plus the Developer / Organization / Source code credit rows | C2/C3: the About page rendered "Developer: [object Object]" with no Organization row because the new `package.json` was applied while `pages.js` stayed on the old copy (the old template interpolates the author object raw, and the old page has no credit click wiring). Fixed by delivering `pages.js` in full and hardening the credit script: if the tab bridge lacks the open-tab call, the credit opens in the current tab inside Daybreak instead of doing nothing. Also: an interim version bump to 1.2.1 was reverted — the credits and checklist work ships with the rest of the release (renumbered to 1.3.0 before delivery). Settings redesign re-verified after the rebuild (P3 render + P7 bridge cross-check). |
+| 1.3.0 | 2026-11-22 | PASS — P1–P9 all green (4 files syntax-clean; all 9 generators render; P9 confirms the shared sidebar on bookmarks / history / downloads / apps / performance / about / view-source / error, the section sidebar on Settings, and no sidebar on New Tab or `2FA.html`; export/import + tiles wiring intact; About credits present with 3 `data-ext` anchors; IPC + bridge cross-checks clean). Visual spot-check of the rendered pages done in a headless browser (sidebar, cards, search filtering, credit sizing). GUI rows cannot run in the sandbox — desktop pass pending. | desktop pass pending | none — this pass only moved the internal pages (except New Tab and the 2FA app) onto the shared sidebar structure, sized the About credit rows to the surrounding text, relabeled the source-code link "Daybreak", and condensed the release changelog; preflight was extended with the P9 structure check. |
+| 1.3.0 | 2026-11-25 | PASS — P1–P10 all green (4 files syntax-clean; all 10 generators render incl. `passwordsPage`; P10 confirms the whole password-manager chain: safeStorage store in main.js, http(s)-only capture relay in tab-preload, save bar + menu entry in the overlay, `daybreak://passwords` page, all 10 `pw:*` handlers registered; IPC + bridge cross-checks clean at 64 channels). GUI rows cannot run in the sandbox — desktop pass pending. | desktop pass pending | none — added the password manager (encrypted store, save/update bar, right-click fill, Passwords page, never-save list, settings toggle); preflight extended with the P10 check and P3/P9 gained the new generator. |
+| 1.3.0 | 2026-11-26 | PASS — P1–P10 all green (P2 reports v1.3.0 with both identity fields; 4 files syntax-clean; all 10 generators render; IPC + bridge cross-checks clean at 64 channels; sidebar, credits, tiles and password-manager checks unchanged). GUI rows cannot run in the sandbox — desktop pass pending. | desktop pass pending; the About page and the Settings About section read the version from `package.json` at runtime, so they show 1.3.0 without any code change | none — version data only: `package.json` bumped 1.2.0 → 1.3.0, the changelog entry for the accumulated release retitled 1.3.0, and the three earlier passes in this log relabeled to 1.3.0; no code files touched. |
+| 1.3.0 | 2026-11-29 | PASS — P1–P10 all green (4 files syntax-clean; all 10 generators render; IPC cross-check clean at 65 channels — the new `tabs:detach` handler registered; bridge cross-check clean incl. the new `api.detachTab`; P2 reports v1.3.0). GUI rows cannot run in the sandbox — desktop pass pending. | desktop pass pending | none — migrated the password store to the async `safeStorage` APIs so the deprecation warnings are gone (encrypted file format unchanged; availability cached at startup), added the address-bar click select-all (N8) and tab tear-off to a new window (T11); checklist gained rows T11 and N8. |

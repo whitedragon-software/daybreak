@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0
+## 1.3.0
 
 ### Added
 - Private (incognito) windows (`Ctrl+Shift+N`): every tab in them runs in an in-memory session — cookies, cache and site data never touch disk; private tabs stay out of history, the reopen list and session restore; downloads made there stay out of `downloads.json`; closing the last private window wipes the partition at once.
@@ -9,6 +9,9 @@
 - Export and import for Bookmarks and History as versioned `.json` files through native dialogs. Imports are merges: duplicates are skipped, rows without a usable http(s) URL are filtered, and the renderer never touches file paths.
 - New Tab tiles managed like the bookmarks bar: click / middle click / Ctrl+click, a right-click menu, an edit action that updates the underlying bookmark, reversible hiding with a "Show hidden tiles" restore, and drag-to-order persisted in `settings.json`.
 - Developer and organization credits — Developer: WhiteDragon303, Organization: WhiteDragon Software, plus the source-code link — on the About page and in Settings. Clicking a credit opens it as a tab inside Daybreak (background on middle click / Ctrl+click); if the tab bridge is unavailable it degrades to a plain navigation, still inside Daybreak.
+- Tab tear-off: dragging a tab out of the strip and releasing it below the toolbar moves it into its own new window, placed at the drop point. The new window inherits the source window's privacy mode (a private tab detaches into a private window), the moved tab keeps its session so logins carry over, it never enters the reopen list, and dragging the last tab out closes the emptied window. Dragging inside the strip still reorders as before.
+- Address bar click behavior from desktop browsers: the first click selects the whole URL so typing replaces it, and a click into an already-focused bar places the caret normally, so selecting part of the URL by hand still works. `Ctrl+L` keeps its select-all.
+- A password manager. Submitting a login on a website raises a bar under the toolbar — "Save password for <site> (username)?" — that shows the site and username but never the password. Saved logins are encrypted with the operating system's own credential store into `passwords.json` (nothing is synced or exported), filled from the page's right-click menu ("Fill password — username"), and managed on a Passwords page (`daybreak://passwords`, also in the main menu) with reveal, copy, edit, delete, a reversible per-site "Never save" list and manual add. Prompting is gated by an "Offer to save passwords" toggle in Settings.
 - `CHECKLIST.md`: the full functional test checklist with an automated pre-flight section and a test-run log per version.
 
 ### Changed
@@ -21,6 +24,7 @@
 - Floating menus cap their height to the real space below their anchor and scroll internally on flat windows; clicking the page closes every open menu.
 - Hardened HTML escaping across the internal pages, which also fixes the list pages hanging on "Loading…" whenever data existed.
 - Error-page back and reload edge cases: Back could re-run the dead navigation or land on the same error page again, and Reload refused to retry a crashed internal page.
+- Migrated the password store off the deprecated `safeStorage` APIs (`encryptString`, `decryptString`, `isEncryptionAvailable`) to their async replacements — the deprecation warnings are gone and nothing changes for the encrypted file on disk. Availability is checked once at startup and cached, so the synchronous menu and prompt paths keep working.
 
 ## 1.1.0
 
@@ -193,8 +197,3 @@ First public release. Same feature set as 0.9.2.
 ### Added
 - Tabs, address bar, back, forward and reload, with the UI in an overlay view
   and IPC through a context-bridge preload.
-
-## 0.1.0
-
-### Added
-- Initial release: A minimal multi-tab desktop browser built on Electron's BaseWindow and WebContentsView APIs

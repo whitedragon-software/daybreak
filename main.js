@@ -1,4 +1,4 @@
-const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Menu, clipboard, dialog } = require('electron');
+const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Menu, clipboard, dialog, safeStorage, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { randomUUID } = require('crypto');
@@ -138,7 +138,11 @@ function createBrowserState(priv) {
     lastLayoutKey: '',
     dragging: false,
     dragFixedSize: null, // {width, height} captured at drag start, re-asserted on every move
-    pushTimer: null
+    pushTimer: null,
+    // Pending "Save password?" bar state (see the pw:capture handler).
+    // The password itself lives ONLY here in the main process — the overlay
+    // is told the host and username, nothing else.
+    pwPrompt: null
   };
 }
 
@@ -230,7 +234,7 @@ let downloads = loadJSON('downloads.json', []);
 // URL, pruned when the bookmark is removed, and carried over when its URL
 // is edited — see the bookmarks handlers.
 let settings = Object.assign(
-  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, hiddenTiles: [], tileOrder: [] },
+  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, savePasswords: true, hiddenTiles: [], tileOrder: [] },
   loadJSON('settings.json', {})
 );
 
@@ -248,6 +252,107 @@ function saveDownloads() {
   saveJSONDebounced('downloads.json', () => downloads.filter((d) => !d.priv));
 }
 function saveSettings() { saveJSON('settings.json', settings); }
+
+// ---------------- password manager ----------------
+
+// Saved website logins. The file on disk carries only safeStorage-encrypted
+// password blobs — safeStorage keys them to the operating system's own
+// credential store (DPAPI on Windows, the keyring / Keychain elsewhere), so
+// passwords.json alone is useless on another machine or another OS account
+// and there is no Daybreak-held master password to lose or reuse. Decrypted
+// passwords exist only in this main-process memory and are handed out
+// strictly on demand (reveal / copy / fill); renderers never hold the
+// store, and the toolbar's save bar only ever sees the host and the
+// username — never the password.
+let passwordStore = { items: [], neverSave: [] };
+let passwordStoreLoaded = false;
+
+// Availability is checked once at startup with the current async API and
+// cached: the OS credential store does not appear or vanish mid-run, and
+// the synchronous menu/prompt code paths that consult this flag cannot
+// await a promise.
+let encryptionReady = false;
+async function refreshEncryptionAvailable() {
+  try { encryptionReady = await safeStorage.isAsyncEncryptionAvailable(); }
+  catch (e) { encryptionReady = false; }
+}
+function encryptionAvailable() { return encryptionReady; }
+
+function hostnameOf(originOrUrl) {
+  try { return new URL(originOrUrl).hostname.replace(/^www\./, '').toLowerCase(); } catch (e) { return ''; }
+}
+
+async function loadPasswordStore() {
+  passwordStoreLoaded = true;
+  const raw = loadJSON('passwords.json', null);
+  const items = [];
+  if (raw && Array.isArray(raw.items)) {
+    for (const it of raw.items) {
+      if (!it || typeof it !== 'object') continue;
+      let password = '';
+      try {
+        password = await safeStorage.decryptStringAsync(Buffer.from(String(it.pass || ''), 'base64'));
+      } catch (err) { continue; } // undecryptable (e.g. written by another OS account) — drop it, never crash
+      if (!password) continue;
+      items.push({
+        id: typeof it.id === 'string' && it.id ? it.id : randomUUID(),
+        origin: typeof it.origin === 'string' ? it.origin : '',
+        username: typeof it.username === 'string' ? it.username.slice(0, 256) : '',
+        password: String(password).slice(0, 1024),
+        createdAt: Number(it.createdAt) || Date.now(),
+        updatedAt: Number(it.updatedAt) || Date.now()
+      });
+    }
+  }
+  passwordStore = {
+    items,
+    neverSave: Array.isArray(raw && raw.neverSave)
+      ? raw.neverSave.filter((h) => typeof h === 'string' && h).map((h) => hostnameOf(h)).filter(Boolean)
+      : []
+  };
+}
+
+async function savePasswordStore() {
+  if (!passwordStoreLoaded) await loadPasswordStore();
+  const doc = {
+    app: 'daybreak',
+    kind: 'passwords',
+    version: 1,
+    savedAt: new Date().toISOString(),
+    neverSave: passwordStore.neverSave,
+    items: await Promise.all(passwordStore.items.map(async (it) => ({
+      id: it.id,
+      origin: it.origin,
+      username: it.username,
+      pass: (await safeStorage.encryptStringAsync(it.password)).toString('base64'),
+      createdAt: it.createdAt,
+      updatedAt: it.updatedAt
+    })))
+  };
+  saveJSON('passwords.json', doc);
+}
+
+// Create-or-update one login, matched by host + username — a site that
+// rotates between http/https or ports still updates the same row.
+async function upsertPassword(payload) {
+  const password = payload && typeof payload.password === 'string' ? payload.password : '';
+  const origin = payload && typeof payload.origin === 'string' ? payload.origin : '';
+  const username = payload && typeof payload.username === 'string' ? payload.username.slice(0, 256) : '';
+  if (!password) return null;
+  const host = hostnameOf(origin);
+  if (!host) return null;
+  const existing = passwordStore.items.find((it) => hostnameOf(it.origin) === host && it.username === username);
+  if (existing) {
+    existing.password = password;
+    existing.updatedAt = Date.now();
+    await savePasswordStore();
+    return existing;
+  }
+  const item = { id: randomUUID(), origin, username, password, createdAt: Date.now(), updatedAt: Date.now() };
+  passwordStore.items.push(item);
+  await savePasswordStore();
+  return item;
+}
 
 // ---------------- layout ----------------
 
@@ -424,6 +529,24 @@ function buildPageContextMenu(st, wc, params, id) {
       { type: 'separator' },
       { label: 'Select all', role: 'selectAll' }
     );
+
+    // Password manager fill entries: right-clicking any field on a site
+    // with saved logins offers them. Gated on the "Offer to save passwords"
+    // setting and on the OS credential store actually being available.
+    if (settings.savePasswords !== false && encryptionAvailable()) {
+      const pageUrl = safeCall(() => wc.getURL(), '') || '';
+      const pageHost = /^https?:/i.test(pageUrl) ? hostnameOf(pageUrl) : '';
+      const matches = pageHost ? passwordStore.items.filter((it) => hostnameOf(it.origin) === pageHost).slice(0, 3) : [];
+      template.push({ type: 'separator' });
+      if (matches.length) {
+        matches.forEach((m) => template.push({
+          label: 'Fill password' + (m.username ? ' \u2014 ' + m.username : ''),
+          click: () => fillPasswordInTab(st, id, m)
+        }));
+      } else {
+        template.push({ label: 'No saved password for this site', enabled: false });
+      }
+    }
   } else if (hasSelection) {
     const short = selection.length > 40 ? selection.slice(0, 40) + '\u2026' : selection;
     template.push(
@@ -693,6 +816,14 @@ function attachTabListeners(st, id, tab) {
     } else {
       tab.lastHistoryId = null;
     }
+    // A pending save-password bar belongs to the site the login was
+    // submitted on — navigating to a DIFFERENT site retires it, while the
+    // same-site hop of a normal login POST keeps the bar up so it can
+    // still be answered.
+    if (st.pwPrompt && st.pwPrompt.tabId === id && hostnameOf(navUrl) !== st.pwPrompt.host) {
+      st.pwPrompt = null;
+      syncPwPrompt(st);
+    }
     pushState(st);
   });
 
@@ -953,6 +1084,7 @@ function discardTab(st, id) {
   if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
   tab.view = null;
   tab.loading = false;
+  if (st.pwPrompt && st.pwPrompt.tabId === id) { st.pwPrompt = null; syncPwPrompt(st); }
   pushState(st);
 }
 
@@ -980,6 +1112,7 @@ function setActiveTab(st, id) {
   tab.lastActiveAt = Date.now();
   st.activeId = id;
   layout(st);
+  syncPwPrompt(st); // the save bar belongs to the active tab — hide/show it on switches
   pushState(st);
 }
 
@@ -1031,6 +1164,7 @@ function closeTab(st, id) {
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
   }
   st.tabs.delete(id);
+  if (st.pwPrompt && st.pwPrompt.tabId === id) { st.pwPrompt = null; syncPwPrompt(st); }
 
   if (st.activeId === id) {
     const remaining = [...st.tabs.keys()];
@@ -1050,6 +1184,49 @@ function duplicateTab(st, id) {
   const tab = st.tabs.get(id);
   if (!tab) return;
   createTab(st, tab.url, { pinned: tab.pinned });
+}
+
+// Tab tear-off: dragging a tab out of the strip and releasing it below the
+// toolbar moves that tab into its own new window — the same gesture the
+// desktop browsers have. The new window is placed at the cursor's screen
+// position and inherits the source window's privacy mode (a private tab
+// detaches into a private window). The tab is rebuilt there at its current
+// URL — same session, so logins carry over — and the original is removed
+// WITHOUT a reopen-list entry, because it moved rather than closed. If that
+// empties the source window, the window closes, like everywhere else.
+function detachTabToNewWindow(st, id) {
+  const tab = st.tabs.get(id);
+  if (!tab || !winAlive(st)) return;
+  const url = tab.url || settings.homepage;
+  let point = null;
+  try { point = screen.getCursorScreenPoint(); } catch (e) { point = null; }
+  const st2 = createBrowserWindow(st.priv, url, point);
+  removeDetachedTab(st, id);
+  return st2;
+}
+
+// closeTab minus the reopen-list entry and minus the fresh-homepage-tab
+// fallback: an emptied window closes instead of growing a new tab.
+function removeDetachedTab(st, id) {
+  const tab = st.tabs.get(id);
+  if (!tab) return;
+  if (tab.loadingTimer) clearTimeout(tab.loadingTimer);
+  if (tab.loadingCapTimer) clearTimeout(tab.loadingCapTimer);
+  if (tab.view) {
+    if (winAlive(st)) st.win.contentView.removeChildView(tab.view);
+    if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
+  }
+  st.tabs.delete(id);
+  if (st.pwPrompt && st.pwPrompt.tabId === id) { st.pwPrompt = null; syncPwPrompt(st); }
+  if (!winAlive(st)) return;
+  if (st.tabs.size === 0) { st.win.close(); return; }
+  if (st.activeId === id) {
+    const remaining = [...st.tabs.keys()];
+    setActiveTab(st, remaining[remaining.length - 1]);
+  } else {
+    layout(st);
+    pushState(st);
+  }
 }
 
 function togglePinTab(st, id) {
@@ -1112,11 +1289,15 @@ function handleShortcut(st, input, sourceTabId) {
 // private (incognito) window: every tab it will ever contain uses the
 // in-memory session partition, it never records history or closed-tab
 // entries, and its chrome is dark (index.html body.private).
-function createBrowserWindow(priv) {
+// firstUrl (optional) seeds the window's first tab instead of the homepage —
+// the tab tear-off gesture uses it. atPoint (optional) { x, y } positions the
+// new window near that screen point, clamped into the nearest display's work
+// area so it can never be born off-screen.
+function createBrowserWindow(priv, firstUrl, atPoint) {
   const st = createBrowserState(priv);
   windows.push(st);
 
-  st.win = new BaseWindow({
+  const winOpts = {
     width: 1200,
     height: 800,
     frame: false,
@@ -1127,7 +1308,15 @@ function createBrowserWindow(priv) {
     backgroundColor: priv ? '#202124' : '#ffffff',
     minWidth: MIN_WIDTH,
     minHeight: MIN_HEIGHT
-  });
+  };
+  if (atPoint) {
+    try {
+      const area = screen.getDisplayNearestPoint(atPoint).workArea;
+      winOpts.x = Math.max(area.x, Math.min(atPoint.x - 300, area.x + area.width - 1200));
+      winOpts.y = Math.max(area.y, Math.min(atPoint.y + 8, area.y + area.height - 800));
+    } catch (e) { /* no display info — default centering applies */ }
+  }
+  st.win = new BaseWindow(winOpts);
   // The window title (taskbar / alt-tab) carries the privacy mode the way
   // Chrome's does; it's static per window now, not per active tab.
   st.win.setTitle(priv ? 'Daybreak (Private)' : 'Daybreak');
@@ -1145,7 +1334,7 @@ function createBrowserWindow(priv) {
   // overlap, so the new tab page is typically already rendered by the time
   // the toolbar paints. createTab's layout()/pushState() calls no-op safely
   // while the overlay isn't alive yet.
-  createTab(st, settings.homepage);
+  createTab(st, firstUrl || settings.homepage);
 
   st.overlay = new WebContentsView({
     webPreferences: {
@@ -1272,6 +1461,7 @@ function handleDaybreakRequest(request) {
     case 'history': return serveInternalPage('history', pages.historyPage);
     case 'settings': return serveInternalPage('settings', pages.settingsPage);
     case 'downloads': return serveInternalPage('downloads', pages.downloadsPage);
+    case 'passwords': return serveInternalPage('passwords', pages.passwordsPage);
     case 'about': return serveInternalPage('about', pages.aboutPage);
     case 'apps': return serveInternalPage('apps', pages.appsPage);
     case 'performance': return serveInternalPage('performance', pages.performancePage);
@@ -1301,10 +1491,14 @@ function handleDaybreakRequest(request) {
   }
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   protocol.handle('daybreak', handleDaybreakRequest);
   getPrivateSes().protocol.handle('daybreak', handleDaybreakRequest);
 
+  // Check the OS credential store and decrypt the saved-login store once,
+  // before the first window exists.
+  await refreshEncryptionAvailable();
+  await loadPasswordStore();
   setAdBlockerActive(settings.adBlockEnabled);
   setupDownloadsFor(session.defaultSession, false);
   setupDownloadsFor(getPrivateSes(), true);
@@ -1348,6 +1542,8 @@ ipcMain.handle('tabs:switch', (e, id) => { const st = stateFromTabId(id); if (st
 ipcMain.handle('tabs:close', (e, id) => { const st = stateFromTabId(id); if (st) closeTab(st, id); });
 ipcMain.handle('tabs:closeOthers', (e, id) => { const st = stateFromTabId(id); if (st) closeOtherTabs(st, id); });
 ipcMain.handle('tabs:duplicate', (e, id) => { const st = stateFromTabId(id); if (st) duplicateTab(st, id); });
+// Tab tear-off (drag a tab out of the strip, release below the toolbar).
+ipcMain.handle('tabs:detach', (e, id) => { const st = stateFromTabId(id); if (st) detachTabToNewWindow(st, id); });
 ipcMain.handle('tabs:togglePin', (e, id) => { const st = stateFromTabId(id); if (st) togglePinTab(st, id); });
 ipcMain.handle('tabs:toggleMute', (e, id) => {
   const hit = findTab(id);
@@ -1460,11 +1656,13 @@ ipcMain.handle('nav:reload', (_e, id) => {
 
 // The error page doesn't know its own tab id — the sending webContents IS
 // the identity (same lookup pattern as the click-away relay below, but
-// restricted to tab views only: the overlay must never match).
+// restricted to tab views only: the overlay must never match). The id rides
+// along for callers that need it (the password-capture handler keys its
+// pending save bar on it).
 function tabFromSender(sender) {
   for (const st of windows) {
-    for (const [, tab] of st.tabs) {
-      if (tab.view && !tab.view.webContents.isDestroyed() && tab.view.webContents === sender) return { st, tab };
+    for (const [id, tab] of st.tabs) {
+      if (tab.view && !tab.view.webContents.isDestroyed() && tab.view.webContents === sender) return { st, tab, id };
     }
   }
   return null;
@@ -1870,6 +2068,174 @@ ipcMain.handle('data:import', async (e, kind) => {
   }
   return { ok: true, path: filePath, imported, skipped };
 });
+
+// ---------------- IPC: password manager ----------------
+
+// A login form was submitted on a web page (tab-preload.js relays it — the
+// capture listener only runs on http/https pages, so daybreak:// and file://
+// pages are never captured). Main validates, checks the never-save list and
+// whether the exact credentials are already stored, then parks the prompt on
+// the WINDOW state for the bar in the overlay. Nothing is written until the
+// user explicitly answers the bar.
+ipcMain.on('pw:capture', (e, payload) => {
+  const hit = tabFromSender(e.sender);
+  if (!hit || !hit.tab || !hit.tab.view) return;
+  if (settings.savePasswords === false || !encryptionAvailable()) return;
+  if (!payload || typeof payload !== 'object') return;
+  const username = typeof payload.username === 'string' ? payload.username.slice(0, 256) : '';
+  const password = typeof payload.password === 'string' ? payload.password.slice(0, 1024) : '';
+  if (!password) return;
+  let parsed;
+  try { parsed = new URL(String(payload.origin || '')); } catch (err) { return; }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+  const host = hostnameOf(parsed.origin);
+  if (!host || passwordStore.neverSave.includes(host)) return;
+  // Already stored byte-for-byte (the common re-login) — nothing to ask.
+  if (passwordStore.items.some((it) => hostnameOf(it.origin) === host && it.username === username && it.password === password)) return;
+  hit.st.pwPrompt = {
+    tabId: hit.id,
+    host,
+    origin: parsed.origin,
+    username,
+    password,
+    mode: passwordStore.items.some((it) => hostnameOf(it.origin) === host && it.username === username) ? 'update' : 'save'
+  };
+  syncPwPrompt(hit.st);
+});
+
+// The bar belongs to the ACTIVE tab only: switching tabs hides it, switching
+// back brings it up (called from setActiveTab and every place a prompt is
+// created or retired).
+function syncPwPrompt(st) {
+  if (!overlayAlive(st)) return;
+  const p = st.pwPrompt && st.pwPrompt.tabId === st.activeId ? st.pwPrompt : null;
+  st.overlay.webContents.send('pw:prompt', p ? { host: p.host, username: p.username, mode: p.mode } : null);
+}
+
+// The bar answered. 'save' (new or changed credentials) writes the password
+// — which only this process ever held; 'never' blocklists the host so no
+// bar appears for it again; anything else just retires the prompt. The
+// response comes from the overlay, which never knew the password.
+ipcMain.on('pw:prompt-respond', async (e, action) => {
+  const st = stateFromSender(e.sender);
+  if (!st || !st.pwPrompt) return;
+  const p = st.pwPrompt;
+  st.pwPrompt = null;
+  try {
+    if (action === 'save') {
+      await upsertPassword({ origin: p.origin, username: p.username, password: p.password });
+    } else if (action === 'never') {
+      if (!passwordStore.neverSave.includes(p.host)) {
+        passwordStore.neverSave.push(p.host);
+        await savePasswordStore();
+      }
+    }
+  } catch (err) { /* an unavailable credential store must never crash the answer path */ }
+  syncPwPrompt(st);
+});
+
+// Page-side management API (daybreak://passwords). The list payload never
+// includes passwords; they are handed out one at a time by explicit id.
+ipcMain.handle('pw:list', () => ({
+  available: encryptionAvailable(),
+  items: passwordStore.items.map((it) => ({
+    id: it.id,
+    origin: it.origin,
+    host: hostnameOf(it.origin) || it.origin,
+    username: it.username,
+    createdAt: it.createdAt,
+    updatedAt: it.updatedAt
+  })),
+  neverSave: passwordStore.neverSave.slice()
+}));
+ipcMain.handle('pw:reveal', (_e, id) => {
+  const it = passwordStore.items.find((x) => x.id === id);
+  return it ? it.password : '';
+});
+ipcMain.handle('pw:copy', (_e, id) => {
+  const it = passwordStore.items.find((x) => x.id === id);
+  if (!it) return { ok: false };
+  clipboard.writeText(it.password);
+  return { ok: true };
+});
+// Manual add from the Passwords page. The site is normalized like the
+// address bar (a bare domain becomes https://), http(s) only.
+ipcMain.handle('pw:save', async (_e, payload) => {
+  if (!payload || typeof payload !== 'object') return { ok: false, error: 'Invalid payload.' };
+  let origin = typeof payload.origin === 'string' ? payload.origin.trim() : '';
+  if (!origin) return { ok: false, error: 'The site is required.' };
+  if (!/^https?:\/\//i.test(origin)) {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(origin)) return { ok: false, error: 'Only http(s) sites can be saved.' };
+    origin = 'https://' + origin;
+  }
+  let parsed;
+  try { parsed = new URL(origin); } catch (err) { return { ok: false, error: 'That site is not a valid URL.' }; }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return { ok: false, error: 'Only http(s) sites can be saved.' };
+  const username = typeof payload.username === 'string' ? payload.username.slice(0, 256) : '';
+  const password = typeof payload.password === 'string' ? payload.password.slice(0, 1024) : '';
+  if (!password) return { ok: false, error: 'The password is required.' };
+  await upsertPassword({ origin: parsed.origin, username, password });
+  return { ok: true };
+});
+ipcMain.handle('pw:update', async (_e, payload) => {
+  const id = payload && typeof payload === 'object' ? payload.id : null;
+  const patch = payload && typeof payload === 'object' ? payload.patch : null;
+  const it = passwordStore.items.find((x) => x.id === id);
+  if (!it || !patch || typeof patch !== 'object') return { ok: false };
+  if (typeof patch.username === 'string') it.username = patch.username.slice(0, 256);
+  if (typeof patch.password === 'string' && patch.password) it.password = patch.password.slice(0, 1024);
+  it.updatedAt = Date.now();
+  await savePasswordStore();
+  return { ok: true };
+});
+ipcMain.handle('pw:delete', async (_e, id) => {
+  passwordStore.items = passwordStore.items.filter((x) => x.id !== id);
+  await savePasswordStore();
+  return { ok: true };
+});
+ipcMain.handle('pw:clear', async () => {
+  passwordStore.items = [];
+  await savePasswordStore();
+  return { ok: true };
+});
+ipcMain.handle('pw:unblock', async (_e, host) => {
+  const h = hostnameOf(String(host || ''));
+  if (h) {
+    passwordStore.neverSave = passwordStore.neverSave.filter((x) => x !== h);
+    await savePasswordStore();
+  }
+  return { ok: true };
+});
+
+// "Fill password" on a site's own context menu. The values ride inside the
+// script as JSON string literals (JSON is a subset of JS string syntax, so
+// this is injection-safe), and the native-setter + input/change events make
+// framework-managed inputs notice the fill.
+const PW_FILL_BODY =
+  'function setVal(el, v) {' +
+  'var proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;' +
+  'var d = Object.getOwnPropertyDescriptor(proto, "value");' +
+  'if (d && d.set) d.set.call(el, v); else el.value = v;' +
+  'el.dispatchEvent(new Event("input", { bubbles: true }));' +
+  'el.dispatchEvent(new Event("change", { bubbles: true }));' +
+  '}' +
+  'var pw = document.querySelector(\'input[type="password"]:not([disabled]):not([readonly])\');' +
+  'if (!pw) return false;' +
+  'if (u) {' +
+  'var scope = pw.closest("form") || document;' +
+  'var uf = scope.querySelector(\'input[autocomplete="username"], input[type="email"], input[type="text"]\');' +
+  'if (uf && uf !== pw && !uf.value) setVal(uf, u);' +
+  '}' +
+  'setVal(pw, p);' +
+  'pw.focus();' +
+  'return true;';
+
+function fillPasswordInTab(st, id, entry) {
+  const tab = st.tabs.get(id);
+  if (!tab || !tab.view || tab.view.webContents.isDestroyed()) return;
+  const script = 'try{(function(){var u=' + JSON.stringify(entry.username) + ',p=' + JSON.stringify(entry.password) + ';' + PW_FILL_BODY + '})()}catch(e){}';
+  tab.view.webContents.executeJavaScript(script).catch(() => {});
+}
 
 // ---------------- IPC: new tab page tile preferences ----------------
 

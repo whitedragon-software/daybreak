@@ -374,6 +374,7 @@ function panelShell(opts) {
     ['bookmarks', 'Bookmarks', 'daybreak://bookmarks'],
     ['history', 'History', 'daybreak://history'],
     ['downloads', 'Downloads', 'daybreak://downloads'],
+    ['passwords', 'Passwords', 'daybreak://passwords'],
     ['apps', 'Apps', 'daybreak://apps'],
     ['performance', 'Performance', 'daybreak://performance']
   ];
@@ -1071,6 +1072,22 @@ function settingsPage() {
                 </div>
                 <div class="s-ctl"><button class="secondary danger-text" id="clearHistory">Delete…</button></div>
               </div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Offer to save passwords</div>
+                  <div class="s-desc">Asks to save logins you submit on websites; saved ones live on the Passwords page</div>
+                </div>
+                <div class="s-ctl">
+                  <label class="switch"><input type="checkbox" id="savePasswords" aria-label="Offer to save passwords"><span class="track"></span></label>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Saved passwords</div>
+                  <div class="s-desc">Reveal, copy, edit or delete the logins Daybreak has saved</div>
+                </div>
+                <div class="s-ctl"><button class="secondary" id="openPasswords">Open page</button></div>
+              </div>
             </div>
           </section>
           <section id="sec-performance" data-section="performance">
@@ -1116,6 +1133,7 @@ function settingsPage() {
       document.getElementById('showBookmarksBar').checked = !!s.showBookmarksBar;
       document.getElementById('adBlockEnabled').checked = s.adBlockEnabled !== false;
       document.getElementById('memorySaverEnabled').checked = s.memorySaverEnabled === true;
+      document.getElementById('savePasswords').checked = s.savePasswords !== false;
       document.getElementById('homepage').value = s.homepage || 'daybreak://newtab';
       var radio = document.querySelector('input[name="searchEngine"][value="' + (s.searchEngine || 'google') + '"]');
       if (radio) radio.checked = true;
@@ -1141,6 +1159,9 @@ function settingsPage() {
     document.getElementById('memorySaverEnabled').addEventListener('change', function (e) {
       save({ memorySaverEnabled: e.target.checked });
     });
+    document.getElementById('savePasswords').addEventListener('change', function (e) {
+      save({ savePasswords: e.target.checked });
+    });
     document.querySelectorAll('input[name="searchEngine"]').forEach(function (r) {
       r.addEventListener('change', function (e) { save({ searchEngine: e.target.value }); });
     });
@@ -1159,6 +1180,10 @@ function settingsPage() {
     document.getElementById('openDownloads').addEventListener('click', function () {
       if (API && typeof API.openInTab === 'function') API.openInTab('daybreak://downloads');
       else window.location.href = 'daybreak://downloads';
+    });
+    document.getElementById('openPasswords').addEventListener('click', function () {
+      if (API && typeof API.openInTab === 'function') API.openInTab('daybreak://passwords');
+      else window.location.href = 'daybreak://passwords';
     });
     document.getElementById('clearDownloads').addEventListener('click', function () {
       if (!window.confirm('Clear the download list? Files already on disk are not touched.')) return;
@@ -1330,6 +1355,209 @@ function downloadsPage() {
     });
   `;
   return panelShell({ title: 'Downloads', active: 'downloads', search: 'Search downloads', body: body, script: script });
+}
+
+// Saved logins (daybreak://passwords). Renders the main-process store's
+// metadata only — the payload from pw:list never contains passwords, and a
+// revealed password is written into its row with textContent, never markup.
+// Never-save hosts get their own card so "Never" on the save bar is always
+// reversible from here.
+function passwordsPage() {
+  const body = `
+    <section class="p-card" data-filtergroup>
+      <div class="p-head">
+        <h2>Passwords</h2>
+        <div class="p-actions">
+          <button class="secondary" id="addBtn">Add password</button>
+          <button class="secondary danger-text" id="clearBtn">Delete all</button>
+        </div>
+      </div>
+      <div class="p-lede">Logins Daybreak saved for you. Passwords are encrypted with this device's own credential store, exist only in this browser, and are never synced or exported.</div>
+      <div class="p-lede pn-hide" id="warnBox">Password saving is unavailable because this system offers no encrypted credential storage. Existing entries still show, but new ones cannot be saved.</div>
+      <div id="list"><div class="empty">Loading…</div></div>
+    </section>
+    <section class="p-card" data-filtergroup>
+      <div class="p-head"><h2>Never save</h2></div>
+      <div class="p-lede">Sites you told Daybreak to stop asking about. "Allow again" starts offering to save on them once more.</div>
+      <div id="blockedList"></div>
+    </section>
+    <div class="empty pn-hide" id="pnNoResults">No matching rows</div>
+
+    <div id="pwBackdrop" style="position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;z-index:50">
+      <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:18px;width:360px;max-width:90vw;box-shadow:0 10px 34px rgba(0,0,0,.22)">
+        <div id="pwEditorTitle" style="font-size:13.5px;font-weight:600;margin-bottom:12px">Add password</div>
+        <div style="font-size:11px;color:var(--text-dim);margin-bottom:4px">Site</div>
+        <input type="text" id="editOrigin" placeholder="https://example.com" spellcheck="false" style="width:100%;margin-bottom:10px">
+        <div style="font-size:11px;color:var(--text-dim);margin-bottom:4px">Username</div>
+        <input type="text" id="editUser" spellcheck="false" style="width:100%;margin-bottom:10px">
+        <div style="font-size:11px;color:var(--text-dim);margin-bottom:4px">Password</div>
+        <input type="text" id="editPass" spellcheck="false" style="width:100%;margin-bottom:14px">
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button class="secondary" id="editCancel">Cancel</button>
+          <button class="action" id="editSave">Save</button>
+        </div>
+      </div>
+    </div>
+  `;
+  const script = `
+    var data = { available: true, items: [], neverSave: [] };
+    var revealed = {};
+    var editingId = null;
+
+    function load() {
+      return window.internalAPI.getPasswords().then(function (d) {
+        data = d || data;
+        render();
+      });
+    }
+
+    function render() {
+      var warn = document.getElementById('warnBox');
+      if (warn) warn.classList.toggle('pn-hide', !!data.available);
+
+      var el = document.getElementById('list');
+      var api = window.internalAPI;
+      if (!data.items.length) {
+        el.innerHTML = '<div class="empty">No saved passwords yet. Sign in on a website and Daybreak will offer to save it, or use "Add password" above.</div>';
+      } else {
+        el.innerHTML = data.items.map(function (it) {
+          var shown = revealed[it.id] !== undefined;
+          // Everything below is page-controlled (hosts and usernames come
+          // from websites) — escaped before it enters markup. The revealed
+          // password line starts empty and is filled with textContent after.
+          return '<div class="p-row" data-filter>' +
+            '<div class="p-main">' +
+            '<div class="p-title">' + escapeHtml(it.host || it.origin) + '</div>' +
+            '<div class="p-sub">' + escapeHtml(it.username || 'No username') + ' \\u00b7 saved ' + escapeHtml(new Date(it.createdAt).toLocaleDateString()) + '</div>' +
+            '<div class="p-sub" data-pw="' + escapeHtml(it.id) + '">' + (shown ? '' : '\\u2022\\u2022\\u2022\\u2022\\u2022\\u2022\\u2022\\u2022') + '</div>' +
+            '</div>' +
+            '<button class="icon-btn" data-act="reveal" data-id="' + escapeHtml(it.id) + '">' + (shown ? 'Hide' : 'Show') + '</button>' +
+            '<button class="icon-btn" data-act="copy" data-id="' + escapeHtml(it.id) + '">Copy</button>' +
+            '<button class="icon-btn" data-act="edit" data-id="' + escapeHtml(it.id) + '">Edit</button>' +
+            '<button class="icon-btn" data-act="delete" data-id="' + escapeHtml(it.id) + '">Delete</button>' +
+            '</div>';
+        }).join('');
+        // Filling by matching attributes (not by building a selector out of
+        // the id) — an id from a hand-edited store can never turn into
+        // selector markup this way.
+        el.querySelectorAll('[data-pw]').forEach(function (span) {
+          var id = span.getAttribute('data-pw');
+          if (revealed[id]) api.revealPassword(id).then(function (pw) { span.textContent = pw || ''; });
+        });
+        el.querySelectorAll('button[data-act]').forEach(function (btn) {
+          btn.addEventListener('click', function () { rowAction(btn.getAttribute('data-act'), btn.getAttribute('data-id')); });
+        });
+      }
+
+      var blockedEl = document.getElementById('blockedList');
+      if (!data.neverSave.length) {
+        blockedEl.innerHTML = '<div class="empty">Nothing is on the never-save list</div>';
+      } else {
+        blockedEl.innerHTML = data.neverSave.map(function (h) {
+          return '<div class="p-row" data-filter><div class="p-main"><div class="p-title">' + escapeHtml(h) + '</div></div>' +
+            '<button class="icon-btn" data-host="' + escapeHtml(h) + '">Allow again</button></div>';
+        }).join('');
+        blockedEl.querySelectorAll('button[data-host]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            window.internalAPI.unblockSite(btn.getAttribute('data-host')).then(function () {
+              showToast('Saving will be offered again on this site');
+              load();
+            });
+          });
+        });
+      }
+      panelFilter();
+    }
+
+    function rowAction(act, id) {
+      var api = window.internalAPI;
+      var item = data.items.find(function (x) { return x.id === id; });
+      if (act === 'reveal') {
+        if (revealed[id] !== undefined) { delete revealed[id]; render(); return; }
+        revealed[id] = true;
+        render();
+      } else if (act === 'copy') {
+        api.copyPassword(id).then(function () { showToast('Password copied to the clipboard'); });
+      } else if (act === 'edit') {
+        if (item) openEditor(item);
+      } else if (act === 'delete') {
+        if (!item) return;
+        if (!window.confirm('Delete the saved password for ' + (item.host || item.origin) + '?')) return;
+        api.deletePassword(id).then(function () {
+          showToast('Password deleted');
+          delete revealed[id];
+          load();
+        });
+      }
+    }
+
+    // ---- add / edit dialog (same conventions as the tile editor) ----
+    var backdrop = document.getElementById('pwBackdrop');
+    function closeEditor() { backdrop.style.display = 'none'; editingId = null; }
+    function openEditor(item) {
+      editingId = item ? item.id : null;
+      document.getElementById('pwEditorTitle').textContent = item ? 'Edit password' : 'Add password';
+      document.getElementById('editOrigin').value = item ? (item.origin || item.host || '') : '';
+      document.getElementById('editOrigin').disabled = !!item;
+      document.getElementById('editUser').value = item ? (item.username || '') : '';
+      document.getElementById('editPass').value = '';
+      document.getElementById('editPass').placeholder = item ? 'Type the new password to replace the stored one' : '';
+      backdrop.style.display = 'flex';
+      (item ? document.getElementById('editUser') : document.getElementById('editOrigin')).focus();
+    }
+    function saveEditor() {
+      var origin = document.getElementById('editOrigin').value.trim();
+      var username = document.getElementById('editUser').value;
+      var password = document.getElementById('editPass').value;
+      var wasEdit = !!editingId;
+      var call;
+      if (wasEdit) {
+        if (!password) { showToast('Type the password first'); return; }
+        call = window.internalAPI.updatePassword(editingId, { username: username, password: password });
+      } else {
+        if (!origin) { showToast('The site is required'); return; }
+        if (!password) { showToast('The password is required'); return; }
+        call = window.internalAPI.addPassword({ origin: origin, username: username, password: password });
+      }
+      call.then(function (res) {
+        if (res && res.ok === false) { showToast(res.error || 'Could not save the password'); return; }
+        closeEditor();
+        showToast(wasEdit ? 'Password updated' : 'Password saved');
+        load();
+      });
+    }
+
+    document.getElementById('addBtn').addEventListener('click', function () { openEditor(null); });
+    document.getElementById('clearBtn').addEventListener('click', function () {
+      if (!data.items.length) return;
+      if (!window.confirm('Delete every saved password? This cannot be undone.')) return;
+      revealed = {};
+      window.internalAPI.clearPasswords().then(function () {
+        showToast('All saved passwords deleted');
+        load();
+      });
+    });
+    document.getElementById('editCancel').addEventListener('click', closeEditor);
+    document.getElementById('editSave').addEventListener('click', saveEditor);
+    backdrop.addEventListener('mousedown', function (e) { if (e.target === backdrop) closeEditor(); });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && backdrop.style.display === 'flex') { e.preventDefault(); closeEditor(); }
+    });
+    ['editOrigin', 'editUser', 'editPass'].forEach(function (fid) {
+      document.getElementById(fid).addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') { e.preventDefault(); saveEditor(); }
+      });
+    });
+
+    // No bridge at all (page viewed outside Daybreak) throws synchronously —
+    // the shells must still render instead of hanging on "Loading…".
+    try {
+      load().catch(function () { render(); });
+    } catch (e) {
+      render();
+    }
+  `;
+  return panelShell({ title: 'Passwords', active: 'passwords', search: 'Search passwords', body: body, script: script });
 }
 
 function aboutPage() {
@@ -1702,4 +1930,4 @@ function errorPage(params) {
   return panelShell({ title: 'Error', active: '', body: body, script: script });
 }
 
-module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, aboutPage, viewSourcePage, appsPage, performancePage, errorPage, APPS };
+module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, passwordsPage, aboutPage, viewSourcePage, appsPage, performancePage, errorPage, APPS };

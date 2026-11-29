@@ -1,7 +1,7 @@
 {
   "name": "daybreak",
   "productName": "Daybreak",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Daybreak — a minimal multi-tab Electron browser shell using BaseWindow + WebContentsView.",
   "author": {
     "name": "WhiteDragon303",

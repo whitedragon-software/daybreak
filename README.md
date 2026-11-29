@@ -20,12 +20,13 @@ about) served from a genuine registered `daybreak://` protocol, and private
   `daybreak://` pages (`window.internalAPI`); regular websites never see it.
   It also relays a bare mousedown from every page so the toolbar can close
   its floating menus when you click the page (see "Why the overlay doesn't
-  cover the whole window"), and carries the error-page actions (retry,
-  accept certificate), the export/import actions and the New Tab tile
-  preferences (hide/restore/reorder) back to the main process
+  cover the whole window"), relays submitted logins for the password
+  manager's save bar, and carries the error-page actions (retry, accept
+  certificate), the export/import actions and the New Tab tile preferences
+  (hide/restore/reorder) back to the main process
 - `pages.js` — HTML generators for the internal pages: new tab, bookmarks,
-  history, downloads, settings, about, apps, performance, view source,
-  error pages
+  history, downloads, passwords, settings, about, apps, performance, view
+  source, error pages
 - `index.html` — the overlay UI itself: tab strip, address bar, bookmarks
   bar, menus, find bar
 - `2FA.html` — a self-contained bundled app (local TOTP authenticator),
@@ -167,16 +168,16 @@ mechanism available to build a custom set of edge/corner handles.
 ### Internal pages
 
 `daybreak://` is registered as a real, privileged scheme (`newtab`,
-`bookmarks`, `history`, `downloads`, `settings`, `about`, `apps`,
-`performance`, `view-source`, `2FA`), handled by `protocol.handle` in the
-main process — the same mechanism a browser uses for its own built-in
-pages, not a special-cased string inside a tab. The
+`bookmarks`, `history`, `downloads`, `passwords`, `settings`, `about`,
+`apps`, `performance`, `view-source`, `2FA`), handled by `protocol.handle`
+in the main process — the same mechanism a browser uses for its own
+built-in pages, not a special-cased string inside a tab. The
 handler is attached to the default session *and* the private session, so
 internal pages work inside private windows too. Each tab's
 `WebContentsView` loads `tab-preload.js`, which only exposes
 `window.internalAPI` when `location.protocol === 'daybreak:'` — an
 ordinary website loaded in a tab never gets access to bookmarks, history,
-or settings, regardless of what it tries to call.
+passwords, or settings, regardless of what it tries to call.
 
 Except for the New Tab page and the bundled 2FA app, every internal page
 shares one structure: a fixed left navigation — the Daybreak mark, a
@@ -184,11 +185,12 @@ search box on top, one link per page with the current page highlighted —
 next to a single scrolling column of section cards. On the Settings page
 the sidebar links jump between the settings sections; on every other page
 it links between the pages themselves (Settings, Bookmarks, History,
-Downloads, Apps, Performance, About Daybreak), and the search box filters
-that page's own list: rows that don't match are hidden, cards left with no
-matching rows collapse, a "no results" line appears when nothing matches,
-and `Escape` clears the search. Pages without a list to filter (view
-source, error pages) omit the search box and keep the sidebar.
+Downloads, Passwords, Apps, Performance, About Daybreak), and the search
+box filters that page's own list: rows that don't match are hidden, cards
+left with no matching rows collapse, a "no results" line appears when
+nothing matches, and `Escape` clears the search. Pages without a list to
+filter (view source, error pages) omit the search box and keep the
+sidebar.
 
 ### Error pages
 
@@ -270,6 +272,41 @@ files — a small, fully local backup and transfer story. "Export JSON" and
   process to show the native save/open dialogs, and all disk access
   happens there.
 
+### Password manager
+
+Daybreak offers to save the logins you submit on websites. When a form
+with a password field is sent on an http(s) page, a slim bar appears under
+the toolbar: "Save password for example.com (username)?" with Save, Never
+and Dismiss. The bar only ever sees the site and the username — the
+password itself never crosses into the toolbar — and nothing is written
+until you answer it.
+
+- **Storage** — saved logins live in `passwords.json` in the user data
+  folder, the password encrypted by Electron's `safeStorage`, which keys
+  into the operating system's own credential store (DPAPI on Windows, the
+  desktop keyring elsewhere). The file alone is useless on another machine
+  or another OS account, and there is no Daybreak-held master password to
+  lose or reuse. Nothing is synced and there is no password export.
+- **Filling** — right-click any field on a site with a saved login and
+  choose "Fill password — username". Both fields are filled (the username
+  only if it is still empty) through real input events, so
+  framework-managed forms notice. There is no automatic fill on page load.
+- **Managing** — `daybreak://passwords` (the Passwords entry in the main
+  menu and in the sidebar) lists every login with Show, Copy, Edit and
+  Delete per row, an "Add password" dialog for manual entries, and a
+  "Delete all" action behind a confirmation. A second card lists the sites
+  you answered "Never" on, with "Allow again" to undo. On systems without
+  a usable encrypted credential store the page says so instead of saving
+  anything it could not protect.
+- **Control** — "Offer to save passwords" in Settings → Privacy and
+  security turns the prompting off and on. Re-submitting login details
+  that are already stored never prompts again; a changed password for the
+  same username asks to update. Navigating to a different site retires an
+  unanswered bar.
+- Capturing is deliberately limited to http(s) pages — internal
+  `daybreak://` pages and local files never trigger the bar — and the
+  fill entries appear on the page's own right-click menu, per site.
+
 ### Settings
 
 `daybreak://settings` is built like a desktop browser's settings home: a
@@ -280,7 +317,8 @@ next to a single scrolling column of section cards.
   (Google / Bing / DuckDuckGo as a radio list), On startup (the homepage
   opened at launch and for every new tab), Downloads (open the downloads
   page, clear the list), Privacy and security (ad & tracker blocking,
-  delete browsing history), Performance (Memory Saver) and About Daybreak
+  delete browsing history, offer to save passwords, a link to the
+  Passwords page), Performance (Memory Saver) and About Daybreak
   (version, engine versions, and the developer / organization /
   source-code links — sized to match the surrounding text; the source-code
   link is labeled Daybreak).
@@ -305,6 +343,17 @@ pages, an app is typically its own complete static HTML file (like
 persistence, served as-is rather than templated through `shell()`. The
 hub is reachable from the new tab page and from the main menu.
 
+### Address bar
+
+Non-URL input goes to the configured search engine, and typed domains
+resolve the way you would expect (`example.com` becomes
+`https://example.com`). `Ctrl+L` focuses the bar with the whole URL
+selected. Clicking the bar behaves like a desktop browser's: the first
+click selects everything so typing replaces the URL, and clicking again
+while it already has focus just places the caret where you clicked, so
+selecting part of the URL by hand still works. `Enter` navigates and
+`Escape` blurs.
+
 ### Tabs
 
 Tabs can be created, switched, closed, duplicated, pinned, muted, and
@@ -313,6 +362,14 @@ When there are more tabs than fit, the tab strip scrolls horizontally with
 the mouse wheel, and the active tab is scrolled into view whenever it
 changes. The last 25 closed tabs are remembered and can be reopened with
 `Ctrl+Shift+T`.
+
+Dragging a tab out of the strip — releasing it below the toolbar — tears
+it off into a new window placed near the drop point. The new window
+inherits the source window's privacy mode (a private tab detaches into a
+private window), the moved tab keeps its session so logins carry over, and
+it never enters the reopen list. Dragging the last tab out closes the
+emptied window; dragging within the strip still reorders as before, and
+the dimmed tab previews when a drag has entered the tear-off zone.
 
 ### State updates
 
@@ -415,6 +472,9 @@ used for the installer or executable icon.
   backward and wrapping past the first match (it can display "1 of N");
   forward search and counts are accurate.
 - Authentication state is per-session only; nothing is synced anywhere.
+- Saved passwords are encrypted with the operating system's own credential
+  store; there is no sync, no password export, and no automatic fill on
+  page load (fill is offered from the page's right-click menu).
 
 ---
 
@@ -471,7 +531,10 @@ targets a specific layer, so a failure narrows down where to look.
 | 43 | Hide two tiles, drag another to a new position, restart the app | Tile preferences | Hidden tiles stay out of the grid ("Show 2 hidden tiles" restores them); the dragged order survives the restart; the bookmarks bar order is unaffected. |
 | 44 | Open `daybreak://settings`, type "memory" in the search box, then clear it; click "Performance" in the sidebar | Settings structure | Search hides non-matching rows and empty sections live; clearing restores everything; the sidebar highlights the section in view and smooth-scrolls on click. |
 | 45 | In Settings, flip a toggle and pick a different search engine — no Save button anywhere | Settings auto-save | Each change applies at once in every open window and survives a restart; a failed save shows a toast instead of failing silently. |
-| 46 | On `daybreak://bookmarks` (or history / downloads / apps / performance), type in the sidebar search box, then press `Escape` | Sidebar search on the panel pages | Non-matching rows hide and emptied cards collapse as you type; a "no results" line appears when nothing matches; `Escape` (or clearing the box) restores everything. |
+| 46 | On `daybreak://bookmarks` (or history / downloads / passwords / apps / performance), type in the sidebar search box, then press `Escape` | Sidebar search on the panel pages | Non-matching rows hide and emptied cards collapse as you type; a "no results" line appears when nothing matches; `Escape` (or clearing the box) restores everything. |
+| 47 | Sign in on any website with a login form | Save-password bar | A bar appears under the toolbar: "Save password for <site> (username)?". Save stores it; Dismiss discards it; navigating to another site removes it. |
+| 48 | Answer "Never" on the bar, then submit the same login again; open `daybreak://passwords` | Never-save list | No bar appears for that site anymore; it is listed under "Never save" and "Allow again" restores prompting. |
+| 49 | Right-click a field on a site with a saved login, choose "Fill password — username"; then open `daybreak://passwords` | Fill + manage | Both fields fill (username only if empty); the page lists the login with Show / Copy / Edit / Delete, supports "Add password" and "Delete all", and persists across a restart. |
 
 ---
 
@@ -480,8 +543,10 @@ targets a specific layer, so a failure narrows down where to look.
 ```
 main.js
 ├─ persisted data          → bookmarks.json, history.json, downloads.json,
-│                             settings.json in Electron's userData folder
-│                             (private-session downloads are filtered out
+│                             settings.json, passwords.json in Electron's
+│                             userData folder (the passwords inside it are
+│                             encrypted with the OS credential store;
+│                             private-session downloads are filtered out
 │                             of downloads.json; settings.json also holds
 │                             the New Tab tile preferences)
 ├─ windows[]               → one state object per window: BaseWindow,
@@ -508,16 +573,18 @@ main.js
                               metrics, overlay extra height, page click-away,
                               JSON export/import (bookmarks & history),
                               New Tab tile preferences, error pages
-                              (retry, certificate exceptions)
+                              (retry, certificate exceptions), saved logins
+                              (encrypted store, capture, prompt, fill)
 
 preload.js                 → window.api bridge for the overlay UI (toolbar,
                              bookmarks bar, menus, find bar)
 
 tab-preload.js             → window.internalAPI for daybreak:// pages only;
                              plus the page mousedown relay that closes the
-                             toolbar's floating menus on page clicks, and
-                             the action bridge for error pages, export/
-                             import and New Tab tile preferences
+                             toolbar's floating menus on page clicks, the
+                             login-capture relay for the save-password bar,
+                             and the action bridge for error pages, export/
+                             import, saved logins and New Tab tile preferences
 
 index.html                 → the overlay: tab strip (drag reorder, wheel
                              scroll), address bar, bookmarks bar (200px
@@ -525,6 +592,6 @@ index.html                 → the overlay: tab strip (drag reorder, wheel
                              menu, editor, drag reorder), menus, find bar
 
 pages.js                   → generators for the daybreak:// pages (incl.
-                             error pages) + APPS hub
+                             error pages and the passwords manager) + APPS hub
 2FA.html                   → self-contained TOTP authenticator app
 ```
