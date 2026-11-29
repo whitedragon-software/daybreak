@@ -142,6 +142,31 @@
   /* A discarded (Memory Saver) tab is unchanged visually except a slightly
      dimmed title — it's still a real tab, just not currently running. */
   .tab.discarded .tab-title { opacity: 0.65; }
+
+  /* =============== tab groups =============== */
+  /* Membership is drawn as a colored underline on every member tab (the
+     color rides in as the --gc custom property set per element). */
+  .tab.grouped { box-shadow: inset 0 -3px 0 var(--gc, var(--accent)); }
+  /* The header chip that prefixes a group's block in the strip: a colored
+     pill with the group's name. Click toggles collapse (a collapsed group
+     renders ONLY its header, with the member count); right-click opens the
+     group menu (rename, color, ungroup, close). */
+  .group-header {
+    display: flex; align-items: center; gap: 5px;
+    height: 20px; margin: 0 2px 6px 0; padding: 0 8px;
+    border-radius: 10px; flex-shrink: 0; max-width: 150px;
+    font-size: 10.5px; font-weight: 600; line-height: 1;
+    cursor: pointer; overflow: hidden;
+    transition: filter .1s ease;
+  }
+  .group-header:hover { filter: brightness(1.12); }
+  .group-header .gh-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
+  .group-header .gh-count {
+    background: rgba(0,0,0,0.22); border-radius: 8px; padding: 2px 5px;
+    font-size: 9.5px; flex-shrink: 0; pointer-events: none;
+  }
+  .group-header .gh-chevron { font-size: 8px; opacity: .8; pointer-events: none; }
+
   /* Private-window indicator — a small pill next to the logo, shown only
      when the overlay is a private window's (body.private comes from the
      state push). */
@@ -242,6 +267,10 @@
   .bm-label { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .bm-empty { font-size: 11px; color: var(--text-dim); padding: 0 4px; }
   .bm-chip.bm-dragging { opacity: 0.45; cursor: grabbing; }
+  /* Folder chips: same chip body, a folder glyph instead of a favicon. */
+  .bm-chip .bm-folder-icon {
+    width: 14px; height: 11px; flex-shrink: 0; color: var(--accent);
+  }
 
   /* =============== find bar =============== */
   #findBar {
@@ -339,6 +368,28 @@
   #pwNever:hover { background: var(--hover); color: var(--text); }
   #pwDismiss { background: transparent; color: var(--text-dim); padding: 5px 8px; font-size: 13px; }
   #pwDismiss:hover { background: var(--hover); color: var(--text); }
+
+  /* =============== nested submenu ("Add to group") =============== */
+  /* The submenu is position:FIXED and placed by JS from the parent item's
+     rect — inside the parent menu it would be clipped by the menu's own
+     overflow-y scroll container. A short hide-delay bridges the pointer's
+     trip from the item to the submenu (see the JS side). */
+  .menu-item.has-sub { position: relative; }
+  .menu-item .mi-arrow { color: var(--text-dim); font-size: 12px; flex-shrink: 0; line-height: 1; }
+  .menu-item .submenu {
+    position: fixed; min-width: 190px; display: none;
+  }
+  .menu-item .submenu.show { display: block; opacity: 1; transform: none; pointer-events: auto; }
+  .group-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+
+  /* Group menu color swatches */
+  .color-row { display: flex; align-items: center; gap: 7px; padding: 7px 10px; flex-wrap: wrap; }
+  .color-swatch {
+    width: 18px; height: 18px; border-radius: 50%; cursor: pointer;
+    border: 2px solid transparent; transition: transform .1s ease;
+  }
+  .color-swatch:hover { transform: scale(1.15); }
+  .color-swatch.selected { border-color: var(--text); }
 </style>
 </head>
 <body>
@@ -408,6 +459,8 @@
   <div id="tabContextMenu" class="floating-menu">
     <div class="menu-item" id="ctxReload"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><polyline points="20 4 20 9 15 9"/></svg></span><span class="mi-label">Reload</span></div>
     <div class="menu-item" id="ctxDuplicate"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="8" y="8" width="11" height="11" rx="1.5"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/></svg></span><span class="mi-label">Duplicate tab</span></div>
+    <div class="menu-item has-sub" id="ctxGroup"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="4" rx="1.5"/><rect x="3.5" y="11" width="8" height="4" rx="1.5"/><rect x="3.5" y="17.5" width="8" height="4" rx="1.5"/></svg></span><span class="mi-label">Add to group</span><span class="mi-arrow">&#8250;</span><div class="floating-menu submenu" id="groupSubmenu"></div></div>
+    <div class="menu-item" id="ctxUngroup" style="display:none"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="4" rx="1.5"/><rect x="3.5" y="11" width="8" height="4" rx="1.5"/><line x1="15" y1="13" x2="20" y2="13" opacity="0"/><line x1="15.5" y1="13" x2="19.5" y2="13"/></svg></span><span class="mi-label">Remove from group</span></div>
     <div class="menu-item" id="ctxPin"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="17" x2="12" y2="21.5"/><path d="M6 9a6 6 0 0 1 12 0c0 2.5-1.7 3.3-1.7 5H7.7C7.7 12.3 6 11.5 6 9z"/></svg></span><span class="mi-label">Pin tab</span></div>
     <div class="menu-item" id="ctxMute"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="10.5 5 6 8.5 3 8.5 3 15.5 6 15.5 10.5 19"/><line x1="15" y1="9" x2="20.5" y2="14.5"/><line x1="20.5" y1="9" x2="15" y2="14.5"/></svg></span><span class="mi-label">Mute tab</span></div>
     <div class="menu-divider"></div>
@@ -423,6 +476,11 @@
     <div class="menu-item danger" id="bmCtxDelete"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="4.5 6.5 19.5 6.5"/><path d="M8.5 6.5V4.8a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v1.7"/><path d="M6.5 6.5l1 13.2a1 1 0 0 0 1 .9h7a1 1 0 0 0 1-.9l1-13.2"/></svg></span><span class="mi-label">Delete</span></div>
   </div>
 
+  <!-- One folder chip on the bookmarks bar opens this menu (rebuilt per
+       open from the window's state push): "Open all", the folder's
+       bookmarks, and a jump to the bookmark manager. -->
+  <div id="bmFolderMenu" class="floating-menu"></div>
+
   <div id="bmEditor" class="floating-menu bm-editor">
     <div class="bm-editor-title">Edit bookmark</div>
     <label for="bmEditName">Name</label>
@@ -432,6 +490,24 @@
     <div class="bm-editor-actions">
       <button id="bmEditCancel">Cancel</button>
       <button id="bmEditSave" class="primary">Save</button>
+    </div>
+  </div>
+
+  <div id="groupContextMenu" class="floating-menu">
+    <div class="menu-item" id="grpCtxRename"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 19.5l1-4L16 5a1.6 1.6 0 0 1 2.3 0l.7.7a1.6 1.6 0 0 1 0 2.3L8.5 18.5l-4 1z"/></svg></span><span class="mi-label">Rename group&#8230;</span></div>
+    <div class="color-row" id="grpColorRow"></div>
+    <div class="menu-divider"></div>
+    <div class="menu-item" id="grpCtxUngroup"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="4" rx="1.5"/><rect x="3.5" y="11" width="8" height="4" rx="1.5"/><line x1="15.5" y1="13" x2="19.5" y2="13"/></svg></span><span class="mi-label">Ungroup all tabs</span></div>
+    <div class="menu-item danger" id="grpCtxClose"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="17" y1="7" x2="7" y2="17"/><line x1="7" y1="7" x2="17" y2="17"/></svg></span><span class="mi-label">Close group</span></div>
+  </div>
+
+  <div id="grpEditor" class="floating-menu bm-editor">
+    <div class="bm-editor-title">Rename group</div>
+    <label for="grpEditName">Name</label>
+    <input id="grpEditName" type="text" spellcheck="false">
+    <div class="bm-editor-actions">
+      <button id="grpEditCancel">Cancel</button>
+      <button id="grpEditSave" class="primary">Save</button>
     </div>
   </div>
 
@@ -495,9 +571,16 @@
   var findInput = document.getElementById('findInput');
   var findCount = document.getElementById('findCount');
   var bmContextMenu = document.getElementById('bmContextMenu');
+  var bmFolderMenu = document.getElementById('bmFolderMenu');
   var bmEditor = document.getElementById('bmEditor');
   var bmEditName = document.getElementById('bmEditName');
   var bmEditUrl = document.getElementById('bmEditUrl');
+  var groupContextMenu = document.getElementById('groupContextMenu');
+  var grpEditor = document.getElementById('grpEditor');
+  var grpEditName = document.getElementById('grpEditName');
+  var ctxGroupItem = document.getElementById('ctxGroup');
+  var ctxUngroupItem = document.getElementById('ctxUngroup');
+  var groupSubmenu = document.getElementById('groupSubmenu');
 
   function activeTab() {
     return state.tabs.find(function (t) { return t.id === state.activeId; }) || null;
@@ -510,6 +593,25 @@
   }
   function hostOf(url) {
     try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return url || ''; }
+  }
+
+  // ---- tab groups ----
+  // Same palette main.js validates against; a group's color is always one
+  // of these, so swatches and underlines render straight from the hex.
+  var GROUP_COLORS = ['#5f6368', '#1a73e8', '#d93025', '#f9ab00', '#188038', '#ea4aaa', '#9334e6', '#12b5cb'];
+  function groupById(id) {
+    if (!id || !state.groups) return null;
+    return state.groups.find(function (g) { return g.id === id; }) || null;
+  }
+  function groupMembers(gid) {
+    return (state.tabs || []).filter(function (t) { return t.group === gid; });
+  }
+  // Text color on a header chip: dark text on light fills (the yellow),
+  // white on the saturated ones.
+  function groupTextColor(hex) {
+    if (!hex || hex.length !== 7) return '#fff';
+    var r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+    return (0.299 * r + 0.587 * g + 0.114 * b) > 150 ? '#202124' : '#ffffff';
   }
 
   function orderedTabs() {
@@ -610,6 +712,7 @@
   }
 
   function updateTabElement(el, tab) {
+    var grp = tab.group ? groupById(tab.group) : null;
     el.className = 'tab' +
       (tab.id === state.activeId ? ' active' : '') +
       (tab.pinned ? ' pinned' : '') +
@@ -617,7 +720,10 @@
       (tab.discarded ? ' discarded' : '') +
       (tab.audible ? ' audible' : '') +
       (tab.muted ? ' muted' : '') +
-      (tab.favicon ? ' has-favicon' : '');
+      (tab.favicon ? ' has-favicon' : '') +
+      (grp ? ' grouped' : '');
+    if (grp) el.style.setProperty('--gc', grp.color);
+    else el.style.removeProperty('--gc');
     el.title = tab.url;
 
     if (tab.favicon && el._favicon.src !== tab.favicon) el._favicon.src = tab.favicon;
@@ -634,6 +740,53 @@
 
   var lastScrolledActiveId = null;
 
+  // Group header chips are cached per group id and updated in place, the
+  // same way tab elements are.
+  var groupElById = {};
+
+  function ensureGroupHeader(g, collapsed) {
+    var el = groupElById[g.id];
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'group-header';
+      el.dataset.groupId = g.id;
+      el._name = document.createElement('span');
+      el._name.className = 'gh-name';
+      el.appendChild(el._name);
+      el._chev = document.createElement('span');
+      el._chev.className = 'gh-chevron';
+      el._chev.textContent = '\u25b8';
+      el.appendChild(el._chev);
+      el._count = document.createElement('span');
+      el._count.className = 'gh-count';
+      el.appendChild(el._count);
+      el.addEventListener('click', function () {
+        var cur = groupById(el.dataset.groupId);
+        if (cur) window.api.setGroupProps(cur.id, { collapsed: !cur.collapsed });
+      });
+      el.addEventListener('mousedown', function (e) { e.stopPropagation(); }); // never start a window drag
+      el.addEventListener('dblclick', function (e) { e.stopPropagation(); }); // never maximize
+      el.addEventListener('contextmenu', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        var cur = groupById(el.dataset.groupId);
+        if (cur) openGroupContextMenu(cur, e.clientX, e.clientY);
+      });
+      groupElById[g.id] = el;
+    }
+    var members = groupMembers(g.id).length;
+    el._name.textContent = g.name || 'New group';
+    el._count.textContent = String(members);
+    el._count.style.display = collapsed ? '' : 'none';
+    el._chev.textContent = collapsed ? '\u25b8' : '\u25be';
+    el._chev.style.display = collapsed ? '' : 'none';
+    el.style.background = g.color;
+    el.style.color = groupTextColor(g.color);
+    el.dataset.collapsed = collapsed ? '1' : '0';
+    el.title = (g.name || 'New group') + ' \u2014 click to ' + (collapsed ? 'expand' : 'collapse') + ', right-click for options';
+    return el;
+  }
+
   function renderTabs() {
     // Don't let a background state push (another tab's spinner, etc.) fight
     // the live drag-reorder preview below — it would snap the dragged tab
@@ -642,22 +795,46 @@
     if (tabDrag && tabDrag.dragging) return;
 
     var ordered = orderedTabs();
-    var seen = {};
+    // appended tracks what actually landed in the strip this pass — members
+    // of collapsed groups are NOT appended (their elements leave the DOM but
+    // stay cached for when the group expands again).
+    var appended = {};
+    var appendedHeaders = {};
+    var lastGroup = null;
     ordered.forEach(function (tab) {
-      seen[tab.id] = true;
       var el = ensureTabElement(tab);
       // Busy pages fire many state pushes in quick succession; a tab whose
       // own visible fields haven't actually changed shouldn't have its
       // content wiped and rebuilt just because SOME tab's state changed.
-      var sig = [tab.id === state.activeId, tab.pinned, tab.loading, tab.title, tab.url, tab.discarded, tab.audible, tab.muted, tab.favicon].join('\u0001');
+      var grp = tab.group ? groupById(tab.group) : null;
+      var sig = [tab.id === state.activeId, tab.pinned, tab.loading, tab.title, tab.url, tab.discarded, tab.audible, tab.muted, tab.favicon, tab.group || '', grp ? grp.color : ''].join('\u0001');
       if (tabSigById[tab.id] !== sig) {
         tabSigById[tab.id] = sig;
         updateTabElement(el, tab);
       }
+      // Group headers: one chip before the first member of every group. A
+      // COLLAPSED group renders only its header (members skipped), so the
+      // strip keeps one slot per group instead of its whole block.
+      if (grp && grp.collapsed) {
+        if (!appendedHeaders[grp.id]) {
+          appendedHeaders[grp.id] = true;
+          tabstrip.appendChild(ensureGroupHeader(grp, true));
+        }
+        return;
+      }
+      if (grp && tab.group !== lastGroup && !appendedHeaders[grp.id]) {
+        appendedHeaders[grp.id] = true;
+        tabstrip.appendChild(ensureGroupHeader(grp, false));
+      }
+      lastGroup = tab.group || null;
+      appended[tab.id] = true;
       tabstrip.appendChild(el); // re-appending an already-attached node just reorders it, no re-animation
     });
     Object.keys(tabElById).forEach(function (id) {
-      if (!seen[id]) { tabElById[id].remove(); delete tabElById[id]; delete tabSigById[id]; }
+      if (!appended[id]) { tabElById[id].remove(); delete tabElById[id]; delete tabSigById[id]; }
+    });
+    Object.keys(groupElById).forEach(function (gid) {
+      if (!appendedHeaders[gid] || !groupById(gid)) { groupElById[gid].remove(); delete groupElById[gid]; }
     });
 
     // The tab strip scrolls once there isn't room for every tab (see the
@@ -711,6 +888,23 @@
     tabstrip.insertBefore(tabDrag.el, placeBefore ? overTab : overTab.nextSibling);
   });
 
+  // The full strip order, INCLUDING tabs hidden inside collapsed groups:
+  // a collapsed group's header sits where the block belongs, so walking the
+  // strip children and splicing that group's members in at the header
+  // reconstructs the complete order. main.js needs the full list — a
+  // partial one would push hidden tabs to the end of the strip on drop.
+  function collectStripOrder() {
+    var ids = [];
+    Array.prototype.forEach.call(tabstrip.children, function (child) {
+      if (child.dataset && child.dataset.tabId) { ids.push(child.dataset.tabId); return; }
+      if (child.classList && child.classList.contains('group-header') && child.dataset.collapsed === '1') {
+        var gid = child.dataset.groupId;
+        state.tabs.forEach(function (t) { if (t.group === gid) ids.push(t.id); });
+      }
+    });
+    return ids;
+  }
+
   document.addEventListener('mouseup', function () {
     if (!tabDrag) return;
     if (tabDrag.dragging) {
@@ -720,11 +914,12 @@
       if (tabDrag.detaching) {
         // Released below the toolbar: the tab moves to its own new window.
         // No reorder call — main.js removes the tab from this window and the
-        // next state push rebuilds the strip without it.
+        // next state push rebuilds the strip without it. A detached tab also
+        // leaves its group: it arrives ungrouped in the new window, and the
+        // source group is pruned there if this was its last member.
         window.api.detachTab(tabDrag.id);
       } else {
-        var orderedIds = Array.prototype.map.call(tabstrip.children, function (child) { return child.dataset.tabId; });
-        window.api.reorderTabs(orderedIds);
+        window.api.reorderTabs(collectStripOrder());
       }
     }
     tabDrag = null;
@@ -765,18 +960,25 @@
     // reorder — it would snap the chips back to their pre-drag order
     // mid-gesture. Normal rendering resumes the moment the drag ends.
     if (bmDrag && bmDrag.dragging) return;
-    var list = state.bookmarks || [];
+    // The bar shows the TOP LEVEL of the bookmarks as chips, then one chip
+    // per folder; a folder's members live in that folder's dropdown menu.
+    var list = (state.bookmarks || []).filter(function (b) { return !b.folderId; });
+    var fdrs = state.bookmarkFolders || [];
     // Unlike tabs, a bookmark's visible fields can change without its id
     // changing (edit name/URL/favicon), so the signature has to include
-    // them — an id-only signature would never rebuild after an edit.
+    // them — an id-only signature would never rebuild after an edit. A
+    // bookmark's folderId is part of it too: moving it in or out of a
+    // folder changes which chips the bar shows.
     var signature = list.map(function (b) {
       return b.id + '\u0001' + (b.title || '') + '\u0001' + (b.url || '') + '\u0001' + (b.favicon || '');
+    }).join('\u0002') + '\u0003' + fdrs.map(function (f) {
+      return f.id + '\u0001' + (f.name || '');
     }).join('\u0002');
     if (signature === lastBookmarksSignature) return; // nothing actually changed — don't touch the DOM
     lastBookmarksSignature = signature;
 
     bookmarksBar.innerHTML = '';
-    if (!list.length) {
+    if (!list.length && !fdrs.length) {
       var empty = document.createElement('span');
       empty.className = 'bm-empty';
       empty.textContent = 'Bookmarks you save will appear here';
@@ -785,6 +987,9 @@
     }
     list.forEach(function (b) {
       bookmarksBar.appendChild(buildBookmarkChip(b));
+    });
+    fdrs.forEach(function (f) {
+      bookmarksBar.appendChild(buildFolderChip(f));
     });
   }
 
@@ -835,6 +1040,100 @@
     return chip;
   }
 
+  // ---- bookmark folder chips ----
+  // One chip per folder; clicking it opens bmFolderMenu with the folder's
+  // members. Folder chips carry data-folder-id (never data-bm-id), so the
+  // bookmark drag-reorder scans skip them; they do not drag.
+  function buildFolderChip(f) {
+    var chip = document.createElement('div');
+    chip.className = 'bm-chip bm-folder-chip';
+    chip.dataset.folderId = f.id;
+    chip.title = f.name + ' (folder)';
+    chip.innerHTML = '<svg class="bm-folder-icon" viewBox="0 0 20 15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M1.5 2.5c0-.6.4-1 1-1h5l2 2.5h8c.6 0 1 .4 1 1v8.5c0 .6-.4 1-1 1h-15c-.6 0-1-.4-1-1z"/></svg>';
+    var label = document.createElement('span');
+    label.className = 'bm-label';
+    label.textContent = f.name;
+    chip.appendChild(label);
+    chip.addEventListener('click', function (e) {
+      e.stopPropagation(); // keep the document-level menu closer out of the way
+      var wasOpen = bmFolderMenu.classList.contains('show') && bmFolderMenu.dataset.folderId === f.id;
+      if (wasOpen) { closeAllMenus(); return; }
+      openBmFolderMenu(f, chip);
+    });
+    return chip;
+  }
+
+  function openBmFolderMenu(f, chip) {
+    closeAllMenus();
+    bmFolderMenu.dataset.folderId = f.id;
+    var members = (state.bookmarks || []).filter(function (b) { return b.folderId === f.id; });
+
+    // "Open all (N)" first, then one item per member, then a jump to the
+    // manager — all built with DOM methods, since titles/URLs come from
+    // web content.
+    var openAll = document.createElement('div');
+    openAll.className = 'menu-item';
+    var openAllLabel = document.createElement('span');
+    openAllLabel.className = 'mi-label';
+    openAllLabel.textContent = members.length ? 'Open all (' + members.length + ')' : 'Empty folder';
+    openAll.appendChild(openAllLabel);
+    openAll.addEventListener('click', function () {
+      closeAllMenus();
+      members.forEach(function (b) { window.api.createTab(b.url, { background: true }); });
+    });
+    bmFolderMenu.appendChild(openAll);
+    if (members.length) {
+      var div = document.createElement('div');
+      div.className = 'menu-divider';
+      bmFolderMenu.appendChild(div);
+    }
+    members.forEach(function (b) {
+      var item = document.createElement('div');
+      item.className = 'menu-item';
+      item.title = b.url;
+      var lab = document.createElement('span');
+      lab.className = 'mi-label';
+      lab.textContent = b.title || b.url;
+      item.appendChild(lab);
+      item.addEventListener('click', function (e) {
+        closeAllMenus();
+        if (e.ctrlKey || e.metaKey) { window.api.createTab(b.url, { background: true }); return; }
+        if (state.activeId) window.api.navigate(state.activeId, b.url);
+        else window.api.createTab(b.url);
+      });
+      bmFolderMenu.appendChild(item);
+    });
+    var foot = document.createElement('div');
+    foot.className = 'menu-divider';
+    bmFolderMenu.appendChild(foot);
+    var manage = document.createElement('div');
+    manage.className = 'menu-item';
+    var manageLabel = document.createElement('span');
+    manageLabel.className = 'mi-label';
+    manageLabel.textContent = 'Manage bookmarks\u2026';
+    manage.appendChild(manageLabel);
+    manage.addEventListener('click', function () {
+      window.api.createTab('daybreak://bookmarks');
+      closeAllMenus();
+    });
+    bmFolderMenu.appendChild(manage);
+
+    // Anchored under the chip when possible, flipped back inside near the
+    // right edge — same rules as the chip's context menu.
+    var top = 84, left = null;
+    if (chip) {
+      var r = chip.getBoundingClientRect();
+      left = r.left;
+      top = Math.round(r.bottom + 6);
+    }
+    bmFolderMenu.style.top = top + 'px';
+    bmFolderMenu.style.right = '';
+    bmFolderMenu.style.left = Math.round(Math.min(Math.max(8, left === null ? (window.innerWidth - 220) / 2 : left), Math.max(8, window.innerWidth - 228))) + 'px';
+    capMenuHeight(bmFolderMenu, top);
+    bmFolderMenu.classList.add('show');
+    growToFit(bmFolderMenu);
+  }
+
   // ---- bookmark drag-to-reorder ----
   // Same gesture model as the tab strip: hold, pass a 5px threshold, then
   // the bar reorders live under the cursor. The dragged chip is skipped
@@ -865,8 +1164,11 @@
     if (bmDrag.dragging) {
       bmDrag.el.classList.remove('bm-dragging');
       suppressNextBmClick = true;
-      var ids = Array.prototype.map.call(bookmarksBar.querySelectorAll('.bm-chip'), function (c) { return c.dataset.bmId; });
-      window.api.reorderBookmarks(ids);
+      // Only bookmark chips carry data-bm-id — folder chips never join this
+      // scan. The bar only ever orders the TOP LEVEL (its own chips), so
+      // the scoped payload targets the top level explicitly.
+      var ids = Array.prototype.map.call(bookmarksBar.querySelectorAll('.bm-chip[data-bm-id]'), function (c) { return c.dataset.bmId; });
+      window.api.reorderBookmarks({ ids: ids, folderId: null });
       // A click event fires in the same task, right after this handler —
       // clear the suppressor after it so it can never eat a LATER,
       // unrelated click on a chip.
@@ -956,15 +1258,23 @@
     menuDropdown.classList.remove('show');
     tabContextMenu.classList.remove('show');
     bmContextMenu.classList.remove('show');
+    bmFolderMenu.classList.remove('show');
     bmEditId = null;
     bmEditor.classList.remove('show');
+    hideGroupSubmenu(true);
+    groupContextMenu.classList.remove('show');
+    grpEditId = null;
+    grpEditor.classList.remove('show');
     shrinkOverlayIfIdle();
   }
   function anyMenuOpen() {
     return menuDropdown.classList.contains('show') ||
            tabContextMenu.classList.contains('show') ||
            bmContextMenu.classList.contains('show') ||
-           bmEditor.classList.contains('show');
+           bmFolderMenu.classList.contains('show') ||
+           bmEditor.classList.contains('show') ||
+           groupContextMenu.classList.contains('show') ||
+           grpEditor.classList.contains('show');
   }
 
   // Reserve exactly as much extra overlay height as the floating element
@@ -1007,6 +1317,12 @@
     contextTabId = tab.id;
     document.getElementById('ctxPin').querySelector('.mi-label').textContent = tab.pinned ? 'Unpin tab' : 'Pin tab';
     document.getElementById('ctxMute').querySelector('.mi-label').textContent = tab.muted ? 'Unmute tab' : 'Mute tab';
+    // Group entries: pinned tabs can never join a group (main.js refuses),
+    // so both items hide for them. A tab already in a group also gets the
+    // one-click "Remove from group" entry.
+    ctxGroupItem.style.display = tab.pinned ? 'none' : '';
+    ctxUngroupItem.style.display = (!tab.pinned && tab.group) ? '' : 'none';
+    hideGroupSubmenu();
     tabContextMenu.style.top = (y + 2) + 'px';
     tabContextMenu.style.left = x + 'px';
     tabContextMenu.style.right = '';
@@ -1062,6 +1378,187 @@
   document.getElementById('ctxMute').addEventListener('click', function () { if (contextTabId) window.api.toggleMuteTab(contextTabId); closeAllMenus(); });
   document.getElementById('ctxCloseOthers').addEventListener('click', function () { if (contextTabId) window.api.closeOtherTabs(contextTabId); closeAllMenus(); });
   document.getElementById('ctxClose').addEventListener('click', function () { if (contextTabId) window.api.closeTab(contextTabId); closeAllMenus(); });
+
+  // ---- tab groups: "Add to group" submenu + group management ----
+  // The submenu (New group + one entry per existing group) is populated at
+  // open time, so it always reflects the groups that exist right now.
+  function populateGroupSubmenu(tabId) {
+    groupSubmenu.innerHTML = '';
+    var newItem = document.createElement('div');
+    newItem.className = 'menu-item';
+    var newIcon = document.createElement('span');
+    newIcon.className = 'mi-icon';
+    newIcon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+    newItem.appendChild(newIcon);
+    var newLabel = document.createElement('span');
+    newLabel.className = 'mi-label';
+    newLabel.textContent = 'New group';
+    newItem.appendChild(newLabel);
+    newItem.addEventListener('click', function () {
+      closeAllMenus();
+      window.api.addTabToGroup(tabId, null);
+    });
+    groupSubmenu.appendChild(newItem);
+    var groups = state.groups || [];
+    if (groups.length) {
+      var div = document.createElement('div');
+      div.className = 'menu-divider';
+      groupSubmenu.appendChild(div);
+      groups.forEach(function (g) {
+        var it = document.createElement('div');
+        it.className = 'menu-item';
+        var dot = document.createElement('span');
+        dot.className = 'group-dot';
+        dot.style.background = g.color;
+        it.appendChild(dot);
+        var lbl = document.createElement('span');
+        lbl.className = 'mi-label';
+        lbl.textContent = g.name || 'New group';
+        it.appendChild(lbl);
+        var cnt = document.createElement('span');
+        cnt.className = 'mi-shortcut';
+        cnt.textContent = String(groupMembers(g.id).length);
+        it.appendChild(cnt);
+        it.addEventListener('click', function () {
+          closeAllMenus();
+          window.api.addTabToGroup(tabId, g.id);
+        });
+        groupSubmenu.appendChild(it);
+      });
+    }
+  }
+  function showGroupSubmenu() {
+    if (!contextTabId) return;
+    if (groupSubHideTimer) { clearTimeout(groupSubHideTimer); groupSubHideTimer = null; }
+    populateGroupSubmenu(contextTabId);
+    groupSubmenu.classList.add('show');
+    // Fixed positioning from the parent item's rect (inside the parent menu
+    // the submenu would be clipped by its scroll container). Anchored to the
+    // item's right edge; flipped to the left when it would cross the
+    // window's right edge; shifted up when it would cross the bottom.
+    var r = ctxGroupItem.getBoundingClientRect();
+    groupSubmenu.style.right = '';
+    groupSubmenu.style.top = Math.max(4, r.top - 6) + 'px';
+    groupSubmenu.style.left = (r.right + 2) + 'px';
+    var sr = groupSubmenu.getBoundingClientRect();
+    if (sr.right > window.innerWidth - 8) {
+      groupSubmenu.style.left = '';
+      groupSubmenu.style.right = Math.max(4, window.innerWidth - r.left + 2) + 'px';
+    }
+    sr = groupSubmenu.getBoundingClientRect();
+    if (sr.bottom > winH - 4) groupSubmenu.style.top = Math.max(4, winH - sr.height - 8) + 'px';
+  }
+  var groupSubHideTimer = null;
+  function hideGroupSubmenu(immediate) {
+    if (groupSubHideTimer) { clearTimeout(groupSubHideTimer); groupSubHideTimer = null; }
+    if (immediate) {
+      groupSubmenu.classList.remove('show');
+      return;
+    }
+    // Short grace period so the pointer can travel from the item to the
+    // fixed-positioned submenu without the submenu vanishing mid-trip.
+    groupSubHideTimer = setTimeout(function () {
+      groupSubHideTimer = null;
+      groupSubmenu.classList.remove('show');
+    }, 260);
+  }
+  ctxGroupItem.addEventListener('mouseenter', function () {
+    if (tabContextMenu.classList.contains('show') && ctxGroupItem.style.display !== 'none') showGroupSubmenu();
+  });
+  ctxGroupItem.addEventListener('mouseleave', function () { hideGroupSubmenu(false); });
+  groupSubmenu.addEventListener('mouseenter', function () {
+    if (groupSubHideTimer) { clearTimeout(groupSubHideTimer); groupSubHideTimer = null; }
+  });
+  groupSubmenu.addEventListener('mouseleave', function () { hideGroupSubmenu(true); });
+  ctxGroupItem.addEventListener('click', function () {
+    // Clicking the item itself toggles the submenu (for pointer users who
+    // don't discover the hover behavior).
+    if (groupSubmenu.classList.contains('show')) hideGroupSubmenu(true); else showGroupSubmenu();
+  });
+  ctxUngroupItem.addEventListener('click', function () {
+    if (contextTabId) window.api.removeTabFromGroup(contextTabId);
+    closeAllMenus();
+  });
+
+  // ---- group context menu (right-click a group header chip) ----
+  var contextGroupId = null;
+  function openGroupContextMenu(g, x, y) {
+    closeAllMenus();
+    contextGroupId = g.id;
+    var row = document.getElementById('grpColorRow');
+    row.innerHTML = '';
+    GROUP_COLORS.forEach(function (c) {
+      var sw = document.createElement('div');
+      sw.className = 'color-swatch' + (c === g.color ? ' selected' : '');
+      sw.style.background = c;
+      sw.title = c;
+      sw.addEventListener('click', function () {
+        window.api.setGroupProps(contextGroupId, { color: c });
+        closeAllMenus();
+      });
+      row.appendChild(sw);
+    });
+    groupContextMenu.style.top = (y + 2) + 'px';
+    groupContextMenu.style.left = x + 'px';
+    groupContextMenu.style.right = '';
+    capMenuHeight(groupContextMenu, y + 2);
+    groupContextMenu.classList.add('show');
+    var rect = groupContextMenu.getBoundingClientRect();
+    if (rect.right > window.innerWidth - 8) {
+      groupContextMenu.style.left = Math.max(8, window.innerWidth - rect.width - 8) + 'px';
+    }
+    growToFit(groupContextMenu);
+  }
+  document.getElementById('grpCtxRename').addEventListener('click', function () {
+    var gid = contextGroupId;
+    if (gid) openGroupEditor(gid); else closeAllMenus();
+  });
+  document.getElementById('grpCtxUngroup').addEventListener('click', function () {
+    if (contextGroupId) window.api.ungroupTabGroup(contextGroupId);
+    closeAllMenus();
+  });
+  document.getElementById('grpCtxClose').addEventListener('click', function () {
+    if (contextGroupId) window.api.closeTabGroup(contextGroupId);
+    closeAllMenus();
+  });
+
+  // ---- group rename editor (header right-click → Rename) ----
+  var grpEditId = null;
+  function openGroupEditor(gid) {
+    closeAllMenus();
+    var g = groupById(gid);
+    if (!g) return;
+    grpEditId = gid;
+    grpEditName.value = g.name || '';
+    // Anchored under the group's header chip when possible, centered under
+    // the toolbar as a fallback.
+    var top = 40, left = null;
+    var header = groupElById[gid];
+    if (header && header.parentNode) {
+      var r = header.getBoundingClientRect();
+      left = r.left;
+      top = Math.round(r.bottom + 6);
+    }
+    grpEditor.style.top = top + 'px';
+    grpEditor.style.right = '';
+    grpEditor.style.left = Math.round(Math.min(Math.max(8, left === null ? (window.innerWidth - 320) / 2 : left), Math.max(8, window.innerWidth - 328))) + 'px';
+    capMenuHeight(grpEditor, top);
+    grpEditor.classList.add('show');
+    growToFit(grpEditor);
+    grpEditName.focus();
+    grpEditName.select();
+  }
+  function saveGroupEditor() {
+    var id = grpEditId;
+    var name = grpEditName.value;
+    closeAllMenus();
+    if (id && name.trim()) window.api.setGroupProps(id, { name: name });
+  }
+  document.getElementById('grpEditSave').addEventListener('click', saveGroupEditor);
+  document.getElementById('grpEditCancel').addEventListener('click', function () { closeAllMenus(); });
+  grpEditName.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); saveGroupEditor(); }
+  });
 
   // ---- bookmark chip context menu (right-click a chip) ----
   function openBmContextMenu(x, y) {
@@ -1356,13 +1853,16 @@
   var dragStartMouse = null, dragStartWin = null;
   tabRow.addEventListener('mousedown', function (e) {
     if (e.button !== 0) return;
-    if (e.target.closest('.tab, button')) return;
+    // Group header chips belong to the strip (they open/close their group),
+    // so pressing one must not start a window drag — same rule as tabs and
+    // buttons.
+    if (e.target.closest('.tab, .group-header, button')) return;
     dragStartMouse = { x: e.screenX, y: e.screenY };
     window.api.windowDragStart();
     window.api.getWindowPosition().then(function (pos) { dragStartWin = pos; });
   });
   tabRow.addEventListener('dblclick', function (e) {
-    if (e.target.closest('.tab, button')) return;
+    if (e.target.closest('.tab, .group-header, button')) return;
     window.api.maximizeWindow();
   });
 

@@ -93,6 +93,362 @@ window.addEventListener('mousedown', () => {
   }, true);
 })();
 
+// ---- login-field suggestions (every http/https page) ----
+//
+// Focusing or clicking a login field — a username-type input that belongs to
+// a form with a password field, or the password field itself — opens a small
+// dropdown under the field listing the accounts saved for this site; picking
+// one fills both fields at once, the way a desktop browser's password
+// manager does. The dropdown is built here, in the preload's isolated world:
+// page scripts see the element (they would see any DOM node) but can never
+// reach the IPC behind it, and the fill goes through the same native-setter
+// + input/change sequence the context-menu fill uses, so framework-managed
+// inputs notice it.
+//
+// Everything is defensive — this runs inside arbitrary websites. Any failure
+// just means no dropdown; it must never break or delay the page.
+(function () {
+  if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+
+  var box = null;        // the dropdown element while open
+  var rows = [];         // [{ id, username, el }]
+  var activeIdx = -1;    // keyboard highlight
+  var fieldCtx = null;   // { field, isPassword } while open
+  var querying = false;  // a pw:suggest round-trip is in flight
+  var pickFocusPending = 0; // timestamp: the pick's own focus move, ignore that one focusin
+
+  function visible(el) { return !!(el.offsetParent || el.getClientRects().length); }
+
+  // Fill through the native value setter + input/change events, so sites
+  // whose inputs are framework-managed register the change.
+  function setVal(el, v) {
+    if (!el) return;
+    var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    var d = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (d && d.set) d.set.call(el, v); else el.value = v;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  // The visible password field that pairs with `el`: the one inside the
+  // same form, or — for formless SPA logins — the nearest one by vertical
+  // distance, and only while it actually sits next to the field (so an
+  // ordinary site search box on a page that also has a login form somewhere
+  // else never triggers the dropdown).
+  function pwFieldFor(el) {
+    var list = Array.prototype.filter.call(
+      document.querySelectorAll('input[type="password"]:not([disabled]):not([readonly])'),
+      visible
+    );
+    if (!list.length) return null;
+    var scope = el && el.closest && el.closest('form');
+    if (scope) {
+      for (var i = 0; i < list.length; i++) { if (scope.contains(list[i])) return list[i]; }
+      return null; // the field's own form has no password field — not a login form
+    }
+    var best = null, bestD = Infinity;
+    var tr = el.getBoundingClientRect();
+    for (var j = 0; j < list.length; j++) {
+      var d = Math.abs(list[j].getBoundingClientRect().top - tr.top);
+      if (d < bestD) { bestD = d; best = list[j]; }
+    }
+    return (best && bestD <= 260) ? best : null;
+  }
+
+  // Is `el` a field the suggestion dropdown belongs on?
+  function loginFieldInfo(el) {
+    if (!el || el.tagName !== 'INPUT' || el.disabled || el.readOnly) return null;
+    if (!visible(el)) return null;
+    if (el.type === 'password') return { field: el, isPassword: true };
+    if (el.type === 'text' || el.type === 'email' || el.type === '') {
+      if (pwFieldFor(el)) return { field: el, isPassword: false };
+    }
+    return null;
+  }
+
+  // The username field that pairs with a password field: the first visible
+  // text-like input before it in the same form, else the first text-like
+  // input in the form at all.
+  function userFieldFor(pw) {
+    var scope = pw.closest('form') || document.body;
+    var inputs = Array.prototype.slice.call(scope.querySelectorAll('input'));
+    var idx = inputs.indexOf(pw);
+    var i, cand = null;
+    for (i = idx - 1; i >= 0; i--) {
+      var t = inputs[i].type;
+      if (inputs[i] === pw) continue;
+      if (t === 'text' || t === 'email' || t === '') { if (visible(inputs[i])) return inputs[i]; if (!cand) cand = inputs[i]; }
+    }
+    if (!cand) {
+      for (i = 0; i < inputs.length; i++) {
+        if (inputs[i] === pw) continue;
+        var t2 = inputs[i].type;
+        if (t2 === 'text' || t2 === 'email' || t2 === '') { cand = inputs[i]; break; }
+      }
+    }
+    return cand;
+  }
+
+  function closeBox() {
+    if (box && box.parentNode) box.parentNode.removeChild(box);
+    box = null;
+    rows = [];
+    activeIdx = -1;
+    fieldCtx = null;
+    document.removeEventListener('mousedown', outsideClose, true);
+    document.removeEventListener('keydown', onKey, true);
+    document.removeEventListener('input', onFieldInput, true);
+  }
+
+  function outsideClose(e) {
+    if (!box) return;
+    if (fieldCtx && (e.target === fieldCtx.field)) return; // clicking the field keeps it open
+    if (box.contains(e.target)) return;
+    closeBox();
+  }
+
+  function onFieldInput(e) {
+    if (!box || !fieldCtx || e.target !== fieldCtx.field) return;
+    // Typing filters the list live (empty text shows everything); when
+    // nothing matches, the dropdown goes away.
+    var q = String(fieldCtx.field.value || '').toLowerCase();
+    var any = false;
+    for (var i = 0; i < rows.length; i++) {
+      var hit = !q || String(rows[i].username || '').toLowerCase().indexOf(q) !== -1;
+      rows[i].el.style.display = hit ? '' : 'none';
+      if (hit) any = true;
+    }
+    if (!any) { closeBox(); return; }
+    setActive(-1);
+    place();
+  }
+
+  function onKey(e) {
+    if (!box) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      var vis = rows.filter(function (r) { return r.el.style.display !== 'none'; });
+      if (!vis.length) return;
+      e.preventDefault();
+      var cur = vis.indexOf(rows[activeIdx]);
+      var next = e.key === 'ArrowDown' ? (cur + 1) % vis.length : (cur - 1 + vis.length) % vis.length;
+      setActive(rows.indexOf(vis[next]));
+    } else if (e.key === 'Enter') {
+      if (activeIdx >= 0 && rows[activeIdx] && rows[activeIdx].el.style.display !== 'none') {
+        e.preventDefault();
+        e.stopPropagation();
+        choose(rows[activeIdx].id);
+      }
+    } else if (e.key === 'Escape') {
+      if (box) { e.stopPropagation(); closeBox(); }
+    }
+  }
+
+  function setActive(i) {
+    activeIdx = i;
+    rows.forEach(function (r, ri) { r.el.style.background = ri === activeIdx ? '#f1f3f4' : ''; });
+  }
+
+  function place() {
+    if (!box || !fieldCtx) return;
+    var r = fieldCtx.field.getBoundingClientRect();
+    box.style.left = Math.round(r.left + window.scrollX) + 'px';
+    box.style.top = Math.round(r.bottom + window.scrollY + 2) + 'px';
+    box.style.minWidth = Math.max(220, Math.round(r.width)) + 'px';
+  }
+
+  function choose(id) {
+    var ctx = fieldCtx;
+    pickFocusPending = Date.now();
+    closeBox();
+    if (!ctx) return;
+    ipcRenderer.invoke('pw:fillById', id).then(function (res) {
+      if (!res || !res.ok || typeof res.password !== 'string') return;
+      var pw = ctx.isPassword ? ctx.field : pwFieldFor(ctx.field);
+      if (!pw) return;
+      var uf = userFieldFor(pw);
+      if (uf) setVal(uf, String(res.username || ''));
+      setVal(pw, res.password);
+      pw.focus(); // fires the one focusin pickFocusPending swallows — the
+                  // freshly filled password field must not re-offer the list
+    }).catch(function () { /* never break the page */ });
+  }
+
+  function rowEl(it) {
+    var r = document.createElement('div');
+    r.style.cssText = 'display:flex;align-items:center;gap:10px;padding:8px 14px;cursor:pointer;white-space:nowrap;';
+    var av = document.createElement('div');
+    av.style.cssText = 'width:22px;height:22px;border-radius:50%;background:#1a73e8;color:#fff;' +
+      'font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;flex-shrink:0;';
+    av.textContent = (String(it.username || '')[0] || '?').toUpperCase();
+    var label = document.createElement('div');
+    label.style.cssText = 'overflow:hidden;text-overflow:ellipsis;';
+    label.textContent = it.username || '(no username)';
+    r.appendChild(av);
+    r.appendChild(label);
+    // pointerdown + preventDefault keeps focus in the field (no blur race)
+    // while the fill happens.
+    r.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      choose(it.id);
+    });
+    r.addEventListener('mousemove', function () {
+      var i = -1;
+      for (var j = 0; j < rows.length; j++) { if (rows[j].el === r) { i = j; break; } }
+      setActive(i);
+    });
+    return r;
+  }
+
+  function openWith(items, info) {
+    closeBox();
+    fieldCtx = info;
+    box = document.createElement('div');
+    box.setAttribute('data-daybreak-autofill', '1');
+    box.style.cssText = 'position:absolute;z-index:2147483647;background:#fff;border:1px solid #dadce0;' +
+      'border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.22);color:#202124;padding:4px 0;' +
+      'font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;max-width:340px;overflow:hidden;';
+    rows = items.map(function (it) {
+      var r = rowEl(it);
+      box.appendChild(r);
+      return { id: it.id, username: it.username, el: r };
+    });
+    var foot = document.createElement('div');
+    foot.style.cssText = 'border-top:1px solid #e0e0e0;margin-top:4px;padding:7px 14px;font-size:12px;' +
+      'color:#5f6368;cursor:pointer;white-space:nowrap;';
+    foot.textContent = 'Manage passwords\u2026';
+    foot.addEventListener('pointerdown', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeBox();
+      ipcRenderer.send('page:drop-link', 'daybreak://passwords');
+    });
+    box.appendChild(foot);
+    document.body.appendChild(box);
+    place();
+    // Listen on the capture phase so the page cannot swallow these.
+    document.addEventListener('mousedown', outsideClose, true);
+    document.addEventListener('keydown', onKey, true);
+    document.addEventListener('input', onFieldInput, true);
+  }
+
+  function maybeOpen(el) {
+    var info = loginFieldInfo(el);
+    if (!info) return;
+    if (box && fieldCtx && fieldCtx.field === info.field) return; // already showing for this field
+    if (querying) return;
+    querying = true;
+    ipcRenderer.invoke('pw:suggest', {}).then(function (res) {
+      querying = false;
+      if (!res || !res.items || !res.items.length) return;
+      // The focus may have moved on while the round-trip ran.
+      var now = loginFieldInfo(document.activeElement);
+      if (!now || now.field !== el) return;
+      openWith(res.items, now);
+    }).catch(function () { querying = false; });
+  }
+
+  document.addEventListener('focusin', function (e) {
+    try {
+      // The pick itself moves focus to the filled password field; that one
+      // focusin must not instantly re-offer the same list. A real refocus
+      // (or click, which goes through the mousedown path) still opens.
+      if (pickFocusPending && Date.now() - pickFocusPending < 400) { pickFocusPending = 0; return; }
+      maybeOpen(e.target);
+    } catch (err) { /* never break the page */ }
+  });
+  // A click into an already-focused field (no new focusin) re-offers the list.
+  document.addEventListener('mousedown', function (e) {
+    try { maybeOpen(e.target); } catch (err) { /* ignore */ }
+  }, true);
+  // Scrolling or resizing moves the field away from the dropdown — close
+  // rather than track, like the desktop browsers do for their own popups.
+  document.addEventListener('scroll', function () { if (box) closeBox(); }, true);
+  window.addEventListener('resize', function () { if (box) closeBox(); });
+  window.addEventListener('pagehide', function () { closeBox(); });
+})();
+
+// ---- drag a link out to open it in a new tab ----
+//
+// Dragging a link (or an image) and releasing it now opens it as a NEW tab
+// of this window: dropped onto the page it used to either navigate the
+// current tab away or do nothing, and dropped outside the window it used to
+// vanish. The relay only REPORTS the URL — main.js resolves the sender's
+// window and validates before anything opens.
+//
+// What is deliberately left alone:
+//   - the app's own reorder drags (New Tab tiles, bookmarks page rows) mark
+//     themselves with a data type / attribute and are skipped entirely;
+//   - drops into editable fields still insert the URL text there;
+//   - drop targets the page itself accepted (a dragover that was
+//     preventDefault()-ed) belong to the page — its drop handler runs;
+//   - a drag that never really moved is treated as a click, not a gesture.
+(function () {
+  var tracked = null; // { url, x, y, moved, handled } while a link/image drag is live
+  var acceptedByPage = false; // the page preventDefault()-ed the last dragover
+
+  function usable(url) {
+    return !!url && (/^https?:/i.test(url) || /^daybreak:/i.test(url));
+  }
+
+  document.addEventListener('dragstart', function (e) {
+    try {
+      var t = e.target;
+      if (t && t.closest && t.closest('[data-daybreak-nodrag]')) { tracked = null; return; }
+      // Bubble phase, so the app pages' own dragstart handlers have already
+      // run and their marker is visible in the drag store.
+      var types = e.dataTransfer && e.dataTransfer.types ? e.dataTransfer.types : [];
+      for (var i = 0; i < types.length; i++) {
+        if (String(types[i]).indexOf('daybreak-reorder') !== -1) { tracked = null; return; }
+      }
+      var url = '';
+      if (t && t.closest) {
+        var a = t.closest('a[href]');
+        if (a && a.href) url = a.href;
+        else if (t.tagName === 'IMG' && t.src) url = t.src;
+      }
+      if (!usable(url)) { tracked = null; return; }
+      tracked = { url: url, x: e.screenX, y: e.screenY, moved: false, handled: false };
+      acceptedByPage = false;
+    } catch (err) { tracked = null; }
+  }, false);
+
+  document.addEventListener('dragover', function (e) {
+    if (!tracked) return;
+    try {
+      if (Math.abs(e.screenX - tracked.x) > 8 || Math.abs(e.screenY - tracked.y) > 8) tracked.moved = true;
+      acceptedByPage = !!e.defaultPrevented;
+    } catch (err) { /* ignore */ }
+  }, false);
+
+  document.addEventListener('drop', function (e) {
+    if (!tracked || tracked.handled) return;
+    try {
+      var t = e.target;
+      if (t && t.closest && t.closest('input, textarea, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"]')) { tracked = null; return; }
+      if (acceptedByPage || e.defaultPrevented) { tracked = null; return; }
+      if (!tracked.moved) { tracked = null; return; }
+      e.preventDefault();
+      tracked.handled = true;
+      ipcRenderer.send('page:drop-link', tracked.url);
+    } catch (err) { tracked = null; }
+  }, false);
+
+  document.addEventListener('dragend', function (e) {
+    if (!tracked) return;
+    var drag = tracked;
+    tracked = null;
+    try {
+      if (drag.handled) return;
+      // dropEffect 'none' means the drop was cancelled (Escape) or landed
+      // outside any drop target — including outside the window. That is
+      // exactly the "dragged it out" gesture: open the link in a new tab.
+      var cancelled = !e.dataTransfer || e.dataTransfer.dropEffect === 'none';
+      if (cancelled && drag.moved) ipcRenderer.send('page:drop-link', drag.url);
+    } catch (err) { /* never break the page */ }
+  }, false);
+})();
+
 // This preload is attached to every tab's WebContentsView, including tabs
 // showing arbitrary websites — so the bridge is only exposed when the
 // document being loaded is one of our own internal "daybreak://" pages.
@@ -103,6 +459,18 @@ if (window.location.protocol === 'daybreak:') {
     addBookmark: (url, title) => ipcRenderer.invoke('bookmarks:add', { url, title }),
     updateBookmark: (id, patch) => ipcRenderer.invoke('bookmarks:update', { id, patch }),
     removeBookmark: (id) => ipcRenderer.invoke('bookmarks:remove', id),
+    // Manual order for bookmarks — the bookmarks page's drag-reorder and its
+    // Sort A→Z action send either a bare id array (top level) or a scoped
+    // { ids, folderId } payload here; main.js validates both shapes.
+    reorderBookmarks: (payload) => ipcRenderer.send('bookmarks:reorder', payload),
+
+    // Bookmark folders: one flat level of named groups. Members are
+    // bookmarks whose folderId points at a folder; deleting a folder moves
+    // its members back to the top level (never deletes them).
+    listFolders: () => ipcRenderer.invoke('folders:list'),
+    createFolder: (name) => ipcRenderer.invoke('folders:create', name),
+    renameFolder: (id, name) => ipcRenderer.invoke('folders:rename', { id, name }),
+    deleteFolder: (id) => ipcRenderer.invoke('folders:delete', id),
 
     getHistory: () => ipcRenderer.invoke('history:list'),
     removeHistory: (id) => ipcRenderer.invoke('history:remove', id),
@@ -138,6 +506,7 @@ if (window.location.protocol === 'daybreak:') {
     // password at a time, by id, inside the main process (copy goes through
     // the clipboard there; the plaintext never round-trips for that).
     getPasswords: () => ipcRenderer.invoke('pw:list'),
+    reorderPasswords: (orderedIds) => ipcRenderer.invoke('pw:reorder', orderedIds),
     revealPassword: (id) => ipcRenderer.invoke('pw:reveal', id),
     copyPassword: (id) => ipcRenderer.invoke('pw:copy', id),
     addPassword: (payload) => ipcRenderer.invoke('pw:save', payload),

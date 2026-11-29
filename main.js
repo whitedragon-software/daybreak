@@ -142,7 +142,12 @@ function createBrowserState(priv) {
     // Pending "Save password?" bar state (see the pw:capture handler).
     // The password itself lives ONLY here in the main process — the overlay
     // is told the host and username, nothing else.
-    pwPrompt: null
+    pwPrompt: null,
+    // Tab groups are per-window, per-run state: id → { id, name, color,
+    // collapsed, createdAt }. Members are tracked on the tabs themselves
+    // (tab.group); a group with no members is pruned immediately, so what
+    // the overlay is pushed always describes real, non-empty groups.
+    groups: new Map()
   };
 }
 
@@ -172,6 +177,17 @@ function stateFromSender(sender) {
 function stateFromTabId(id) {
   for (const st of windows) {
     if (st.tabs.has(id)) return st;
+  }
+  return null;
+}
+
+// Group ids are window-local; resolve the owning window from the id alone.
+// Empty groups are pruned on principle, so a missing group means the sender
+// is talking about one that no longer exists — the handlers treat that as
+// a no-op rather than resurrecting it.
+function stateFromGroupId(groupId) {
+  for (const st of windows) {
+    if (st.groups.has(groupId)) return st;
   }
   return null;
 }
@@ -218,7 +234,37 @@ function saveJSONDebounced(name, getData) {
   }, 300);
 }
 
-let bookmarks = loadJSON('bookmarks.json', []);
+// Bookmarks and their folders share one file. Older versions stored a bare
+// array of bookmarks — that shape still loads (no folders), while new saves
+// write { folders, items }. A folder is { id, name, createdAt }; a bookmark
+// inside one carries a folderId, and a bookmark without one sits at the top
+// level — which is what the bookmarks bar, the New Tab tiles and the
+// manager's "Top level" scope show.
+const rawBookmarkFile = loadJSON('bookmarks.json', []);
+let bookmarks = Array.isArray(rawBookmarkFile)
+  ? rawBookmarkFile
+  : (rawBookmarkFile && Array.isArray(rawBookmarkFile.items) ? rawBookmarkFile.items : []);
+let bookmarkFolders = (!Array.isArray(rawBookmarkFile) && rawBookmarkFile && Array.isArray(rawBookmarkFile.folders))
+  ? rawBookmarkFile.folders
+  : [];
+// Normalize what loaded: drop junk folder records, heal dangling folderIds
+// (a folder deleted by a hand-edited file must not strand its members).
+bookmarkFolders = bookmarkFolders
+  .filter((f) => f && typeof f === 'object' && typeof f.id === 'string' && f.id)
+  .map((f) => ({ id: f.id, name: String(f.name || 'Folder').trim().slice(0, 100) || 'Folder', createdAt: Number(f.createdAt) || Date.now() }));
+{
+  const folderIdSet = new Set(bookmarkFolders.map((f) => f.id));
+  bookmarks.forEach((b) => {
+    if (!b || typeof b !== 'object') return;
+    if (typeof b.folderId !== 'string' || !folderIdSet.has(b.folderId)) delete b.folderId;
+  });
+}
+// A folderId is only valid while the folder exists; everything else means
+// "top level". Callers pass user/renderer data through here.
+function validFolderId(folderId) {
+  if (typeof folderId !== 'string' || !folderId) return null;
+  return bookmarkFolders.some((f) => f.id === folderId) ? folderId : null;
+}
 let history = loadJSON('history.json', []);
 let downloads = loadJSON('downloads.json', []);
 // Memory Saver now defaults ON: an idle background tab holds a whole
@@ -234,7 +280,11 @@ let downloads = loadJSON('downloads.json', []);
 // URL, pruned when the bookmark is removed, and carried over when its URL
 // is edited — see the bookmarks handlers.
 let settings = Object.assign(
-  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, savePasswords: true, hiddenTiles: [], tileOrder: [] },
+  // autoFillPasswords: saved logins fill themselves into a matching site's
+  // login form while the fields are still empty (see autoFillForTab). Both
+  // switches must be on: savePasswords gates capturing/prompting, this one
+  // gates the silent fill.
+  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [] },
   loadJSON('settings.json', {})
 );
 
@@ -243,7 +293,7 @@ let settings = Object.assign(
 // busy page firing several navigations within milliseconds, or a
 // downloads's progress ticking) — those are debounced so we don't do a
 // synchronous disk write on every single event.
-function saveBookmarks() { saveJSON('bookmarks.json', bookmarks); }
+function saveBookmarks() { saveJSON('bookmarks.json', { folders: bookmarkFolders, items: bookmarks }); }
 function saveHistory() { saveJSONDebounced('history.json', () => history); }
 function saveDownloads() {
   // Private-window downloads stay in the in-memory list for the current
@@ -294,6 +344,11 @@ async function loadPasswordStore() {
         password = await safeStorage.decryptStringAsync(Buffer.from(String(it.pass || ''), 'base64'));
       } catch (err) { continue; } // undecryptable (e.g. written by another OS account) — drop it, never crash
       if (!password) continue;
+      // "[object Object]" is the fingerprint of a bug in an older build (a
+      // non-string was stored where the password belongs). Such a row has no
+      // usable password to keep — drop it instead of showing the artifact
+      // again on the Passwords page.
+      if (password === '[object Object]') continue;
       items.push({
         id: typeof it.id === 'string' && it.id ? it.id : randomUUID(),
         origin: typeof it.origin === 'string' ? it.origin : '',
@@ -410,6 +465,11 @@ function serializeState(st) {
     activeId: st.activeId,
     settings,
     bookmarks,
+    bookmarkFolders,
+    // Tab groups of THIS window (members reference them by id below). The
+    // objects are plain data — name, color, collapsed — so they serialize
+    // straight over the IPC push.
+    groups: [...st.groups.values()],
     tabs: [...st.tabs.entries()].map(([id, tab]) => {
       const wc = tab.view && !tab.view.webContents.isDestroyed() ? tab.view.webContents : null;
 
@@ -439,6 +499,10 @@ function serializeState(st) {
         url: tab.url,
         loading: tab.loading,
         pinned: !!tab.pinned,
+        // Pinned tabs never carry a group (enforced in togglePinTab and the
+        // reorder sweep) — the null here keeps the renderer's rendering and
+        // the main state consistent even if a stale value ever survived.
+        group: tab.pinned ? null : (tab.group || null),
         discarded: !tab.view,
         canGoBack: wc ? stats.canGoBack : false,
         canGoForward: wc ? stats.canGoForward : false,
@@ -927,6 +991,10 @@ function attachTabListeners(st, id, tab) {
 
   wc.on('dom-ready', () => {
     if (settings.adBlockEnabled) wc.insertCSS(AD_COSMETIC_CSS).catch(() => {});
+    // Auto-fill runs from the same moment: the page is parsed, login forms
+    // baked into the HTML exist already, and the retries inside
+    // autoFillForTab cover the script-built ones.
+    autoFillForTab(st, id, 0);
   });
 }
 
@@ -1037,6 +1105,9 @@ function createTab(st, url, opts) {
     url: initialUrl,
     loading: false,
     pinned: !!(opts && opts.pinned),
+    // Tab group membership is opt-in (right-click → Add to group); new tabs
+    // always start ungrouped, even when their opener is grouped.
+    group: null,
     lastHistoryId: null,
     // Last URL that actually COMMITTED in this tab (error pages and failed
     // navigations never set it). Error pages use it as their "Go back"
@@ -1109,6 +1180,14 @@ function setActiveTab(st, id) {
   const tab = st.tabs.get(id);
   if (!tab) return;
   if (!tab.view) reviveTab(st, id);
+  // A collapsed group never hides the ACTIVE tab — the strip would lose the
+  // very tab the user is looking at. Paths like closeTab's "activate the
+  // neighbor" fallback can land on a tab inside a collapsed block, so the
+  // group opens automatically the moment one of its members gets focus.
+  if (tab.group) {
+    const group = st.groups.get(tab.group);
+    if (group && group.collapsed) group.collapsed = false;
+  }
   tab.lastActiveAt = Date.now();
   st.activeId = id;
   layout(st);
@@ -1164,6 +1243,7 @@ function closeTab(st, id) {
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
   }
   st.tabs.delete(id);
+  if (tab.group) pruneGroupIfEmpty(st, tab.group);
   if (st.pwPrompt && st.pwPrompt.tabId === id) { st.pwPrompt = null; syncPwPrompt(st); }
 
   if (st.activeId === id) {
@@ -1217,6 +1297,7 @@ function removeDetachedTab(st, id) {
     if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
   }
   st.tabs.delete(id);
+  if (tab.group) pruneGroupIfEmpty(st, tab.group);
   if (st.pwPrompt && st.pwPrompt.tabId === id) { st.pwPrompt = null; syncPwPrompt(st); }
   if (!winAlive(st)) return;
   if (st.tabs.size === 0) { st.win.close(); return; }
@@ -1233,6 +1314,9 @@ function togglePinTab(st, id) {
   const tab = st.tabs.get(id);
   if (!tab) return;
   tab.pinned = !tab.pinned;
+  // Pinned tabs never live in a group: pinning one pulls it out (the block
+  // moves to the pinned area, so it would strand its group anyway).
+  if (tab.pinned && tab.group) removeTabFromGroup(st, id);
   pushState(st);
 }
 
@@ -1249,6 +1333,221 @@ function reorderTabs(st, orderedIds) {
   [...finalOrder, ...missing].forEach((id) => { if (st.tabs.has(id)) newMap.set(id, st.tabs.get(id)); });
   st.tabs.clear();
   newMap.forEach((v, k) => st.tabs.set(k, v));
+
+  // Group bookkeeping after a strip reorder, using the same rules the
+  // desktop browsers use for dragging around groups:
+  //   - a tab dropped BETWEEN two tabs of the same group joins that group;
+  //   - a grouped tab with no group neighbor on either side has been dragged
+  //     out of its block and leaves the group (a group left with no members
+  //     is pruned);
+  //   - groups never straddle the pinned boundary — pinned tabs carry no
+  //     group at all (pinning one clears it, see togglePinTab).
+  // The renderer sends the FULL order (collapsed groups splice their hidden
+  // members back in at the header's position), so nothing here can strand a
+  // tab at the end just because it was not visible in the strip.
+  //
+  // Both rules are computed against a SNAPSHOT of the pre-drop memberships,
+  // in two phases. Deciding while mutating (the obvious single pass) is
+  // order-dependent: the first member to see "no group neighbor" would
+  // leave, which would then destroy the very evidence the tab dropped
+  // inside the block needed to join it. Snapshot first, then apply.
+  const stripOrder = [...st.tabs.keys()];
+  const snapshot = new Map();
+  stripOrder.forEach((id) => {
+    const t = st.tabs.get(id);
+    snapshot.set(id, t && !t.pinned ? t.group : null);
+  });
+
+  // Phase 1 — joins: the same group on BOTH sides means the tab was dropped
+  // inside that group's block. Snapshot-based, so the order of this sweep
+  // does not matter.
+  const assigned = new Map();
+  stripOrder.forEach((id, i) => {
+    const tab = st.tabs.get(id);
+    if (!tab || tab.pinned) return;
+    const prevGroup = i > 0 ? snapshot.get(stripOrder[i - 1]) : null;
+    const nextGroup = i < stripOrder.length - 1 ? snapshot.get(stripOrder[i + 1]) : null;
+    if (prevGroup && prevGroup === nextGroup) assigned.set(id, prevGroup);
+  });
+
+  // How many members each group had BEFORE the drop — a group with exactly
+  // one member is a legitimate singleton (the header shows it with a count
+  // of 1), so its lone member has no "block" to be dragged out of and is
+  // never evicted. Only multi-member groups can be left.
+  const snapMembers = new Map();
+  stripOrder.forEach((id) => {
+    const g = snapshot.get(id);
+    if (g) snapMembers.set(g, (snapMembers.get(g) || 0) + 1);
+  });
+
+  // Phase 2 — apply joins, then evict members of a MULTI-member group whose
+  // neighbors (evaluated AFTER the joins landed) are both outside it.
+  let groupChanged = false;
+  const effectiveGroup = (id) => (assigned.has(id) ? assigned.get(id) : snapshot.get(id));
+  stripOrder.forEach((id, i) => {
+    const tab = st.tabs.get(id);
+    if (!tab) return;
+    if (tab.pinned) {
+      // Pinned tabs carry no group — clear any stale membership so a pinned
+      // tab can never render with a group underline.
+      if (tab.group) {
+        const old = tab.group;
+        tab.group = null;
+        pruneGroupIfEmpty(st, old);
+        groupChanged = true;
+      }
+      return;
+    }
+    if (assigned.has(id)) {
+      if (tab.group !== assigned.get(id)) {
+        const old = tab.group;
+        tab.group = assigned.get(id);
+        pruneGroupIfEmpty(st, old);
+        groupChanged = true;
+      }
+      return;
+    }
+    const current = snapshot.get(id);
+    if (!current) return;
+    const prevGroup = i > 0 ? effectiveGroup(stripOrder[i - 1]) : null;
+    const nextGroup = i < stripOrder.length - 1 ? effectiveGroup(stripOrder[i + 1]) : null;
+    if (prevGroup !== current && nextGroup !== current && (snapMembers.get(current) || 0) > 1) {
+      tab.group = null;
+      pruneGroupIfEmpty(st, current);
+      groupChanged = true;
+    }
+  });
+  if (groupChanged) pushState(st);
+}
+
+// ---------------- tab groups ----------------
+
+// One palette shared by main (validation) and the overlay (swatches). A
+// group's color must be one of these — everything else in the UI (underline,
+// header chip, menu dots) renders straight from the hex value.
+const GROUP_COLORS = ['#5f6368', '#1a73e8', '#d93025', '#f9ab00', '#188038', '#ea4aaa', '#9334e6', '#12b5cb'];
+const GROUP_NAME_MAX = 30;
+
+function groupMembersInOrder(st, groupId) {
+  const ids = [];
+  for (const [id, tab] of st.tabs) {
+    if (tab.group === groupId) ids.push(id);
+  }
+  return ids;
+}
+
+// A group with no members must never reach a state push — every place a
+// membership changes or a tab goes away funnels through here.
+function pruneGroupIfEmpty(st, groupId) {
+  if (!groupId || !st.groups.has(groupId)) return;
+  if (!groupMembersInOrder(st, groupId).length) st.groups.delete(groupId);
+}
+
+// Groups live as contiguous blocks in the strip: joining a group moves the
+// tab right after its last member so the header chip always sits directly
+// ahead of the block. A group's first member keeps its own position — the
+// header will find it wherever it is.
+function placeTabWithGroup(st, tabId, groupId) {
+  if (!st.groups.has(groupId)) return;
+  const members = groupMembersInOrder(st, groupId).filter((id) => id !== tabId);
+  if (!members.length) return;
+  const lastMember = members[members.length - 1];
+  const order = [...st.tabs.keys()];
+  order.splice(order.indexOf(tabId), 1);
+  order.splice(order.indexOf(lastMember) + 1, 0, tabId);
+  const newMap = new Map();
+  order.forEach((id) => { const t = st.tabs.get(id); if (t) newMap.set(id, t); });
+  st.tabs.clear();
+  newMap.forEach((v, k) => st.tabs.set(k, v));
+}
+
+// Add a tab to a group (groupId=null creates one). Returns the group, or
+// null when the tab is gone — pinned tabs never join a group.
+function addTabToGroup(st, tabId, groupId) {
+  const tab = st.tabs.get(tabId);
+  if (!tab) return null;
+  if (tab.pinned) return st.groups.get(tab.group) || null;
+  let group = groupId ? st.groups.get(groupId) : null;
+  if (!group) {
+    const id = randomUUID();
+    group = {
+      id,
+      name: 'New group',
+      color: GROUP_COLORS[st.groups.size % GROUP_COLORS.length],
+      collapsed: false,
+      createdAt: Date.now()
+    };
+    st.groups.set(id, group);
+    groupId = id;
+  }
+  const oldGroup = tab.group;
+  tab.group = groupId;
+  if (oldGroup && oldGroup !== groupId) pruneGroupIfEmpty(st, oldGroup);
+  placeTabWithGroup(st, tabId, groupId);
+  // A tab that joins a collapsed group would land in a hidden block; the
+  // group un-collapses so what just happened is visible.
+  if (group.collapsed) group.collapsed = false;
+  return group;
+}
+
+function removeTabFromGroup(st, tabId) {
+  const tab = st.tabs.get(tabId);
+  if (!tab || !tab.group) return;
+  const old = tab.group;
+  tab.group = null;
+  pruneGroupIfEmpty(st, old);
+}
+
+function setTabGroupProps(st, groupId, patch) {
+  const group = st.groups.get(groupId);
+  if (!group || !patch || typeof patch !== 'object') return group;
+  if (typeof patch.name === 'string') {
+    const name = patch.name.trim().slice(0, GROUP_NAME_MAX);
+    if (name) group.name = name; // an emptied name keeps the current one
+  }
+  if (typeof patch.color === 'string' && GROUP_COLORS.includes(patch.color)) group.color = patch.color;
+  if (typeof patch.collapsed === 'boolean') {
+    group.collapsed = patch.collapsed;
+    // A collapsed group never hides the ACTIVE tab: collapsing one that
+    // holds focus first moves focus to the nearest tab outside it, and if
+    // the whole strip is this one group the collapse is refused instead of
+    // hiding everything.
+    if (group.collapsed && st.activeId) {
+      const activeTab = st.tabs.get(st.activeId);
+      if (activeTab && activeTab.group === groupId) {
+        const candidates = [...st.tabs.keys()].filter((id) => {
+          if (id === st.activeId) return false;
+          const t = st.tabs.get(id);
+          return t && t.group !== groupId && !t.pinned;
+        });
+        if (!candidates.length) {
+          const anyOther = [...st.tabs.keys()].filter((id) => {
+            if (id === st.activeId) return false;
+            const t = st.tabs.get(id);
+            return t && t.group !== groupId;
+          });
+          if (anyOther.length) candidates.push(...anyOther);
+        }
+        if (candidates.length) setActiveTab(st, candidates[0]);
+        else group.collapsed = false;
+      }
+    }
+  }
+  return group;
+}
+
+function ungroupAll(st, groupId) {
+  for (const [, tab] of st.tabs) {
+    if (tab.group === groupId) tab.group = null;
+  }
+  st.groups.delete(groupId);
+}
+
+// Closes every member tab (closeTab handles the active-tab fallback and the
+// empty-window case), then drops the group itself.
+function closeTabGroup(st, groupId) {
+  for (const id of groupMembersInOrder(st, groupId)) closeTab(st, id);
+  st.groups.delete(groupId);
 }
 
 // ---------------- keyboard shortcuts ----------------
@@ -1545,6 +1844,44 @@ ipcMain.handle('tabs:duplicate', (e, id) => { const st = stateFromTabId(id); if 
 // Tab tear-off (drag a tab out of the strip, release below the toolbar).
 ipcMain.handle('tabs:detach', (e, id) => { const st = stateFromTabId(id); if (st) detachTabToNewWindow(st, id); });
 ipcMain.handle('tabs:togglePin', (e, id) => { const st = stateFromTabId(id); if (st) togglePinTab(st, id); });
+
+// Tab groups. Membership lives on the tab, the group record on the window —
+// all four handlers resolve the window from what they are given (tab id or
+// group id) so they always act on the sender's own window, never a global
+// "current" one.
+ipcMain.handle('tabs:groupAdd', (e, tabId, groupId) => {
+  const st = stateFromTabId(tabId);
+  if (!st) return null;
+  // groupId null/undefined creates a fresh group holding just this tab.
+  const group = addTabToGroup(st, tabId, groupId || null);
+  pushState(st);
+  return group ? { id: group.id, name: group.name, color: group.color, collapsed: group.collapsed } : null;
+});
+ipcMain.handle('tabs:groupRemove', (e, tabId) => {
+  const st = stateFromTabId(tabId);
+  if (!st) return;
+  removeTabFromGroup(st, tabId);
+  pushState(st);
+});
+ipcMain.handle('tabs:groupProps', (e, groupId, patch) => {
+  const st = stateFromGroupId(groupId);
+  if (!st) return null;
+  const group = setTabGroupProps(st, groupId, patch);
+  pushState(st);
+  return group ? { id: group.id, name: group.name, color: group.color, collapsed: group.collapsed } : null;
+});
+ipcMain.handle('tabs:groupUngroup', (e, groupId) => {
+  const st = stateFromGroupId(groupId);
+  if (!st) return;
+  ungroupAll(st, groupId);
+  pushState(st);
+});
+ipcMain.handle('tabs:groupClose', (e, groupId) => {
+  const st = stateFromGroupId(groupId);
+  if (!st) return;
+  closeTabGroup(st, groupId);
+  pushState(st);
+});
 ipcMain.handle('tabs:toggleMute', (e, id) => {
   const hit = findTab(id);
   if (hit && hit.tab.view) {
@@ -1737,6 +2074,22 @@ ipcMain.on('page:click', (e) => {
   if (st && overlayAlive(st)) st.overlay.webContents.send('ui:click-away');
 });
 
+// Dropping a dragged link (or image) — the drag relay in tab-preload.js
+// reports the URL here. The URL is re-validated in this process: http(s) is
+// loaded as given, a bare domain is resolved like the address bar would,
+// and our own daybreak:// pages open as tabs too. The link becomes a normal
+// tab of the SENDER's window, so a private window's dropped links stay
+// private. Anything else (other schemes, empty strings) is ignored.
+ipcMain.on('page:drop-link', (e, url) => {
+  const st = stateFromSender(e.sender);
+  if (!st || typeof url !== 'string') return;
+  const target = url.trim();
+  if (!target) return;
+  if (/^daybreak:\/\//i.test(target)) { createTab(st, target); return; }
+  if (/^https?:\/\//i.test(target)) { createTab(st, target); return; }
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(target) && looksLikeUrl(target)) createTab(st, normalizeUrl(target));
+});
+
 // Manual window dragging (BaseWindow + multiple WebContentsViews doesn't
 // reliably honor -webkit-app-region: drag, so the tab row implements this
 // itself using real screen coordinates from mouse events). This only needs
@@ -1825,9 +2178,13 @@ ipcMain.handle('zoom:reset', (_e, id) => {
 // ---------------- IPC: bookmarks ----------------
 
 ipcMain.handle('bookmarks:list', () => bookmarks);
-ipcMain.handle('bookmarks:add', (_e, { url, title, favicon }) => {
+ipcMain.handle('bookmarks:add', (_e, { url, title, favicon, folderId }) => {
   if (!bookmarks.some((b) => b.url === url)) {
-    bookmarks.push({ id: randomUUID(), url, title: title || url, favicon: favicon || null, timestamp: Date.now() });
+    const fid = validFolderId(folderId);
+    bookmarks.push(Object.assign(
+      { id: randomUUID(), url, title: title || url, favicon: favicon || null, timestamp: Date.now() },
+      fid ? { folderId: fid } : {}
+    ));
     saveBookmarks();
     // Bookmarks are global data; every open window's bar and star states
     // resync, not just the one the change came from.
@@ -1881,21 +2238,43 @@ ipcMain.handle('bookmarks:update', (_e, { id, patch }) => {
     const t = patch.title.trim();
     b.title = t || b.url; // an emptied name falls back to the URL, like Chrome
   }
+  // Move between folders: null / '' puts the bookmark back at the top
+  // level, a valid id moves it into that folder, an unknown id is ignored.
+  if (patch.folderId === null || typeof patch.folderId === 'string') {
+    const fid = validFolderId(patch.folderId);
+    if (fid) b.folderId = fid; else delete b.folderId;
+  }
   saveBookmarks();
   // Bookmarks are global data; every open window's bar and star states resync.
   pushStateAll();
   return bookmarks;
 });
 
-// Drag-to-reorder on the bookmarks bar sends the full new id order. The
-// renderer's DOM order describes the gesture, but this array stays the
-// source of truth: unknown ids are dropped, and bookmarks the renderer
-// didn't mention keep their relative order at the end.
-ipcMain.on('bookmarks:reorder', (_e, orderedIds) => {
-  if (!Array.isArray(orderedIds)) return;
+// Drag-to-reorder, scoped to one folder or to the top level. The renderer
+// sends { ids, folderId } — every listed id joins that scope (which is how
+// the manager page's drag moves a bookmark between folder sections) and
+// takes the given order; bookmarks not mentioned keep their relative order,
+// wherever they live. A bare array (older callers, the whole list) behaves
+// as the top-level scope. The stored array stays the single source of truth
+// behind the bar, the tiles and the manager page.
+ipcMain.on('bookmarks:reorder', (_e, payload) => {
+  let ids = null;
+  let fid = null;
+  if (Array.isArray(payload)) {
+    ids = payload;
+  } else if (payload && typeof payload === 'object' && Array.isArray(payload.ids)) {
+    ids = payload.ids;
+    fid = validFolderId(payload.folderId); // null = top level
+  }
+  if (!ids) return;
+  for (const id of ids) {
+    const b = bookmarks.find((x) => x.id === id);
+    if (!b) continue;
+    if (fid) b.folderId = fid; else delete b.folderId;
+  }
   const byId = new Map(bookmarks.map((b) => [b.id, b]));
   const next = [];
-  for (const id of orderedIds) {
+  for (const id of ids) {
     const b = byId.get(id);
     if (b) { next.push(b); byId.delete(id); }
   }
@@ -1903,6 +2282,42 @@ ipcMain.on('bookmarks:reorder', (_e, orderedIds) => {
   bookmarks = next;
   saveBookmarks();
   pushStateAll();
+});
+
+// ---------------- IPC: bookmark folders ----------------
+
+// Folders group bookmarks on the manager page and on the bookmarks bar
+// (a folder chip opens a menu of its members). They are one level deep —
+// no nesting — and deleting one never destroys anything: its bookmarks
+// move back to the top level.
+ipcMain.handle('folders:list', () => bookmarkFolders);
+ipcMain.handle('folders:create', (_e, name) => {
+  const n = String(name == null ? '' : name).trim().slice(0, 100) || 'New folder';
+  const folder = { id: randomUUID(), name: n, createdAt: Date.now() };
+  bookmarkFolders.push(folder);
+  saveBookmarks();
+  pushStateAll();
+  return { ok: true, folder, folders: bookmarkFolders, bookmarks };
+});
+ipcMain.handle('folders:rename', (_e, payload) => {
+  const id = payload && typeof payload === 'object' ? payload.id : null;
+  const name = payload && typeof payload === 'object' ? String(payload.name == null ? '' : payload.name).trim().slice(0, 100) : '';
+  const f = bookmarkFolders.find((x) => x.id === id);
+  if (!f) return { ok: false, error: 'That folder no longer exists.' };
+  if (name) f.name = name;
+  saveBookmarks();
+  pushStateAll();
+  return { ok: true, folders: bookmarkFolders, bookmarks };
+});
+ipcMain.handle('folders:delete', (_e, id) => {
+  const f = bookmarkFolders.find((x) => x.id === id);
+  if (!f) return { ok: false };
+  bookmarkFolders = bookmarkFolders.filter((x) => x.id !== id);
+  let moved = false;
+  bookmarks.forEach((b) => { if (b && b.folderId === id) { delete b.folderId; moved = true; } });
+  saveBookmarks();
+  pushStateAll();
+  return { ok: true, folders: bookmarkFolders, bookmarks };
 });
 
 // ---------------- IPC: history ----------------
@@ -1919,16 +2334,20 @@ ipcMain.handle('history:clear', () => {
   return history;
 });
 
-// ---------------- IPC: data export / import (bookmarks & history) ----------------
+// ---------------- IPC: data export / import (bookmarks, history, passwords) ----------------
 
-// Bookmarks and history can be exported to and imported from a plain,
-// versioned .json file — a small local backup/transfer story. The file
-// path ALWAYS comes from a native save/open dialog shown here in the main
-// process, never from the renderer: an internal page can only ask "show
-// the dialog", it can never name a file to write to or read from.
+// Bookmarks, history and passwords can be exported to and imported from a
+// plain, versioned .json file — a small local backup/transfer story. The
+// file path ALWAYS comes from a native save/open dialog shown here in the
+// main process, never from the renderer: an internal page can only ask
+// "show the dialog", it can never name a file to write to or read from.
 // Imports are merges, not replacements — nothing the user already has is
 // ever deleted or overwritten — and duplicates are skipped rather than
-// doubled (bookmarks by URL, history entries by URL + timestamp).
+// doubled (bookmarks by URL, history entries by URL + timestamp, logins by
+// host + username). The passwords export is the one deliberate exception
+// to "nothing sensitive leaves the app": the on-disk store is unreadable
+// on any other machine, so a MOVE needs a readable file — the page warns
+// and asks before every passwords export.
 
 const EXPORT_VERSION = 1;
 // Sanity cap for a single import, so a pathological file can't stall the
@@ -1978,15 +2397,40 @@ function normalizeImportItem(raw, withFavicon) {
 }
 
 ipcMain.handle('data:export', async (e, kind) => {
-  if (kind !== 'bookmarks' && kind !== 'history') return { ok: false, error: 'Unknown data type.' };
-  const source = kind === 'bookmarks' ? bookmarks : history;
+  if (kind !== 'bookmarks' && kind !== 'history' && kind !== 'passwords') return { ok: false, error: 'Unknown data type.' };
   // The export carries the data, not internal bookkeeping: ids are
   // regenerated on import, so they are left out here on purpose.
-  const items = source.map((r) => {
-    const item = { title: r.title || '', url: r.url, timestamp: r.timestamp || Date.now() };
-    if (kind === 'bookmarks') item.favicon = r.favicon || '';
-    return item;
-  });
+  let items;
+  if (kind === 'bookmarks') {
+    // Folders ride along by NAME (ids are regenerated on import): each row
+    // carries the name of its folder, and the folders list keeps empty
+    // folders from being lost.
+    const folderNameOf = (id) => {
+      if (!id) return '';
+      const f = bookmarkFolders.find((x) => x.id === id);
+      return f ? f.name : '';
+    };
+    items = bookmarks.map((r) => ({
+      title: r.title || '',
+      url: r.url,
+      timestamp: r.timestamp || Date.now(),
+      favicon: r.favicon || '',
+      folder: folderNameOf(r.folderId)
+    }));
+  } else if (kind === 'history') {
+    items = history.map((r) => ({ title: r.title || '', url: r.url, timestamp: r.timestamp || Date.now() }));
+  } else {
+    // Passwords export deliberately writes PLAINTEXT: an export the user
+    // cannot read back would be useless for moving to another machine (the
+    // on-disk blobs are keyed to THIS device's credential store), so the
+    // file is readable and the Passwords page warns and asks before every
+    // passwords export. The file also carries the warning in writing.
+    items = passwordStore.items.map((r) => ({
+      origin: r.origin || ('https://' + (hostnameOf(r.origin) || 'unknown.invalid')),
+      username: r.username || '',
+      password: r.password
+    }));
+  }
   let docs = '';
   try { docs = app.getPath('documents'); } catch (err) { /* dialog picks its own default */ }
   const { canceled, filePath } = await dialog.showSaveDialog(dialogParentFor(e.sender), {
@@ -1997,6 +2441,12 @@ ipcMain.handle('data:export', async (e, kind) => {
   if (canceled || !filePath) return { ok: false, canceled: true };
   try {
     const payload = { app: 'daybreak', kind, version: EXPORT_VERSION, exportedAt: new Date().toISOString(), count: items.length, items };
+    if (kind === 'bookmarks' && bookmarkFolders.length) {
+      payload.folders = bookmarkFolders.map((f) => ({ name: f.name, createdAt: f.createdAt }));
+    }
+    if (kind === 'passwords') {
+      payload.warning = 'This file contains UNENCRYPTED passwords. Anyone who can read this file can read your passwords. Store it safely and delete it after importing.';
+    }
     // Pretty-printed on purpose: exports are meant to be human-readable,
     // hand-editable and diffable — unlike the compact runtime data files.
     fs.writeFileSync(filePath, JSON.stringify(payload, null, 2));
@@ -2006,8 +2456,40 @@ ipcMain.handle('data:export', async (e, kind) => {
   }
 });
 
+// Password import rows: {origin|site|url, username|user, password|pass}.
+// Origins are normalized like manual adds (a bare domain becomes https://,
+// http(s) only); rows without a password are useless and skipped.
+function normalizePasswordImport(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawOrigin = typeof raw.origin === 'string' && raw.origin.trim() ? raw.origin
+    : (typeof raw.site === 'string' && raw.site.trim() ? raw.site : (typeof raw.url === 'string' ? raw.url : ''));
+  let origin = rawOrigin.trim();
+  if (!origin) return null;
+  if (!/^https?:\/\//i.test(origin)) {
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(origin)) return null; // other schemes can never be a login site
+    if (!looksLikeUrl(origin)) return null;
+    origin = 'https://' + origin;
+  }
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    origin = parsed.origin;
+  } catch (err) {
+    return null;
+  }
+  const username = typeof raw.username === 'string' ? raw.username : (typeof raw.user === 'string' ? raw.user : '');
+  const password = typeof raw.password === 'string' ? raw.password : (typeof raw.pass === 'string' ? raw.pass : '');
+  if (!password) return null;
+  // "[object Object]" is the corruption fingerprint of an older build's bug
+  // (a non-string was stored where the password belongs). It is a valid
+  // string, so an old export file could carry it back in here — never
+  // re-import it.
+  if (password === '[object Object]') return null;
+  return { origin, username: username.slice(0, 256), password: password.slice(0, 1024) };
+}
+
 ipcMain.handle('data:import', async (e, kind) => {
-  if (kind !== 'bookmarks' && kind !== 'history') return { ok: false, error: 'Unknown data type.' };
+  if (kind !== 'bookmarks' && kind !== 'history' && kind !== 'passwords') return { ok: false, error: 'Unknown data type.' };
   let docs = '';
   try { docs = app.getPath('documents'); } catch (err) { /* dialog picks its own default */ }
   const { canceled, filePaths } = await dialog.showOpenDialog(dialogParentFor(e.sender), {
@@ -2032,19 +2514,64 @@ ipcMain.handle('data:import', async (e, kind) => {
   let imported = 0;
   let skipped = 0;
   if (kind === 'bookmarks') {
+    // Folders in the file are matched by NAME (ids are regenerated on
+    // import); a folders array from Daybreak's own exports is merged in
+    // first, and any folder a row references is created on the fly. Rows
+    // without a folder land at the top level, so flat older files import
+    // exactly as before.
+    const folderByName = new Map(bookmarkFolders.map((f) => [f.name, f]));
+    const ensureFolder = (name) => {
+      const n = String(name == null ? '' : name).trim().slice(0, 100);
+      if (!n) return null;
+      let f = folderByName.get(n);
+      if (!f) {
+        f = { id: randomUUID(), name: n, createdAt: Date.now() };
+        bookmarkFolders.push(f);
+        folderByName.set(n, f);
+      }
+      return f;
+    };
+    if (Array.isArray(parsed.folders)) {
+      parsed.folders.forEach((f) => { if (f && typeof f === 'object' && typeof f.name === 'string') ensureFolder(f.name); });
+    }
     const seen = new Set(bookmarks.map((b) => b.url));
     for (const raw of rawItems) {
       if (imported >= IMPORT_MAX_ITEMS) { skipped += rawItems.length - imported - skipped; break; }
       const item = normalizeImportItem(raw, true);
       if (!item || seen.has(item.url)) { skipped++; continue; }
       seen.add(item.url);
-      bookmarks.push({ id: randomUUID(), url: item.url, title: item.title, favicon: item.favicon || null, timestamp: item.timestamp });
+      const fid = ensureFolder(typeof raw === 'object' && raw ? raw.folder : null);
+      bookmarks.push(Object.assign(
+        { id: randomUUID(), url: item.url, title: item.title, favicon: item.favicon || null, timestamp: item.timestamp },
+        fid ? { folderId: fid.id } : {}
+      ));
       imported++;
     }
-    if (imported) {
+    if (imported || (Array.isArray(parsed.folders) && parsed.folders.length)) {
       saveBookmarks();
       // Bookmarks are global data; every open window's bar and star states resync.
       pushStateAll();
+    }
+  } else if (kind === 'passwords') {
+    // Merged like everything else: a row whose host + username pair already
+    // exists is skipped (never overwritten), new rows are appended and
+    // encrypted into the store like manually added ones. There is no
+    // replacement or deletion path in imports — nothing already saved can
+    // be lost by importing a file.
+    const seen = new Set(passwordStore.items.map((it) => hostnameOf(it.origin) + '|' + it.username));
+    const additions = [];
+    for (const raw of rawItems) {
+      if (additions.length >= IMPORT_MAX_ITEMS) { skipped += rawItems.length - additions.length - skipped; break; }
+      const item = normalizePasswordImport(raw);
+      const key = item ? hostnameOf(item.origin) + '|' + item.username : null;
+      if (!item || seen.has(key)) { skipped++; continue; }
+      seen.add(key);
+      additions.push({ id: randomUUID(), origin: item.origin, username: item.username, password: item.password, createdAt: Date.now(), updatedAt: Date.now() });
+      imported++;
+    }
+    if (additions.length) {
+      passwordStore.items = passwordStore.items.concat(additions);
+      await savePasswordStore();
     }
   } else {
     const seen = new Set(history.map((h) => h.url + '|' + h.timestamp));
@@ -2148,6 +2675,24 @@ ipcMain.handle('pw:list', () => ({
   })),
   neverSave: passwordStore.neverSave.slice()
 }));
+// Manual order of the saved logins (drag rows on the Passwords page). The
+// array order IS the display order everywhere: the page lists entries in
+// this order and the right-click fill menu offers the first three matches
+// in this order. Unknown ids are dropped; entries the page did not mention
+// keep their relative order at the end — same contract as bookmark reorder.
+ipcMain.handle('pw:reorder', async (_e, orderedIds) => {
+  if (!Array.isArray(orderedIds)) return { ok: false };
+  const byId = new Map(passwordStore.items.map((it) => [it.id, it]));
+  const next = [];
+  for (const id of orderedIds) {
+    const it = byId.get(id);
+    if (it) { next.push(it); byId.delete(id); }
+  }
+  for (const it of byId.values()) next.push(it);
+  passwordStore.items = next;
+  await savePasswordStore();
+  return { ok: true };
+});
 ipcMain.handle('pw:reveal', (_e, id) => {
   const it = passwordStore.items.find((x) => x.id === id);
   return it ? it.password : '';
@@ -2157,6 +2702,43 @@ ipcMain.handle('pw:copy', (_e, id) => {
   if (!it) return { ok: false };
   clipboard.writeText(it.password);
   return { ok: true };
+});
+
+// ---- Chrome-style autofill dropdown (tab-preload.js calls these) ----
+//
+// 'pw:suggest' returns the saved logins for the asking tab's host WITHOUT
+// passwords — that is the list the dropdown under a focused login field
+// renders. 'pw:fillById' hands the ONE chosen login's username + password
+// back — to the preload script only (the page itself can never reach
+// ipcRenderer; contextIsolation keeps it that way), and only while the
+// asking tab still shows a site the entry actually belongs to. Both are
+// gated on the "Auto-fill passwords" toggle, like the on-load fill.
+ipcMain.handle('pw:suggest', (e) => {
+  const hit = tabFromSender(e.sender);
+  if (!hit || !hit.tab || !hit.tab.view) return { items: [] };
+  if (settings.autoFillPasswords === false) return { items: [] };
+  let pageUrl = '';
+  try { pageUrl = hit.tab.view.webContents.getURL(); } catch (err) { return { items: [] }; }
+  if (!/^https?:/i.test(pageUrl)) return { items: [] };
+  const host = hostnameOf(pageUrl);
+  if (!host) return { items: [] };
+  return {
+    host,
+    items: passwordStore.items
+      .filter((it) => hostnameOf(it.origin) === host)
+      .map((it) => ({ id: it.id, username: it.username }))
+  };
+});
+ipcMain.handle('pw:fillById', (e, id) => {
+  const hit = tabFromSender(e.sender);
+  if (!hit || !hit.tab || !hit.tab.view) return { ok: false };
+  if (settings.autoFillPasswords === false) return { ok: false };
+  const it = passwordStore.items.find((x) => x.id === id);
+  if (!it) return { ok: false };
+  let pageUrl = '';
+  try { pageUrl = hit.tab.view.webContents.getURL(); } catch (err) { return { ok: false }; }
+  if (!/^https?:/i.test(pageUrl) || hostnameOf(pageUrl) !== hostnameOf(it.origin)) return { ok: false };
+  return { ok: true, username: it.username, password: it.password };
 });
 // Manual add from the Passwords page. The site is normalized like the
 // address bar (a bare domain becomes https://), http(s) only.
@@ -2235,6 +2817,70 @@ function fillPasswordInTab(st, id, entry) {
   if (!tab || !tab.view || tab.view.webContents.isDestroyed()) return;
   const script = 'try{(function(){var u=' + JSON.stringify(entry.username) + ',p=' + JSON.stringify(entry.password) + ';' + PW_FILL_BODY + '})()}catch(e){}';
   tab.view.webContents.executeJavaScript(script).catch(() => {});
+}
+
+// Auto-fill variant of the fill script. Differences from the context-menu
+// fill: it fills only EMPTY fields (a pre-filled username or an already
+// typed password is never overwritten), it skips password inputs that are
+// hidden (sites keep invisible password fields for password-change forms),
+// and it reports whether a usable login form was present at all — false
+// means "no visible password field yet", which is the caller's cue to retry
+// for script-built forms.
+const PW_AUTOFILL_BODY =
+  'function visible(el) { return !!(el.offsetParent || el.getClientRects().length); }' +
+  'function setVal(el, v) {' +
+  'var proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;' +
+  'var d = Object.getOwnPropertyDescriptor(proto, "value");' +
+  'if (d && d.set) d.set.call(el, v); else el.value = v;' +
+  'el.dispatchEvent(new Event("input", { bubbles: true }));' +
+  'el.dispatchEvent(new Event("change", { bubbles: true }));' +
+  '}' +
+  'var fields = Array.prototype.filter.call(document.querySelectorAll(\'input[type="password"]:not([disabled]):not([readonly])\'), visible);' +
+  'if (!fields.length) return false;' +
+  'var pw = fields[0];' +
+  'if (!pw.value) setVal(pw, p);' +
+  'if (u) {' +
+  'var scope = pw.closest("form") || document;' +
+  'var uf = scope.querySelector(\'input[autocomplete="username"], input[type="email"], input[type="text"]\');' +
+  'if (uf && uf !== pw && !uf.value && !uf.disabled && !uf.readOnly) setVal(uf, u);' +
+  '}' +
+  'return true;';
+
+// Better autofill: when a page finishes loading, the most recently updated
+// saved login for that host is filled into the login form automatically —
+// no right-click needed anymore. Guarded end to end: only http(s) pages
+// whose host matches a stored login exactly, only empty fields, both the
+// "Offer to save passwords" and the "Auto-fill passwords" switches on, and
+// the OS credential store actually available. Sites that build their login
+// form late get two timed retries; a retry only fires while the tab still
+// shows the same site, and never after a form reported "handled".
+const AUTOFILL_RETRY_DELAYS = [700, 1800];
+
+function autoFillForTab(st, id, attempt) {
+  const tab = st.tabs.get(id);
+  if (!tab || !tab.view || tab.view.webContents.isDestroyed()) return;
+  if (settings.savePasswords === false || settings.autoFillPasswords === false) return;
+  if (!encryptionAvailable() || !passwordStoreLoaded) return;
+  let pageUrl = '';
+  try { pageUrl = tab.view.webContents.getURL(); } catch (err) { return; }
+  if (!/^https?:/i.test(pageUrl)) return; // internal pages and files are never filled
+  const host = hostnameOf(pageUrl);
+  if (!host) return;
+  const matches = passwordStore.items.filter((it) => hostnameOf(it.origin) === host);
+  if (!matches.length) return;
+  const best = matches.reduce((a, b) => ((b.updatedAt || 0) > (a.updatedAt || 0) ? b : a));
+  const script = 'try{(function(){var u=' + JSON.stringify(best.username) + ',p=' + JSON.stringify(best.password) + ';' + PW_AUTOFILL_BODY + '})()}catch(e){}';
+  tab.view.webContents.executeJavaScript(script).then((found) => {
+    if (found !== false || attempt >= AUTOFILL_RETRY_DELAYS.length) return;
+    setTimeout(() => {
+      const t = st.tabs.get(id);
+      if (!t || !t.view || t.view.webContents.isDestroyed()) return;
+      let current = '';
+      try { current = t.view.webContents.getURL(); } catch (err) { return; }
+      if (hostnameOf(current) !== host) return; // the tab moved on — don't fill a stale form
+      autoFillForTab(st, id, attempt + 1);
+    }, AUTOFILL_RETRY_DELAYS[attempt]);
+  }).catch(() => {});
 }
 
 // ---------------- IPC: new tab page tile preferences ----------------

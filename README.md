@@ -12,23 +12,25 @@ about) served from a genuine registered `daybreak://` protocol, and private
 ## Contents
 
 - `package.json` — app manifest, start script, Electron dependency
-- `main.js` — main process: window and tab lifecycle, layout, ad blocker,
-  downloads, bookmarks/history/settings persistence, JSON export/import
-  for bookmarks and history, all IPC handlers
+- `main.js` — main process: window and tab lifecycle (including tab
+  groups), layout, ad blocker, downloads, bookmarks/history/settings
+  persistence, JSON export/import for bookmarks, history and passwords,
+  the password manager, all IPC handlers
 - `preload.js` — context-bridge API exposed to the overlay UI (`window.api`)
 - `tab-preload.js` — restricted context-bridge exposed only to internal
   `daybreak://` pages (`window.internalAPI`); regular websites never see it.
   It also relays a bare mousedown from every page so the toolbar can close
   its floating menus when you click the page (see "Why the overlay doesn't
   cover the whole window"), relays submitted logins for the password
-  manager's save bar, and carries the error-page actions (retry, accept
-  certificate), the export/import actions and the New Tab tile preferences
+  manager's save bar, reports dragged-out links so they open in a new tab,
+  and carries the error-page actions (retry, accept certificate), the
+  export/import actions and the New Tab tile preferences
   (hide/restore/reorder) back to the main process
 - `pages.js` — HTML generators for the internal pages: new tab, bookmarks,
   history, downloads, passwords, settings, about, apps, performance, view
   source, error pages
-- `index.html` — the overlay UI itself: tab strip, address bar, bookmarks
-  bar, menus, find bar
+- `index.html` — the overlay UI itself: tab strip (with tab groups),
+  address bar, bookmarks bar, menus, find bar
 - `2FA.html` — a self-contained bundled app (local TOTP authenticator),
   served as-is at `daybreak://2FA`; the first entry in the Apps hub
 - `CHANGELOG.md` — version history
@@ -94,6 +96,14 @@ The bar behaves like a desktop browser's:
   active tab, a plain click opens a new tab.
 - **Right click** opens a chip menu: Open in new tab, Open in background
   tab, Edit bookmark…, Delete.
+- **Folders** — every folder also appears on the bar as its own chip, with
+  a folder glyph instead of a favicon. Clicking a folder chip opens a
+  dropdown menu with the folder's bookmarks (click an entry to navigate the
+  current tab, Ctrl/Cmd+click for a background tab), an "Open all (N)"
+  entry that opens every member as a background tab, and a
+  "Manage bookmarks…" entry that jumps to the manager page. Folder chips
+  never join the bookmark drag — dragging a chip still reorders the top
+  level.
 - **Drag to reorder** — hold a chip, move past a 5px threshold, and the
   bar reorders live under the cursor; the new order is persisted to
   `bookmarks.json` on drop.
@@ -104,11 +114,50 @@ The bar behaves like a desktop browser's:
 - The bar is toggled with "Show bookmarks bar" in the main menu; the
   setting applies to every open window.
 
+### Bookmark manager page
+
+`daybreak://bookmarks` manages the same data the bar and the New Tab tiles
+show, with folders on top:
+
+- **Folders** — a "Folders" card lists every folder with its bookmark
+  count, plus Rename and Delete actions, and "New folder" in the header
+  creates one. Folders are one flat level deep (no nesting). Deleting a
+  folder never destroys anything: its bookmarks move back to the top
+  level, after a confirmation that says so.
+- **Move to folder** — every bookmark row has a Move button that opens a
+  menu of destinations: the top level, any other folder, or "New folder…"
+  (which creates the folder and moves the bookmark into it in one step).
+  In the "All bookmarks" view a folder tag on each row shows where a
+  bookmark currently lives.
+- **Scope selector** — a "Show" dropdown switches the list between All
+  bookmarks, the top level, and any single folder; the count, Open all in
+  tabs and Sort A→Z all act on the scope you are looking at.
+- **Drag rows to reorder** — the order you set here is the order of the
+  bookmarks bar, and the seed order of the New Tab tiles; it persists in
+  `bookmarks.json`. The gesture works inside one scope at a time (the top
+  level or a single folder — not the mixed "All bookmarks" view) and is
+  disabled while the sidebar search box has text, so a filtered view can
+  never push hidden rows to the end.
+- **Open all in tabs** opens every bookmark in the current scope as a
+  background tab in one go.
+- **Sort A→Z** is a one-shot reorder by title (case-insensitive) inside
+  the current scope; it uses the same persist path as dragging, so it can
+  be undone by hand.
+- **Rows behave like bar chips** — click opens the site in the current
+  tab, Ctrl+click or middle-click opens it in a background tab, and Remove
+  deletes it everywhere at once.
+- The page also carries the same **Export JSON / Import JSON** buttons as
+  History (see "Exporting and importing data"). An export carries the
+  folders along by name, and an import recreates them — rows without a
+  folder land at the top level, so flat older files import unchanged.
+
 ### Frequently visited tiles
 
 The New Tab page's "Frequently visited" grid is a managed view of the
-bookmarks list — the newest 9 bookmarks become tiles — with the same kind
-of control the bookmarks bar offers, without the bar itself being affected:
+bookmarks list — the newest 9 *top-level* bookmarks become tiles (anything
+filed into a folder shows on the bar's folder menus instead) — with the same
+kind of control the bookmarks bar offers, without the bar itself being
+affected:
 
 - **Left click** opens the site in the current tab; **middle click** or
   **Ctrl/Cmd+click** opens it in a new background tab, like the bar chips.
@@ -251,23 +300,32 @@ unescaped page title would be a real vulnerability, not a cosmetic bug.
 
 ### Exporting and importing data
 
-Bookmarks and history can be exported to and imported from plain `.json`
-files — a small, fully local backup and transfer story. "Export JSON" and
-"Import JSON" sit on `daybreak://bookmarks` and `daybreak://history`.
+Bookmarks, history and saved passwords can be exported to and imported
+from plain `.json` files — a small, fully local backup and transfer story.
+"Export JSON" and "Import JSON" sit on `daybreak://bookmarks`,
+`daybreak://history` and `daybreak://passwords`.
 
 - The export is a versioned document: `{ app: "daybreak", kind, version,
   exportedAt, count, items: [...] }`, pretty-printed and hand-editable,
   with each item carrying `url`, `title`, `timestamp` (and `favicon` for
-  bookmarks). A bare array of items is accepted on import too, so files
-  from other tools or hand-edited exports work.
+  bookmarks; `origin`, `username` and `password` for passwords). A bare
+  array of items is accepted on import too, so files from other tools or
+  hand-edited exports work.
+- **The passwords export is written UNENCRYPTED** — the encrypted store is
+  deliberately unreadable on any other machine, so moving logins somewhere
+  new needs a readable file. The Passwords page warns and asks before
+  every passwords export, and the file itself carries the same warning in
+  writing. Imports do not require any warning: they only ever add rows.
 - **Imports are merges, not replacements** — nothing already in the
   browser is deleted or overwritten. Bookmarks dedupe by URL; history
   entries dedupe by URL + timestamp and merge chronologically under the
-  same 5000-entry ceiling as browsing. A toast reports how many rows were
-  imported and how many were skipped.
+  same 5000-entry ceiling as browsing; logins dedupe by host + username
+  and are encrypted into the store like manually added ones. A toast
+  reports how many rows were imported and how many were skipped.
 - Rows without a usable http(s) URL (internal `daybreak://` pages, search
   strings, other schemes) are skipped rather than imported as dead
   entries; bare domains are resolved the way the address bar would.
+  Password rows without a password are skipped as well.
 - The renderer never names file paths: the buttons only ask the main
   process to show the native save/open dialogs, and all disk access
   happens there.
@@ -286,23 +344,45 @@ until you answer it.
   into the operating system's own credential store (DPAPI on Windows, the
   desktop keyring elsewhere). The file alone is useless on another machine
   or another OS account, and there is no Daybreak-held master password to
-  lose or reuse. Nothing is synced and there is no password export.
-- **Filling** — right-click any field on a site with a saved login and
-  choose "Fill password — username". Both fields are filled (the username
-  only if it is still empty) through real input events, so
-  framework-managed forms notice. There is no automatic fill on page load.
+  lose or reuse. Nothing is synced.
+- **Auto-fill on load** — when a site with a saved login finishes loading,
+  the most recently updated login for that host fills itself into the login
+  form: the username and password are written through real input events
+  (so framework-managed forms notice) and only into fields that are still
+  empty — nothing you typed or the site pre-filled is ever overwritten.
+  Sites that build their form late with script get two short retries, and
+  a retry only fires while the tab still shows the same site. Only saved
+  http(s) sites are affected; internal pages and local files never fill.
+- **Suggestions under the field** — like a desktop browser's password
+  manager: clicking or focusing a login field (a username-type field that
+  belongs to a form with a password field, or the password field itself)
+  opens a small dropdown right under it, listing every account saved for
+  that site. Picking one fills both fields at once; typing filters the
+  list; Arrow keys + Enter pick from the keyboard; Escape closes it; the
+  dropdown also closes when you scroll, resize, or click elsewhere. A
+  "Manage passwords…" entry at the bottom opens the Passwords page in a
+  new tab. The suggestions come from the same store and the same
+  "Auto-fill passwords" toggle as the on-load fill, and the password is
+  handed over only at the moment you pick an account — never into the
+  page's scripts otherwise.
+- **Manual fill** — right-click any field on a site with a saved login
+  and choose "Fill password — username". The entries are offered in the
+  order you arranged on the Passwords page. Both fields are filled (the
+  username only if it is still empty) through real input events.
 - **Managing** — `daybreak://passwords` (the Passwords entry in the main
   menu and in the sidebar) lists every login with Show, Copy, Edit and
-  Delete per row, an "Add password" dialog for manual entries, and a
-  "Delete all" action behind a confirmation. A second card lists the sites
-  you answered "Never" on, with "Allow again" to undo. On systems without
-  a usable encrypted credential store the page says so instead of saving
-  anything it could not protect.
+  Delete per row, drag-to-reorder (the page's order is the order used
+  everywhere, including the fill menu), an "Add password" dialog for
+  manual entries, and a "Delete all" action behind a confirmation. A
+  second card lists the sites you answered "Never" on, with "Allow again"
+  to undo. On systems without a usable encrypted credential store the
+  page says so instead of saving anything it could not protect.
 - **Control** — "Offer to save passwords" in Settings → Privacy and
-  security turns the prompting off and on. Re-submitting login details
-  that are already stored never prompts again; a changed password for the
-  same username asks to update. Navigating to a different site retires an
-  unanswered bar.
+  security turns the prompting off and on, and "Auto-fill passwords"
+  right below it turns the on-load fill off and on independently.
+  Re-submitting login details that are already stored never prompts
+  again; a changed password for the same username asks to update.
+  Navigating to a different site retires an unanswered bar.
 - Capturing is deliberately limited to http(s) pages — internal
   `daybreak://` pages and local files never trigger the bar — and the
   fill entries appear on the page's own right-click menu, per site.
@@ -317,9 +397,9 @@ next to a single scrolling column of section cards.
   (Google / Bing / DuckDuckGo as a radio list), On startup (the homepage
   opened at launch and for every new tab), Downloads (open the downloads
   page, clear the list), Privacy and security (ad & tracker blocking,
-  delete browsing history, offer to save passwords, a link to the
-  Passwords page), Performance (Memory Saver) and About Daybreak
-  (version, engine versions, and the developer / organization /
+  delete browsing history, offer to save passwords, auto-fill passwords,
+  a link to the Passwords page), Performance (Memory Saver) and About
+  Daybreak (version, engine versions, and the developer / organization /
   source-code links — sized to match the surrounding text; the source-code
   link is labeled Daybreak).
 - **Search filters as you type** — rows that don't match are hidden and
@@ -370,6 +450,44 @@ private window), the moved tab keeps its session so logins carry over, and
 it never enters the reopen list. Dragging the last tab out closes the
 emptied window; dragging within the strip still reorders as before, and
 the dimmed tab previews when a drag has entered the tear-off zone.
+
+#### Tab groups
+
+Right-click a tab and choose **Add to group** — a new group, or any group
+that already exists in the window. Members show a colored underline, and
+each group's block in the strip is prefixed by a colored header chip with
+the group's name.
+
+- **The header chip is the group's handle**: click it to collapse (the
+  block folds into the chip, which shows the member count; click again to
+  expand) and right-click it for the group menu — Rename…, eight colors,
+  Ungroup all tabs, and Close group (closes every member at once). A
+  collapse never hides the active tab: collapsing the group that holds it
+  first moves focus to a tab outside the group, and if the whole strip is
+  one group the collapse is refused.
+- **Membership follows the drag**: dropping a tab between two tabs of the
+  same group adds it to that group; dragging a member out of its block
+  removes it (and a group whose last member goes away disappears). A group
+  with a single member is a legitimate state — the chip just shows "1".
+- **Pinned tabs never join groups** — the menu entries hide for them, and
+  pinning a grouped tab pulls it out.
+- Every tab added to a group moves to sit directly after that group's
+  last member, so groups stay contiguous blocks; joining a collapsed
+  group un-collapses it so the new member is visible.
+- Groups are per-window, session state: closing the window ends them, and
+  a tab torn off into a new window arrives ungrouped.
+
+#### Drag a link to open it in a new tab
+
+Dragging a link (or an image) out of a page and releasing it opens it as a
+new tab of the current window — dropped onto the page, or released outside
+the window entirely. What is deliberately left alone: the app's own
+reorder drags (New Tab tiles, bookmarks rows), drops into text fields
+(the URL is inserted as text there, as usual), and drop targets the page
+itself accepted (a site's own drop zone runs its own handler). A drag
+that never really moved counts as a click, not a gesture. The link opens
+in the sender's window, so a private window's dropped links stay private,
+and the URL is validated in the main process before anything loads.
 
 ### State updates
 
@@ -467,14 +585,18 @@ used for the installer or executable icon.
   handling and a small cosmetic rule set. It is not a full filter-list
   engine, so ads served from a page's own first-party domain can still get
   through.
-- Bookmarks are a flat list — there are no folders.
+- Bookmark folders are one level deep — a folder cannot contain another
+  folder.
 - Find in page on PDF documents has a known counting quirk when searching
   backward and wrapping past the first match (it can display "1 of N");
   forward search and counts are accurate.
 - Authentication state is per-session only; nothing is synced anywhere.
 - Saved passwords are encrypted with the operating system's own credential
-  store; there is no sync, no password export, and no automatic fill on
-  page load (fill is offered from the page's right-click menu).
+  store; there is no sync. The password export writes a deliberately
+  unencrypted file (always behind a warning) because the encrypted store
+  cannot be read on another machine.
+- Tab groups are per-window session state — they end with the window and
+  are not part of any persistence.
 
 ---
 
@@ -535,6 +657,23 @@ targets a specific layer, so a failure narrows down where to look.
 | 47 | Sign in on any website with a login form | Save-password bar | A bar appears under the toolbar: "Save password for <site> (username)?". Save stores it; Dismiss discards it; navigating to another site removes it. |
 | 48 | Answer "Never" on the bar, then submit the same login again; open `daybreak://passwords` | Never-save list | No bar appears for that site anymore; it is listed under "Never save" and "Allow again" restores prompting. |
 | 49 | Right-click a field on a site with a saved login, choose "Fill password — username"; then open `daybreak://passwords` | Fill + manage | Both fields fill (username only if empty); the page lists the login with Show / Copy / Edit / Delete, supports "Add password" and "Delete all", and persists across a restart. |
+| 50 | Right-click a tab → Add to group → New group; add a second tab the same way | Group creation | Both tabs sit side by side with a colored underline and a colored header chip before them ("New group"). |
+| 51 | Click the header chip, then click it again | Collapse / expand | Collapsing folds the block into the chip with a member count (the active tab is never hidden — focus moves out first); expanding restores the tabs in place. |
+| 52 | Right-click the header chip → Rename…, pick a different color, then Ungroup all tabs | Group management | The rename editor saves the name; the swatch recolors the chip and underlines at once; Ungroup all clears every underline and removes the chip. |
+| 53 | Drag an ungrouped tab between two tabs of one group; then drag a member out of the block | Drag membership rules | Dropping inside the block joins the group; dragging the member away removes it, and an emptied group disappears. |
+| 54 | On `daybreak://bookmarks`, drag a row below another, then restart the app | Manager reorder | Rows reorder live during the drag; the same order shows on the bookmarks bar and survives the restart; with text in the sidebar search box, rows do not drag. |
+| 55 | On `daybreak://bookmarks`, click Open all in tabs and Sort A→Z | Bulk actions | Open all opens every bookmark as background tabs without leaving the page; Sort A→Z reorders the list (and the bar) alphabetically. |
+| 56 | On `daybreak://passwords`, drag a row to a new position | Password reorder | The new order persists across a restart and the right-click fill menu offers entries in that order. |
+| 57 | On `daybreak://passwords`, click Export JSON and confirm, then re-import the same file | Password export/import | Export asks with an explicit UNENCRYPTED warning before the save dialog; re-import reports 0 imported with one skipped per login. |
+| 58 | With a saved login, open the site's sign-in page | Automatic fill | The username and password fill themselves into the still-empty fields; turning "Auto-fill passwords" off in Settings stops it; fields you typed into are never overwritten. |
+| 59 | Drag a link from a page and release it on the page, then release one outside the window | Drag-a-link | Both open the link in a new tab of the current window; dropping a link into a text field inserts its address there instead; dragging a New Tab tile still only reorders the grid. |
+| 60 | On `daybreak://bookmarks`, click New folder, name it, then use Move on a row to put a bookmark in it | Folder creation + move | The folder appears in the Folders card with its count; the moved bookmark shows a folder tag in the All view and disappears from Top level; the bar gains a folder chip. |
+| 61 | Click the folder chip on the bookmarks bar; click an entry, then Ctrl+click another | Folder menu | The dropdown lists the folder's bookmarks under "Open all (N)"; a plain click navigates the current tab, Ctrl+click opens a background tab; Manage bookmarks… opens the manager. |
+| 62 | In the manager, switch the Show dropdown between All bookmarks, Top level and the folder; drag a row inside the folder | Scope + scoped reorder | The list, count, Open all and Sort A→Z all follow the scope; dragging reorders inside the scope and persists after a restart; dragging is disabled in the All view and while the sidebar search has text. |
+| 63 | Rename the folder, then delete it and confirm | Folder rename/delete | Rename updates the bar chip at once; deleting the folder moves its bookmarks back to the top level (nothing is deleted) and the folder chip disappears. |
+| 64 | Export bookmarks with a folder present, then import the file into a fresh profile | Folder export/import | The export file carries the folder names; the import recreates the folder and files its rows into it; rows without a folder land at the top level. |
+| 65 | With two saved logins on one site, click the site's username field, then the password field | Suggestion dropdown | A dropdown under the field lists both accounts; picking one fills both fields at once; typing filters the list; Arrow keys + Enter pick, Escape closes; scrolling or clicking elsewhere closes it. |
+| 66 | On `daybreak://passwords`, reveal a password saved by an older build that used to show "[object Object]" | Corrupted-entry cleanup | The broken row is gone from the list; real entries still reveal normally. |
 
 ---
 
@@ -542,22 +681,26 @@ targets a specific layer, so a failure narrows down where to look.
 
 ```
 main.js
-├─ persisted data          → bookmarks.json, history.json, downloads.json,
-│                             settings.json, passwords.json in Electron's
-│                             userData folder (the passwords inside it are
-│                             encrypted with the OS credential store;
-│                             private-session downloads are filtered out
-│                             of downloads.json; settings.json also holds
-│                             the New Tab tile preferences)
+├─ persisted data          → bookmarks.json (folders + items), history.json,
+│                             downloads.json, settings.json, passwords.json
+│                             in Electron's userData folder (the passwords
+│                             inside it are encrypted with the OS credential
+│                             store; private-session downloads are filtered
+│                             out of downloads.json; settings.json also
+│                             holds the New Tab tile preferences)
 ├─ windows[]               → one state object per window: BaseWindow,
-│                             overlay view, tab map, active tab, layout
-│                             cache (normal and private alike)
+│                             overlay view, tab map, tab groups, active
+│                             tab, layout cache (normal and private alike)
 ├─ layout(st)              → overlay + active tab view bounds, per window
 │                             resize; overlayExtra reserves space for
 │                             floating UI
 ├─ createTab(st, url, o)   → tab lifecycle; opts.pinned / opts.background
 ├─ closeTab / duplicateTab → per-window tab operations, reopen list
-├─ attachTabListeners()    → per-tab events, popup handling, favicons, audio
+├─ tab groups              → per-window groups: add/remove members, rename
+│                             / recolor / collapse, ungroup all, close
+│                             group; drag rules keep blocks contiguous
+├─ attachTabListeners()    → per-tab events, popup handling, favicons,
+│                             audio, automatic password fill on page load
 ├─ discardTab / reviveTab  → opt-in Memory Saver (in-memory partition is
 │                             preserved across discard/revive)
 ├─ getPrivateSes()         → the in-memory incognito partition; wiped when
@@ -567,29 +710,40 @@ main.js
 ├─ buildPageContextMenu()  → native right-click menu for page content
 ├─ protocol.handle()       → serves the daybreak:// internal pages
 │                             (default session and private session)
-└─ ipcMain handlers        → tabs, navigation, window controls, drag,
-                              bookmarks (add/update/remove/reorder), history,
-                              downloads, settings, find, zoom, process
-                              metrics, overlay extra height, page click-away,
-                              JSON export/import (bookmarks & history),
-                              New Tab tile preferences, error pages
-                              (retry, certificate exceptions), saved logins
-                              (encrypted store, capture, prompt, fill)
+└─ ipcMain handlers        → tabs, tab groups, navigation, window controls,
+                              drag, bookmarks (add/update/remove/scoped
+                              reorder), bookmark folders (create/rename/
+                              delete), history, downloads, settings, find,
+                              zoom, process metrics, overlay extra height,
+                              page click-away, page drop-link (dragged-out
+                              links), JSON export/import (bookmarks,
+                              history, passwords), New Tab tile
+                              preferences, error pages (retry, certificate
+                              exceptions), saved logins (encrypted store,
+                              capture, prompt, fill, reorder, field
+                              suggestions)
 
 preload.js                 → window.api bridge for the overlay UI (toolbar,
-                             bookmarks bar, menus, find bar)
+                             bookmarks bar, menus, find bar, tab groups)
 
 tab-preload.js             → window.internalAPI for daybreak:// pages only;
                              plus the page mousedown relay that closes the
                              toolbar's floating menus on page clicks, the
                              login-capture relay for the save-password bar,
-                             and the action bridge for error pages, export/
-                             import, saved logins and New Tab tile preferences
+                             the login-field suggestion dropdown (queries
+                             saved accounts, fills the picked one), the
+                             dragged-link relay that opens dropped links
+                             in a new tab, and the action bridge for error
+                             pages, export/import, bookmark folders, saved
+                             logins and New Tab tile preferences
 
 index.html                 → the overlay: tab strip (drag reorder, wheel
-                             scroll), address bar, bookmarks bar (200px
-                             chips, click/middle/ctrl click, right-click
-                             menu, editor, drag reorder), menus, find bar
+                             scroll, group headers/chips/collapse, group
+                             menus and the Add-to-group submenu), address
+                             bar, bookmarks bar (200px chips, click/middle/
+                             ctrl click, right-click menu, editor, drag
+                             reorder, folder chips with dropdown menus),
+                             menus, find bar
 
 pages.js                   → generators for the daybreak:// pages (incl.
                              error pages and the passwords manager) + APPS hub

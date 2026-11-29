@@ -22,6 +22,15 @@ contextBridge.exposeInMainWorld('api', {
   // toolbar — it moves into a new window placed at the cursor's position
   detachTab: (id) => ipcRenderer.invoke('tabs:detach', id),
 
+  // tab groups: membership lives on the tab, the group record on the
+  // window. addTabToGroup(tabId, null) creates a fresh group holding that
+  // tab; groupId must belong to the tab's own window (main.js validates).
+  addTabToGroup: (tabId, groupId) => ipcRenderer.invoke('tabs:groupAdd', tabId, groupId),
+  removeTabFromGroup: (tabId) => ipcRenderer.invoke('tabs:groupRemove', tabId),
+  setGroupProps: (groupId, patch) => ipcRenderer.invoke('tabs:groupProps', groupId, patch),
+  ungroupTabGroup: (groupId) => ipcRenderer.invoke('tabs:groupUngroup', groupId),
+  closeTabGroup: (groupId) => ipcRenderer.invoke('tabs:groupClose', groupId),
+
   // navigation
   navigate: (id, url) => ipcRenderer.invoke('nav:go', { id, url }),
   goBack: (id) => ipcRenderer.invoke('nav:back', id),

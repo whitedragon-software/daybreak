@@ -261,8 +261,12 @@ const PANEL_STYLE = `
   .p-card { background: var(--card); border-radius: 12px; padding: 4px 0 2px; margin-bottom: 20px; }
   .p-head {
     display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; row-gap: 8px;
     gap: 12px; padding: 14px 20px 10px;
   }
+  /* The title keeps its natural width and the action buttons wrap to a
+     second line when the header is too narrow for both — the old single-line
+     layout let a wide button row squeeze the heading down to an ellipsis. */
   .p-head h2 {
     font-size: 15px; font-weight: 600; margin: 0; min-width: 0;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -547,7 +551,10 @@ function newTabPage() {
       var s = tileData.settings || {};
       var hidden = {};
       (s.hiddenTiles || []).forEach(function (u) { hidden[u] = true; });
-      var picked = tileData.bookmarks.filter(function (b) { return !hidden[b.url]; }).slice(-9).reverse();
+      // Tiles mirror the TOP LEVEL of the bookmarks — the same bookmarks the
+      // bar shows as chips; anything filed into a folder shows on the bar's
+      // folder menus instead of here.
+      var picked = tileData.bookmarks.filter(function (b) { return !b.folderId && !hidden[b.url]; }).slice(-9).reverse();
       var pos = {};
       (s.tileOrder || []).forEach(function (u, i) { if (pos[u] === undefined) pos[u] = i; });
       picked.sort(function (a, b) {
@@ -574,7 +581,8 @@ function newTabPage() {
       var hiddenCount = ((tileData.settings || {}).hiddenTiles || []).length;
       restoreRow.style.display = tileData.bookmarks.length && hiddenCount ? 'block' : 'none';
       if (hiddenCount) document.getElementById('restoreBtn').textContent = 'Show ' + hiddenCount + ' hidden tile' + (hiddenCount === 1 ? '' : 's');
-      if (!tileData.bookmarks.length) { label.style.display = 'none'; el.innerHTML = ''; return; }
+      var topCount = tileData.bookmarks.filter(function (b) { return !b.folderId; }).length;
+      if (!topCount) { label.style.display = 'none'; el.innerHTML = ''; return; }
       label.style.display = 'block';
       if (!picked.length) {
         el.innerHTML = '<div style="font-size:12px;color:var(--text-dim);padding:4px 2px">All bookmark tiles are hidden. Use "Show hidden tiles" below to bring them back.</div>';
@@ -608,6 +616,10 @@ function newTabPage() {
           if (e.dataTransfer) {
             e.dataTransfer.effectAllowed = 'move';
             try { e.dataTransfer.setData('text/plain', url); } catch (err) { /* drag store can be unavailable early */ }
+            // Marks this as the app's own reorder drag, so the link-drag
+            // relay in tab-preload.js leaves it alone (a dropped tile must
+            // reorder the grid, never open the site in a new tab).
+            try { e.dataTransfer.setData('application/x-daybreak-reorder', '1'); } catch (err2) { /* same guard */ }
           }
         });
         t.addEventListener('dragend', function () {
@@ -728,43 +740,349 @@ function newTabPage() {
 
 function bookmarksPage() {
   const body = `
+    <style>
+      /* Page-scoped: the manager rows are draggable, with a grip glyph as
+         the drag affordance at the left edge of every row. */
+      .bm-page-row { cursor: grab; }
+      .bm-page-row.row-dragging { opacity: 0.5; }
+      .drag-dots {
+        color: var(--text-dim); font-size: 12px; flex-shrink: 0;
+        cursor: grab; letter-spacing: -2px; padding-right: 2px;
+        user-select: none;
+      }
+      .p-head .p-meta { margin-left: -6px; }
+      .folder-glyph { width: 16px; height: 12px; flex-shrink: 0; }
+      .scope-row { display: flex; align-items: center; gap: 10px; padding: 0 20px 10px; font-size: 12px; color: var(--text-dim); }
+      .scope-row select { flex-shrink: 0; }
+      .folder-tag {
+        display: inline-block; font-size: 10.5px; color: var(--accent);
+        background: color-mix(in srgb, var(--accent) 12%, transparent);
+        border-radius: 999px; padding: 1px 8px; margin-right: 6px; vertical-align: 1px;
+      }
+    </style>
     <section class="p-card" data-filtergroup>
       <div class="p-head">
         <h2>Bookmarks</h2>
+        <span class="p-meta" id="bmCount"></span>
         <div class="p-actions">
+          <button class="secondary" id="newFolderBtn">New folder</button>
+          <button class="secondary" id="openAllBtn">Open all in tabs</button>
+          <button class="secondary" id="sortBtn">Sort A&#8202;&#8594;&#8202;Z</button>
           <button class="secondary" id="exportBtn">Export JSON</button>
           <button class="secondary" id="importBtn">Import JSON</button>
         </div>
       </div>
-      <div id="list"><div class="empty">Loading…</div></div>
+      <div class="scope-row">
+        <span>Show</span>
+        <select id="scopeSel" aria-label="Folder scope"></select>
+      </div>
+      <div id="list"><div class="empty">Loading&#8230;</div></div>
+    </section>
+    <section class="p-card" data-filtergroup>
+      <div class="p-head"><h2>Folders</h2><span class="p-meta" id="folderCount"></span></div>
+      <div id="folders"><div class="empty">Loading&#8230;</div></div>
     </section>
     <div class="empty pn-hide" id="pnNoResults">No matching bookmarks</div>
+
+    <div id="bmMenu" class="ctx-menu" style="display:none"></div>
+
+    <div id="folderBackdrop" style="position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;z-index:50">
+      <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:18px;width:340px;max-width:90vw;box-shadow:0 10px 34px rgba(0,0,0,.22)">
+        <div id="folderDlgTitle" style="font-size:13.5px;font-weight:600;margin-bottom:12px">New folder</div>
+        <div style="font-size:11px;color:var(--text-dim);margin-bottom:4px">Name</div>
+        <input type="text" id="folderName" placeholder="Folder name" spellcheck="false" style="width:100%;margin-bottom:14px">
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button class="secondary" id="folderCancel">Cancel</button>
+          <button class="action" id="folderSave">Save</button>
+        </div>
+      </div>
+    </div>
   `;
   const script = `
-    function render(list) {
-      var el = document.getElementById('list');
-      if (!list.length) {
-        el.innerHTML = '<div class="empty">No bookmarks yet</div>';
+    var all = [];
+    var folders = [];
+    var scope = 'all';            // 'all' = every bookmark, '' = top level, otherwise a folder id
+    var listEl = document.getElementById('list');
+    var foldersEl = document.getElementById('folders');
+    var dragEl = null;
+    var pendingMoveId = null;     // bookmark awaiting the "New folder…" flow
+
+    // Rows are only draggable in a single-folder / top-level scope while the
+    // sidebar search box is empty: a drag over a filtered or mixed view
+    // would send a partial order and push rows to the wrong place.
+    function searchActive() {
+      var box = document.getElementById('pnSearch');
+      return !!(box && box.value && box.value.trim());
+    }
+    function dragAllowed() {
+      return scope !== 'all' && !searchActive();
+    }
+    function folderById(id) {
+      return folders.find(function (f) { return f.id === id; }) || null;
+    }
+    function folderNameOf(b) {
+      var f = b.folderId ? folderById(b.folderId) : null;
+      return f ? f.name : '';
+    }
+    function scoped() {
+      if (scope === 'all') return all.slice();
+      return all.filter(function (b) { return scope === '' ? !b.folderId : b.folderId === scope; });
+    }
+
+    function load() {
+      return Promise.all([window.internalAPI.getBookmarks(), window.internalAPI.listFolders()]).then(function (res) {
+        all = Array.isArray(res[0]) ? res[0] : [];
+        folders = Array.isArray(res[1]) ? res[1] : [];
+        render();
+      });
+    }
+
+    function renderScopeSelect() {
+      var sel = document.getElementById('scopeSel');
+      var html = '<option value="all">All bookmarks</option><option value="">Top level</option>';
+      folders.forEach(function (f) {
+        html += '<option value="' + escapeHtml(f.id) + '">' + escapeHtml(f.name) + '</option>';
+      });
+      sel.innerHTML = html;
+      sel.value = scope;
+      // The scope's folder can vanish (a Delete in another render) — fall
+      // back to the overview rather than an empty selection.
+      if (sel.value !== scope && !(scope === 'all' || scope === '')) { scope = 'all'; sel.value = 'all'; }
+      sel.onchange = function () { scope = sel.value; render(); };
+    }
+
+    function rowHtml(b) {
+      var icon = b.favicon
+        ? '<img src="' + escapeHtml(b.favicon) + '" alt="" style="width:16px;height:16px;border-radius:3px;flex-shrink:0" onerror="this.remove()">'
+        : '<span style="width:16px;height:16px;border-radius:3px;flex-shrink:0;background:var(--border);display:inline-block"></span>';
+      var folderTag = (scope === 'all' && b.folderId)
+        ? '<span class="folder-tag">' + escapeHtml(folderNameOf(b) || 'Folder') + '</span>'
+        : '';
+      // data-daybreak-nodrag keeps the page's link-drag relay out of the way:
+      // dragging a row reorders the list, it never opens the row's site.
+      return '<div class="p-row bm-page-row" data-filter data-bm-id="' + escapeHtml(b.id) + '" draggable="true" data-daybreak-nodrag>' +
+        '<span class="drag-dots" title="Drag to reorder">&#8942;&#8942;</span>' +
+        '<a class="p-title-link" href="' + escapeHtml(b.url) + '">' + icon +
+        '<span style="min-width:0"><div class="p-title">' + escapeHtml(b.title || b.url) + '</div>' +
+        '<div class="p-sub">' + folderTag + escapeHtml(b.url) + '</div></span></a>' +
+        '<button class="icon-btn" data-move="' + escapeHtml(b.id) + '">Move</button>' +
+        '<button class="icon-btn" data-remove="' + escapeHtml(b.id) + '">Remove</button></div>';
+    }
+
+    var FOLDER_SVG = '<svg class="folder-glyph" viewBox="0 0 20 15" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-linejoin="round">' +
+      '<path d="M1.5 2.5c0-.6.4-1 1-1h5l2 2.5h8c.6 0 1 .4 1 1v8.5c0 .6-.4 1-1 1h-15c-.6 0-1-.4-1-1z"/></svg>';
+
+    function finishRowDrag() {
+      if (!dragEl) return;
+      dragEl.classList.remove('row-dragging');
+      dragEl = null;
+      var ids = [];
+      listEl.querySelectorAll('.p-row[data-bm-id]').forEach(function (r) { ids.push(r.getAttribute('data-bm-id')); });
+      // Scoped: every dragged row joins the current scope's folder (no-op
+      // while staying inside one scope, and how a future cross-scope drag
+      // would move rows), then takes the dropped order.
+      window.internalAPI.reorderBookmarks({ ids: ids, folderId: scope === '' ? null : scope });
+      // The reorder channel is fire-and-forget; re-fetching now is safe —
+      // IPC messages from this page are processed in order, so the list
+      // read back already reflects the new order.
+      load();
+    }
+
+    function wireRow(row) {
+      var id = row.getAttribute('data-bm-id');
+      var rm = row.querySelector('button[data-remove]');
+      if (rm) rm.addEventListener('click', function () {
+        window.internalAPI.removeBookmark(id).then(load);
+      });
+      var mv = row.querySelector('button[data-move]');
+      if (mv) mv.addEventListener('click', function () {
+        var r = mv.getBoundingClientRect();
+        openMoveMenu(id, Math.round(r.left), Math.round(r.bottom + 4));
+      });
+      var link = row.querySelector('a.p-title-link');
+      if (link) {
+        var href = link.getAttribute('href');
+        // Same conventions as the bookmarks bar chips: plain click follows
+        // the link in this tab, Ctrl/Cmd+click and middle-click open a
+        // background tab.
+        link.addEventListener('click', function (e) {
+          if (e.ctrlKey || e.metaKey) { e.preventDefault(); window.internalAPI.openInTab(href, { background: true }); }
+        });
+        link.addEventListener('auxclick', function (e) {
+          if (e.button === 1) { e.preventDefault(); window.internalAPI.openInTab(href, { background: true }); }
+        });
+      }
+      // Drag-to-reorder: hold a row, move it between the others, drop. The
+      // drop sends the scoped payload (see finishRowDrag).
+      row.addEventListener('dragstart', function (e) {
+        if (!dragAllowed()) { e.preventDefault(); return; }
+        dragEl = row;
+        row.classList.add('row-dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          try { e.dataTransfer.setData('application/x-daybreak-reorder', '1'); } catch (err) { /* guard anyway below */ }
+          try { e.dataTransfer.setData('text/plain', ''); } catch (err2) { /* same */ }
+        }
+      });
+      row.addEventListener('dragend', finishRowDrag);
+      row.addEventListener('dragover', function (e) {
+        if (!dragEl || dragEl === row) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        var r = row.getBoundingClientRect();
+        var before = e.clientY < r.top + r.height / 2;
+        if (before) listEl.insertBefore(dragEl, row);
+        else if (row.nextSibling !== dragEl) listEl.insertBefore(dragEl, row.nextSibling);
+      });
+    }
+
+    function render() {
+      renderScopeSelect();
+      var count = document.getElementById('bmCount');
+      var shown = scoped();
+      if (count) count.textContent = shown.length ? shown.length + ' bookmark' + (shown.length === 1 ? '' : 's') : '';
+
+      if (!shown.length) {
+        var emptyText = scope === 'all'
+          ? 'No bookmarks yet'
+          : (scope === '' ? 'No top-level bookmarks — every bookmark lives in a folder' : 'This folder is empty');
+        listEl.innerHTML = '<div class="empty">' + emptyText + '</div>';
       } else {
-        el.innerHTML = list.slice().reverse().map(function (b) {
-          var icon = b.favicon
-            ? '<img src="' + escapeHtml(b.favicon) + '" alt="" style="width:16px;height:16px;border-radius:3px;flex-shrink:0" onerror="this.remove()">'
-            : '<span style="width:16px;height:16px;border-radius:3px;flex-shrink:0;background:var(--border);display:inline-block"></span>';
-          return '<div class="p-row" data-filter>' +
-            '<a class="p-title-link" href="' + escapeHtml(b.url) + '">' + icon +
-            '<span style="min-width:0"><div class="p-title">' + escapeHtml(b.title || b.url) + '</div>' +
-            '<div class="p-sub">' + escapeHtml(b.url) + '</div></span></a>' +
-            '<button class="icon-btn" data-id="' + escapeHtml(b.id) + '">Remove</button></div>';
+        // Stored order IS the manual order now (the bar, the tiles and this
+        // page all render the same array) — no reversing on top of it.
+        listEl.innerHTML = shown.map(rowHtml).join('');
+        listEl.querySelectorAll('.p-row[data-bm-id]').forEach(wireRow);
+      }
+
+      var fCount = document.getElementById('folderCount');
+      if (fCount) fCount.textContent = folders.length ? folders.length + ' folder' + (folders.length === 1 ? '' : 's') : '';
+      if (!folders.length) {
+        foldersEl.innerHTML = '<div class="empty">No folders yet — use "New folder" above, then move bookmarks into it with the Move button on a row</div>';
+      } else {
+        foldersEl.innerHTML = folders.map(function (f) {
+          var n = all.filter(function (b) { return b.folderId === f.id; }).length;
+          return '<div class="p-row" data-filter data-folder-row="' + escapeHtml(f.id) + '">' + FOLDER_SVG +
+            '<div class="p-main"><div class="p-title">' + escapeHtml(f.name) + '</div>' +
+            '<div class="p-sub">' + n + ' bookmark' + (n === 1 ? '' : 's') + '</div></div>' +
+            '<button class="icon-btn" data-frename="' + escapeHtml(f.id) + '">Rename</button>' +
+            '<button class="icon-btn" data-fdelete="' + escapeHtml(f.id) + '">Delete</button></div>';
         }).join('');
-        el.querySelectorAll('button[data-id]').forEach(function (btn) {
+        foldersEl.querySelectorAll('button[data-frename]').forEach(function (btn) {
+          btn.addEventListener('click', function () { openFolderDialog(btn.getAttribute('data-frename')); });
+        });
+        foldersEl.querySelectorAll('button[data-fdelete]').forEach(function (btn) {
           btn.addEventListener('click', function () {
-            window.internalAPI.removeBookmark(btn.getAttribute('data-id')).then(render);
+            var id = btn.getAttribute('data-fdelete');
+            var f = folderById(id);
+            if (!f) return;
+            var n = all.filter(function (b) { return b.folderId === id; }).length;
+            if (!window.confirm('Delete folder "' + f.name + '"?' + (n ? '\\n\\nIts ' + n + ' bookmark' + (n === 1 ? '' : 's') + ' move back to the top level — nothing is deleted.' : ''))) return;
+            window.internalAPI.deleteFolder(id).then(function () {
+              if (scope === id) scope = 'all';
+              showToast('Folder deleted');
+              load();
+            });
           });
         });
       }
       panelFilter();
     }
-    window.internalAPI.getBookmarks().then(render);
+
+    // ---- move-to-folder menu (a row's Move button) ----
+    var menuEl = document.getElementById('bmMenu');
+    function closeMoveMenu() { menuEl.style.display = 'none'; }
+    function openMoveMenu(id, x, y) {
+      var b = all.find(function (x2) { return x2.id === id; });
+      if (!b) return;
+      var items = ['<div class="ctx-item" data-fid="">Top level</div>'];
+      folders.forEach(function (f) {
+        if (f.id !== b.folderId) items.push('<div class="ctx-item" data-fid="' + escapeHtml(f.id) + '">' + escapeHtml(f.name) + '</div>');
+      });
+      items.push('<div class="ctx-item" data-new="1">New folder&#8230;</div>');
+      menuEl.innerHTML = items.join('');
+      menuEl.querySelectorAll('.ctx-item').forEach(function (item) {
+        item.addEventListener('click', function () {
+          var fid = item.getAttribute('data-fid');
+          var isNew = item.getAttribute('data-new') === '1';
+          closeMoveMenu();
+          if (isNew) { pendingMoveId = id; openFolderDialog(null); return; }
+          window.internalAPI.updateBookmark(id, { folderId: fid === '' ? null : fid }).then(function () {
+            showToast('Bookmark moved');
+            load();
+          });
+        });
+      });
+      menuEl.style.display = 'block';
+      var r = menuEl.getBoundingClientRect();
+      menuEl.style.left = Math.max(4, Math.min(x, window.innerWidth - r.width - 8)) + 'px';
+      menuEl.style.top = Math.max(4, Math.min(y, window.innerHeight - r.height - 8)) + 'px';
+    }
+    document.addEventListener('mousedown', function (e) {
+      if (menuEl.style.display === 'block' && !menuEl.contains(e.target)) closeMoveMenu();
+    });
+    window.addEventListener('blur', closeMoveMenu);
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeMoveMenu(); });
+
+    // ---- new / rename folder dialog ----
+    var backdrop = document.getElementById('folderBackdrop');
+    var editingFolderId = null;
+    function closeFolderDialog() { backdrop.style.display = 'none'; editingFolderId = null; }
+    function openFolderDialog(id) {
+      editingFolderId = id;
+      var f = id ? folderById(id) : null;
+      document.getElementById('folderDlgTitle').textContent = f ? 'Rename folder' : 'New folder';
+      document.getElementById('folderName').value = f ? f.name : '';
+      backdrop.style.display = 'flex';
+      document.getElementById('folderName').focus();
+    }
+    function saveFolderDialog() {
+      var name = document.getElementById('folderName').value;
+      var wasRename = !!editingFolderId;
+      var call = wasRename
+        ? window.internalAPI.renameFolder(editingFolderId, name)
+        : window.internalAPI.createFolder(name);
+      call.then(function (res) {
+        if (!res || res.ok === false) { showToast(res && res.error ? res.error : 'Could not save the folder'); return; }
+        var targetFolderId = res.folder ? res.folder.id : editingFolderId;
+        closeFolderDialog();
+        if (!wasRename && pendingMoveId) {
+          var mid = pendingMoveId;
+          pendingMoveId = null;
+          window.internalAPI.updateBookmark(mid, { folderId: targetFolderId }).then(function () {
+            showToast('Bookmark moved');
+            load();
+          });
+          return;
+        }
+        showToast(wasRename ? 'Folder renamed' : 'Folder created');
+        load();
+      });
+    }
+    document.getElementById('folderCancel').addEventListener('click', closeFolderDialog);
+    document.getElementById('folderSave').addEventListener('click', saveFolderDialog);
+    document.getElementById('folderName').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); saveFolderDialog(); }
+    });
+    backdrop.addEventListener('mousedown', function (e) { if (e.target === backdrop) closeFolderDialog(); });
+
+    window.internalAPI.getBookmarks().then(function (list) { all = list || []; return window.internalAPI.listFolders(); }).then(function (fl) { folders = fl || []; render(); }).catch(function () { render(); });
+    document.getElementById('newFolderBtn').addEventListener('click', function () { openFolderDialog(null); });
+    document.getElementById('openAllBtn').addEventListener('click', function () {
+      var shown = scoped();
+      if (!shown.length) return;
+      shown.forEach(function (b) { window.internalAPI.openInTab(b.url, { background: true }); });
+      showToast('Opened ' + shown.length + ' bookmark' + (shown.length === 1 ? '' : 's') + ' in background tabs');
+    });
+    document.getElementById('sortBtn').addEventListener('click', function () {
+      var shown = scoped();
+      if (shown.length < 2) return;
+      var sorted = shown.slice().sort(function (a, b) {
+        return String(a.title || a.url).localeCompare(String(b.title || b.url), undefined, { sensitivity: 'base' });
+      });
+      window.internalAPI.reorderBookmarks({ ids: sorted.map(function (b) { return b.id; }), folderId: scope === '' ? null : scope });
+      showToast('Bookmarks sorted alphabetically');
+      load();
+    });
     document.getElementById('exportBtn').addEventListener('click', function () {
       window.internalAPI.exportData('bookmarks').then(function (res) {
         if (res && res.ok) showToast('Exported ' + res.count + ' bookmark' + (res.count === 1 ? '' : 's') + ' to ' + basename(res.path));
@@ -775,7 +1093,7 @@ function bookmarksPage() {
       window.internalAPI.importData('bookmarks').then(function (res) {
         if (res && res.ok) {
           showToast('Imported ' + res.imported + ' bookmark' + (res.imported === 1 ? '' : 's') + (res.skipped ? ' (' + res.skipped + ' skipped)' : ''));
-          window.internalAPI.getBookmarks().then(render);
+          load();
         } else if (res && !res.canceled) showToast(res.error || 'Import failed');
       });
     });
@@ -1083,6 +1401,15 @@ function settingsPage() {
               </div>
               <div class="srow">
                 <div class="s-main">
+                  <div class="s-title">Auto-fill passwords</div>
+                  <div class="s-desc">Fills the saved username and password into a matching site's login form while the fields are still empty; only saved sites are affected</div>
+                </div>
+                <div class="s-ctl">
+                  <label class="switch"><input type="checkbox" id="autoFillPasswords" aria-label="Auto-fill passwords"><span class="track"></span></label>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="s-main">
                   <div class="s-title">Saved passwords</div>
                   <div class="s-desc">Reveal, copy, edit or delete the logins Daybreak has saved</div>
                 </div>
@@ -1134,6 +1461,7 @@ function settingsPage() {
       document.getElementById('adBlockEnabled').checked = s.adBlockEnabled !== false;
       document.getElementById('memorySaverEnabled').checked = s.memorySaverEnabled === true;
       document.getElementById('savePasswords').checked = s.savePasswords !== false;
+      document.getElementById('autoFillPasswords').checked = s.autoFillPasswords !== false;
       document.getElementById('homepage').value = s.homepage || 'daybreak://newtab';
       var radio = document.querySelector('input[name="searchEngine"][value="' + (s.searchEngine || 'google') + '"]');
       if (radio) radio.checked = true;
@@ -1161,6 +1489,9 @@ function settingsPage() {
     });
     document.getElementById('savePasswords').addEventListener('change', function (e) {
       save({ savePasswords: e.target.checked });
+    });
+    document.getElementById('autoFillPasswords').addEventListener('change', function (e) {
+      save({ autoFillPasswords: e.target.checked });
     });
     document.querySelectorAll('input[name="searchEngine"]').forEach(function (r) {
       r.addEventListener('change', function (e) { save({ searchEngine: e.target.value }); });
@@ -1364,15 +1695,28 @@ function downloadsPage() {
 // reversible from here.
 function passwordsPage() {
   const body = `
+    <style>
+      /* Page-scoped: saved-login rows are draggable to set the manual order
+         (the same order the page shows and the right-click fill menu uses).
+         Rows here hold no links, so no extra relay guards are needed. */
+      .pw-page-row { cursor: grab; }
+      .pw-page-row.row-dragging { opacity: 0.5; }
+      .drag-dots {
+        color: var(--text-dim); font-size: 12px; flex-shrink: 0;
+        cursor: grab; letter-spacing: -2px; padding-right: 2px;
+        user-select: none;
+      }
+    </style>
     <section class="p-card" data-filtergroup>
       <div class="p-head">
         <h2>Passwords</h2>
         <div class="p-actions">
           <button class="secondary" id="addBtn">Add password</button>
+          <button class="secondary" id="exportBtn">Export JSON</button>
+          <button class="secondary" id="importBtn">Import JSON</button>
           <button class="secondary danger-text" id="clearBtn">Delete all</button>
         </div>
       </div>
-      <div class="p-lede">Logins Daybreak saved for you. Passwords are encrypted with this device's own credential store, exist only in this browser, and are never synced or exported.</div>
       <div class="p-lede pn-hide" id="warnBox">Password saving is unavailable because this system offers no encrypted credential storage. Existing entries still show, but new ones cannot be saved.</div>
       <div id="list"><div class="empty">Loading…</div></div>
     </section>
@@ -1425,7 +1769,8 @@ function passwordsPage() {
           // Everything below is page-controlled (hosts and usernames come
           // from websites) — escaped before it enters markup. The revealed
           // password line starts empty and is filled with textContent after.
-          return '<div class="p-row" data-filter>' +
+          return '<div class="p-row pw-page-row" data-filter data-pw-id="' + escapeHtml(it.id) + '" draggable="true">' +
+            '<span class="drag-dots" title="Drag to reorder">&#8942;&#8942;</span>' +
             '<div class="p-main">' +
             '<div class="p-title">' + escapeHtml(it.host || it.origin) + '</div>' +
             '<div class="p-sub">' + escapeHtml(it.username || 'No username') + ' \\u00b7 saved ' + escapeHtml(new Date(it.createdAt).toLocaleDateString()) + '</div>' +
@@ -1439,13 +1784,48 @@ function passwordsPage() {
         }).join('');
         // Filling by matching attributes (not by building a selector out of
         // the id) — an id from a hand-edited store can never turn into
-        // selector markup this way.
+        // selector markup this way. The reveal result is checked for being a
+        // real, usable string: a non-string (or the "[object Object]"
+        // fingerprint of an older build's corruption) renders as nothing
+        // instead of showing the artifact.
         el.querySelectorAll('[data-pw]').forEach(function (span) {
           var id = span.getAttribute('data-pw');
-          if (revealed[id]) api.revealPassword(id).then(function (pw) { span.textContent = pw || ''; });
+          if (revealed[id]) api.revealPassword(id).then(function (pw) {
+            span.textContent = (typeof pw === 'string' && pw !== '[object Object]') ? pw : '';
+          });
         });
         el.querySelectorAll('button[data-act]').forEach(function (btn) {
           btn.addEventListener('click', function () { rowAction(btn.getAttribute('data-act'), btn.getAttribute('data-id')); });
+        });
+        // Drag-to-reorder: the drop sends the full new id order; entries are
+        // stored in that order, which is also the fill menu's offer order.
+        var dragEl = null;
+        el.querySelectorAll('.pw-page-row').forEach(function (row) {
+          row.addEventListener('dragstart', function (e) {
+            dragEl = row;
+            row.classList.add('row-dragging');
+            if (e.dataTransfer) {
+              e.dataTransfer.effectAllowed = 'move';
+              try { e.dataTransfer.setData('text/plain', ''); } catch (err) { /* reorder works without it */ }
+            }
+          });
+          row.addEventListener('dragend', function () {
+            if (!dragEl) return;
+            dragEl.classList.remove('row-dragging');
+            dragEl = null;
+            var ids = [];
+            el.querySelectorAll('.pw-page-row').forEach(function (r) { ids.push(r.getAttribute('data-pw-id')); });
+            api.reorderPasswords(ids).then(load);
+          });
+          row.addEventListener('dragover', function (e) {
+            if (!dragEl || dragEl === row) return;
+            e.preventDefault();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+            var r = row.getBoundingClientRect();
+            var before = e.clientY < r.top + r.height / 2;
+            if (before) el.insertBefore(dragEl, row);
+            else if (row.nextSibling !== dragEl) el.insertBefore(dragEl, row.nextSibling);
+          });
         });
       }
 
@@ -1528,6 +1908,24 @@ function passwordsPage() {
     }
 
     document.getElementById('addBtn').addEventListener('click', function () { openEditor(null); });
+    document.getElementById('exportBtn').addEventListener('click', function () {
+      if (!data.items.length) { showToast('No saved passwords to export'); return; }
+      // The one export that leaves the app with readable secrets — always
+      // behind this explicit warning, and the file carries the same note.
+      if (!window.confirm('Export ' + data.items.length + ' password' + (data.items.length === 1 ? '' : 's') + '?\\n\\nThe file is written UNENCRYPTED — anyone who can read it can read your passwords. Keep it somewhere safe and delete it after importing.')) return;
+      window.internalAPI.exportData('passwords').then(function (res) {
+        if (res && res.ok) showToast('Exported ' + res.count + ' password' + (res.count === 1 ? '' : 's') + ' to ' + basename(res.path));
+        else if (res && !res.canceled) showToast(res.error || 'Export failed');
+      });
+    });
+    document.getElementById('importBtn').addEventListener('click', function () {
+      window.internalAPI.importData('passwords').then(function (res) {
+        if (res && res.ok) {
+          showToast('Imported ' + res.imported + ' password' + (res.imported === 1 ? '' : 's') + (res.skipped ? ' (' + res.skipped + ' skipped)' : ''));
+          load();
+        } else if (res && !res.canceled) showToast(res.error || 'Import failed');
+      });
+    });
     document.getElementById('clearBtn').addEventListener('click', function () {
       if (!data.items.length) return;
       if (!window.confirm('Delete every saved password? This cannot be undone.')) return;
