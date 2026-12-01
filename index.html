@@ -147,25 +147,36 @@
   /* Membership is drawn as a colored underline on every member tab (the
      color rides in as the --gc custom property set per element). */
   .tab.grouped { box-shadow: inset 0 -3px 0 var(--gc, var(--accent)); }
-  /* The header chip that prefixes a group's block in the strip: a colored
-     pill with the group's name. Click toggles collapse (a collapsed group
-     renders ONLY its header, with the member count); right-click opens the
-     group menu (rename, color, ungroup, close). */
+  /* The header chip that prefixes a group's block in the strip, modeled on
+     the tab-group chips of mainstream desktop browsers: a softly tinted
+     pill (the group color mixed into the strip background) carrying a
+     solid color dot and the group's name in ordinary text — the color
+     identity lives in the dot and the tint, not in a wall of saturated
+     paint. Click toggles collapse (a collapsed group renders ONLY its
+     header — dot, name, member count); right-click opens the group menu
+     (rename, color, ungroup, close). */
   .group-header {
-    display: flex; align-items: center; gap: 5px;
-    height: 20px; margin: 0 2px 6px 0; padding: 0 8px;
-    border-radius: 10px; flex-shrink: 0; max-width: 150px;
-    font-size: 10.5px; font-weight: 600; line-height: 1;
+    display: flex; align-items: center; gap: 6px;
+    height: 24px; margin: 0 2px 3px 0; padding: 0 9px;
+    border-radius: 12px; flex-shrink: 0; max-width: 150px;
+    font-size: 11px; font-weight: 600; line-height: 1;
+    color: var(--text);
+    background: color-mix(in srgb, var(--gc, var(--accent)) 30%, var(--tabbar));
     cursor: pointer; overflow: hidden;
     transition: filter .1s ease;
   }
-  .group-header:hover { filter: brightness(1.12); }
+  .group-header:hover { filter: brightness(0.95); }
+  body.dark .group-header:hover, body.private .group-header:hover { filter: brightness(1.2); }
+  .group-header .gh-dot {
+    width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0;
+    background: var(--gc, var(--accent));
+  }
   .group-header .gh-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
   .group-header .gh-count {
-    background: rgba(0,0,0,0.22); border-radius: 8px; padding: 2px 5px;
+    background: color-mix(in srgb, var(--gc, var(--accent)) 55%, var(--tabbar));
+    border-radius: 8px; padding: 2px 6px;
     font-size: 9.5px; flex-shrink: 0; pointer-events: none;
   }
-  .group-header .gh-chevron { font-size: 8px; opacity: .8; pointer-events: none; }
 
   /* Private-window indicator — a small pill next to the logo, shown only
      when the overlay is a private window's (body.private comes from the
@@ -271,6 +282,23 @@
   .bm-chip .bm-folder-icon {
     width: 14px; height: 11px; flex-shrink: 0; color: var(--accent);
   }
+  /* A folder chip highlights while a dragged bookmark is aimed at it:
+     dropping files the bookmark into that folder (see the drag handlers). */
+  .bm-chip.folder-drop-target {
+    outline: 2px dashed var(--accent);
+    outline-offset: -2px;
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  /* Folder menu members are the SAME chips the bar uses (favicon + label,
+     same sizes) — that is what makes them draggable out of the open folder
+     onto the bar, into another folder chip, or reorderable within the menu.
+     .fmi only adapts the shared chip to the menu's stacked layout. */
+  .bm-chip.fmi {
+    max-width: none; width: auto; align-self: stretch;
+    padding: 5px 8px; margin: 1px 0; font-size: 11.5px;
+  }
+  .fmi-list { display: flex; flex-direction: column; min-height: 6px; }
+  .fmi-empty { font-size: 11px; color: var(--text-dim); padding: 6px 10px 8px; }
 
   /* =============== find bar =============== */
   #findBar {
@@ -358,7 +386,8 @@
     font-size: 12px; color: var(--text);
   }
   #pwBar.show { display: flex; }
-  #pwBar > svg { width: 15px; height: 15px; flex-shrink: 0; color: var(--text-dim); }
+  #pwBar > svg, #pwBar > img { width: 15px; height: 15px; flex-shrink: 0; color: var(--text-dim); }
+  #pwBar > img { border-radius: 3px; object-fit: cover; }
   #pwBarText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #pwBarText b { font-weight: 600; }
   #pwBar button { border: none; border-radius: 6px; padding: 5px 12px; font-size: 12px; cursor: pointer; flex-shrink: 0; }
@@ -493,6 +522,39 @@
     </div>
   </div>
 
+  <!-- Right-click on the bookmarks BAR itself (the empty stretch or the
+       placeholder text — chips open their own menus instead). Built after
+       the bookmark editor; items are wired in the script below. -->
+  <div id="bmBarMenu" class="floating-menu">
+    <div class="menu-item" id="bmBarAdd"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h9l3 3.5v13a.5.5 0 0 1-.5.5h-11a.5.5 0 0 1-.5-.5V4a.5.5 0 0 1 .5-.5z"/><line x1="12" y1="9.5" x2="12" y2="15.5"/><line x1="9" y1="12.5" x2="15" y2="12.5"/></svg></span><span class="mi-label">Bookmark this tab</span></div>
+    <div class="menu-item" id="bmBarToggle"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="3.5" rx="1"/><rect x="3.5" y="10.5" width="17" height="9" rx="1"/></svg></span><span class="mi-label">Show bookmarks bar</span><span class="mi-shortcut" id="bmBarCheck"></span></div>
+    <div class="menu-divider"></div>
+    <div class="menu-item" id="bmBarNewFolder"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19A1.5 1.5 0 0 1 20.5 8.5v9A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/><line x1="12" y1="11" x2="12" y2="15"/><line x1="10" y1="13" x2="14" y2="13"/></svg></span><span class="mi-label">New folder&#8230;</span></div>
+    <div class="menu-item" id="bmBarManage"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M3.5 6a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19A1.5 1.5 0 0 1 20.5 8.5v9A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/></svg></span><span class="mi-label">Bookmark manager&#8230;</span></div>
+  </div>
+
+  <!-- Right-click on a FOLDER chip of the bookmarks bar: open everything in
+       it, rename, or delete. Deleting only unfiles the members — main.js
+       moves them back to the top level, so nothing is ever lost here. -->
+  <div id="bmFolderCtx" class="floating-menu">
+    <div class="menu-item" id="bmFCtxOpenAll"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><line x1="20" y1="4" x2="12" y2="12"/><path d="M19 13.5V19a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5.5"/></svg></span><span class="mi-label" id="bmFCtxOpenAllLabel">Open all</span></div>
+    <div class="menu-divider"></div>
+    <div class="menu-item" id="bmFCtxRename"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 19.5l1-4L16 5a1.6 1.6 0 0 1 2.3 0l.7.7a1.6 1.6 0 0 1 0 2.3L8.5 18.5l-4 1z"/></svg></span><span class="mi-label">Rename folder&#8230;</span></div>
+    <div class="menu-item danger" id="bmFCtxDelete"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="4.5 6.5 19.5 6.5"/><path d="M8.5 6.5V4.8a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v1.7"/><path d="M6.5 6.5l1 13.2a1 1 0 0 0 1 .9h7a1 1 0 0 0 1-.9l1-13.2"/></svg></span><span class="mi-label">Delete folder</span></div>
+  </div>
+
+  <!-- Folder editor for the bar: names a NEW folder (from the bar's own
+       right-click menu) or renames an existing chip's folder. -->
+  <div id="fldEditor" class="floating-menu bm-editor">
+    <div class="bm-editor-title" id="fldEditorTitle">Rename folder</div>
+    <label for="fldEditName">Name</label>
+    <input id="fldEditName" type="text" spellcheck="false">
+    <div class="bm-editor-actions">
+      <button id="fldEditCancel">Cancel</button>
+      <button id="fldEditSave" class="primary">Save</button>
+    </div>
+  </div>
+
   <div id="groupContextMenu" class="floating-menu">
     <div class="menu-item" id="grpCtxRename"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 19.5l1-4L16 5a1.6 1.6 0 0 1 2.3 0l.7.7a1.6 1.6 0 0 1 0 2.3L8.5 18.5l-4 1z"/></svg></span><span class="mi-label">Rename group&#8230;</span></div>
     <div class="color-row" id="grpColorRow"></div>
@@ -501,10 +563,15 @@
     <div class="menu-item danger" id="grpCtxClose"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="17" y1="7" x2="7" y2="17"/><line x1="7" y1="7" x2="17" y2="17"/></svg></span><span class="mi-label">Close group</span></div>
   </div>
 
+  <!-- Group name + color editor: opens under a newly created group's chip
+       (right after "Add to group → New group") and from the group menu's
+       Rename…. The name waits for Save; picking a color applies live. -->
   <div id="grpEditor" class="floating-menu bm-editor">
-    <div class="bm-editor-title">Rename group</div>
+    <div class="bm-editor-title" id="grpEditorTitle">Name this group</div>
     <label for="grpEditName">Name</label>
     <input id="grpEditName" type="text" spellcheck="false">
+    <label>Color</label>
+    <div class="color-row" id="grpEditColors" style="padding: 2px 2px 4px;"></div>
     <div class="bm-editor-actions">
       <button id="grpEditCancel">Cancel</button>
       <button id="grpEditSave" class="primary">Save</button>
@@ -512,7 +579,8 @@
   </div>
 
   <div id="pwBar">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15.5" r="4.5"/><path d="M11.3 12.2 20 3.5"/><path d="m16.5 7 2.6 2.6"/></svg>
+    <svg id="pwBarIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15.5" r="4.5"/><path d="M11.3 12.2 20 3.5"/><path d="m16.5 7 2.6 2.6"/></svg>
+    <img id="pwBarFav" alt="" onerror="this.style.display='none';document.getElementById('pwBarIcon').style.display='';">
     <span id="pwBarText"><span id="pwBarVerb">Save password for</span> <b id="pwBarHost"></b><span id="pwBarUser"></span>?</span>
     <button id="pwSave">Save</button>
     <button id="pwNever">Never</button>
@@ -528,11 +596,18 @@
   // resolved back to a FRESH bookmark object at action time, never a stale
   // snapshot captured when the menu opened.
   var contextBookmarkId = null;
+  // Which FOLDER a right-click menu / rename session is about — same rule
+  // as contextBookmarkId: resolved fresh at action time, never a snapshot.
+  var contextFolderId = null;
+  var fldEditId = null;
   var bmEditId = null;
   // Bookmark chip drag-to-reorder (same gesture model as the tab strip).
-  var bmDrag = null; // { id, el, startX, startY, dragging }
+  var bmDrag = null; // { id, el, startX, startY, dragging, overFolder, fromFolder, zone, homeParent, homeNext }
   var suppressNextBmClick = false;
   var BM_DRAG_THRESHOLD = 5;
+  // Where the bar's own context menu was opened — the "New folder…" action
+  // anchors its editor at the same spot instead of a guessed center.
+  var bmBarMenuPt = null;
   // Real window content height, reported by main.js via win:state (the
   // overlay's own viewport is only the toolbar strip, so innerHeight here
   // is NOT the window height). Floating menus cap themselves against this
@@ -572,6 +647,10 @@
   var findCount = document.getElementById('findCount');
   var bmContextMenu = document.getElementById('bmContextMenu');
   var bmFolderMenu = document.getElementById('bmFolderMenu');
+  var bmBarMenu = document.getElementById('bmBarMenu');
+  var bmFolderCtx = document.getElementById('bmFolderCtx');
+  var fldEditor = document.getElementById('fldEditor');
+  var fldEditName = document.getElementById('fldEditName');
   var bmEditor = document.getElementById('bmEditor');
   var bmEditName = document.getElementById('bmEditName');
   var bmEditUrl = document.getElementById('bmEditUrl');
@@ -595,6 +674,18 @@
     try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return url || ''; }
   }
 
+  // The home page is a real internal page, so the tab's committed URL is
+  // "daybreak://newtab" — or, once the protocol layer has normalized it,
+  // "daybreak://newtab/" (a trailing slash is added by the scheme handler).
+  // A desktop browser shows NOTHING in the address bar for its home page,
+  // and so does Daybreak: both the bar and the tab tooltip treat this URL
+  // as blank. Every check goes through here so the two spellings can never
+  // drift apart again (an exact "=== 'daybreak://newtab'" comparison used
+  // to miss the slashed form and leak the URL into the bar).
+  function isHomeUrl(u) {
+    return /^daybreak:\/\/newtab\/?$/.test(String(u || ''));
+  }
+
   // ---- tab groups ----
   // Same palette main.js validates against; a group's color is always one
   // of these, so swatches and underlines render straight from the hex.
@@ -605,13 +696,6 @@
   }
   function groupMembers(gid) {
     return (state.tabs || []).filter(function (t) { return t.group === gid; });
-  }
-  // Text color on a header chip: dark text on light fills (the yellow),
-  // white on the saturated ones.
-  function groupTextColor(hex) {
-    if (!hex || hex.length !== 7) return '#fff';
-    var r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
-    return (0.299 * r + 0.587 * g + 0.114 * b) > 150 ? '#202124' : '#ffffff';
   }
 
   function orderedTabs() {
@@ -724,7 +808,7 @@
       (grp ? ' grouped' : '');
     if (grp) el.style.setProperty('--gc', grp.color);
     else el.style.removeProperty('--gc');
-    el.title = tab.url;
+    el.title = isHomeUrl(tab.url) ? '' : tab.url;
 
     if (tab.favicon && el._favicon.src !== tab.favicon) el._favicon.src = tab.favicon;
     if (!tab.favicon) el._favicon.removeAttribute('src');
@@ -750,13 +834,15 @@
       el = document.createElement('div');
       el.className = 'group-header';
       el.dataset.groupId = g.id;
+      // Chip anatomy: solid color dot (the group's identity), name, and a
+      // member-count bubble that only appears while collapsed. Built once
+      // and updated in place, like the tab elements.
+      el._dot = document.createElement('span');
+      el._dot.className = 'gh-dot';
+      el.appendChild(el._dot);
       el._name = document.createElement('span');
       el._name.className = 'gh-name';
       el.appendChild(el._name);
-      el._chev = document.createElement('span');
-      el._chev.className = 'gh-chevron';
-      el._chev.textContent = '\u25b8';
-      el.appendChild(el._chev);
       el._count = document.createElement('span');
       el._count.className = 'gh-count';
       el.appendChild(el._count);
@@ -775,13 +861,12 @@
       groupElById[g.id] = el;
     }
     var members = groupMembers(g.id).length;
+    // The tint and the dot both read the group color from the --gc custom
+    // property, so a recolor is a single property write.
+    el.style.setProperty('--gc', g.color);
     el._name.textContent = g.name || 'New group';
     el._count.textContent = String(members);
     el._count.style.display = collapsed ? '' : 'none';
-    el._chev.textContent = collapsed ? '\u25b8' : '\u25be';
-    el._chev.style.display = collapsed ? '' : 'none';
-    el.style.background = g.color;
-    el.style.color = groupTextColor(g.color);
     el.dataset.collapsed = collapsed ? '1' : '0';
     el.title = (g.name || 'New group') + ' \u2014 click to ' + (collapsed ? 'expand' : 'collapse') + ', right-click for options';
     return el;
@@ -928,7 +1013,7 @@
   function renderToolbarState() {
     var active = activeTab();
     if (active) {
-      if (!editingUrl) urlbar.value = active.url === 'daybreak://newtab' ? '' : active.url;
+      if (!editingUrl) urlbar.value = isHomeUrl(active.url) ? '' : active.url;
       backBtn.disabled = !active.canGoBack;
       fwdBtn.disabled = !active.canGoForward;
       starBtn.classList.toggle('active', !!active.bookmarked);
@@ -1060,63 +1145,27 @@
       if (wasOpen) { closeAllMenus(); return; }
       openBmFolderMenu(f, chip);
     });
+    // Right-click opens the folder's OWN menu (open all / rename / delete)
+    // instead of the left-click members list.
+    chip.addEventListener('contextmenu', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      contextFolderId = f.id;
+      openBmFolderContextMenu(e.clientX, e.clientY);
+    });
     return chip;
   }
 
   function openBmFolderMenu(f, chip) {
     closeAllMenus();
     bmFolderMenu.dataset.folderId = f.id;
-    var members = (state.bookmarks || []).filter(function (b) { return b.folderId === f.id; });
-
-    // "Open all (N)" first, then one item per member, then a jump to the
-    // manager — all built with DOM methods, since titles/URLs come from
-    // web content.
-    var openAll = document.createElement('div');
-    openAll.className = 'menu-item';
-    var openAllLabel = document.createElement('span');
-    openAllLabel.className = 'mi-label';
-    openAllLabel.textContent = members.length ? 'Open all (' + members.length + ')' : 'Empty folder';
-    openAll.appendChild(openAllLabel);
-    openAll.addEventListener('click', function () {
-      closeAllMenus();
-      members.forEach(function (b) { window.api.createTab(b.url, { background: true }); });
-    });
-    bmFolderMenu.appendChild(openAll);
-    if (members.length) {
-      var div = document.createElement('div');
-      div.className = 'menu-divider';
-      bmFolderMenu.appendChild(div);
-    }
-    members.forEach(function (b) {
-      var item = document.createElement('div');
-      item.className = 'menu-item';
-      item.title = b.url;
-      var lab = document.createElement('span');
-      lab.className = 'mi-label';
-      lab.textContent = b.title || b.url;
-      item.appendChild(lab);
-      item.addEventListener('click', function (e) {
-        closeAllMenus();
-        if (e.ctrlKey || e.metaKey) { window.api.createTab(b.url, { background: true }); return; }
-        if (state.activeId) window.api.navigate(state.activeId, b.url);
-        else window.api.createTab(b.url);
-      });
-      bmFolderMenu.appendChild(item);
-    });
-    var foot = document.createElement('div');
-    foot.className = 'menu-divider';
-    bmFolderMenu.appendChild(foot);
-    var manage = document.createElement('div');
-    manage.className = 'menu-item';
-    var manageLabel = document.createElement('span');
-    manageLabel.className = 'mi-label';
-    manageLabel.textContent = 'Manage bookmarks\u2026';
-    manage.appendChild(manageLabel);
-    manage.addEventListener('click', function () {
-      window.api.createTab('daybreak://bookmarks');
-      closeAllMenus();
-    });
-    bmFolderMenu.appendChild(manage);
+    // Rebuild from scratch on EVERY open. The items used to be appended to
+    // whatever a previous open had left behind, so opening the same folder
+    // twice showed its contents twice, three times on the third open, and
+    // so on — exactly what read as "the folder duplicates itself every time
+    // I open it". (closeAllMenus clears too; this one is the hard guarantee
+    // at the build site.)
+    buildFolderMenuContent(f);
 
     // Anchored under the chip when possible, flipped back inside near the
     // right edge — same rules as the chip's context menu.
@@ -1134,23 +1183,216 @@
     growToFit(bmFolderMenu);
   }
 
-  // ---- bookmark drag-to-reorder ----
+  // Builds the folder menu's full content. `orderedIds` is the optional
+  // explicit member order to render — an in-place rebuild right after a
+  // drag commit, while the state push carrying the same order is still in
+  // flight (the menu, unlike the bar, does not rebuild itself on pushes).
+  // Without it the stored order is used.
+  function buildFolderMenuContent(f, orderedIds) {
+    bmFolderMenu.innerHTML = '';
+    var all = (state.bookmarks || []).filter(function (b) { return b.folderId === f.id; });
+    var members = [];
+    if (orderedIds) {
+      var seen = {};
+      orderedIds.forEach(function (id) {
+        if (seen[id]) return;
+        var b = all.find(function (x) { return x.id === id; });
+        if (b) { seen[id] = true; members.push(b); }
+      });
+      all.forEach(function (b) { if (!seen[b.id]) members.push(b); });
+    } else {
+      members = all;
+    }
+
+    // "Open all (N)" first, then the members — as the SAME chips the bar
+    // uses, so they can be dragged out — then a jump to the manager. All
+    // built with DOM methods, since titles/URLs come from web content.
+    var openAll = document.createElement('div');
+    openAll.className = 'menu-item';
+    var openAllLabel = document.createElement('span');
+    openAllLabel.className = 'mi-label';
+    openAllLabel.textContent = members.length ? 'Open all (' + members.length + ')' : 'Empty folder';
+    openAll.appendChild(openAllLabel);
+    openAll.addEventListener('click', function () {
+      closeAllMenus();
+      members.forEach(function (b) { window.api.createTab(b.url, { background: true }); });
+    });
+    bmFolderMenu.appendChild(openAll);
+    var div = document.createElement('div');
+    div.className = 'menu-divider';
+    bmFolderMenu.appendChild(div);
+
+    var listEl = document.createElement('div');
+    listEl.className = 'fmi-list';
+    members.forEach(function (b) { listEl.appendChild(buildFolderMenuMemberChip(b, f.id)); });
+    bmFolderMenu.appendChild(listEl);
+    if (!members.length) {
+      var hint = document.createElement('div');
+      hint.className = 'fmi-empty';
+      hint.textContent = 'Drag bookmarks here from the bar, or onto the folder chip';
+      bmFolderMenu.appendChild(hint);
+    }
+
+    var foot = document.createElement('div');
+    foot.className = 'menu-divider';
+    bmFolderMenu.appendChild(foot);
+    var manage = document.createElement('div');
+    manage.className = 'menu-item';
+    var manageLabel = document.createElement('span');
+    manageLabel.className = 'mi-label';
+    manageLabel.textContent = 'Manage bookmarks\u2026';
+    manage.appendChild(manageLabel);
+    manage.addEventListener('click', function () {
+      window.api.createTab('daybreak://bookmarks');
+      closeAllMenus();
+    });
+    bmFolderMenu.appendChild(manage);
+    growToFit(bmFolderMenu);
+  }
+
+  // A folder's member chip: the same visual and the same gesture hooks as a
+  // top-level bar chip — which is exactly the point. A member can be
+  // dragged OUT of the open menu (onto the bar to return it to the top
+  // level at the drop position, or onto another folder chip to move it
+  // across), reordered within the menu, and dragged back IN from the bar.
+  function buildFolderMenuMemberChip(b, folderId) {
+    var chip = document.createElement('div');
+    chip.className = 'bm-chip fmi';
+    chip.dataset.bmId = b.id;
+    chip.title = b.url;
+    chip.addEventListener('click', function (e) {
+      if (suppressNextBmClick) { suppressNextBmClick = false; return; }
+      if (e.ctrlKey || e.metaKey) { window.api.createTab(b.url, { background: true }); }
+      else if (state.activeId) window.api.navigate(state.activeId, b.url);
+      else window.api.createTab(b.url);
+      closeAllMenus();
+    });
+    chip.addEventListener('mousedown', function (e) {
+      if (e.button === 1) { // middle click — background tab, no autoscroll
+        e.preventDefault();
+        e.stopPropagation();
+        window.api.createTab(b.url, { background: true });
+        return;
+      }
+      if (e.button !== 0) return;
+      bmDrag = { id: b.id, el: chip, startX: e.clientX, startY: e.clientY, dragging: false, fromFolder: folderId, zone: '' };
+    });
+    chip.addEventListener('contextmenu', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      contextBookmarkId = b.id;
+      openBmContextMenu(e.clientX, e.clientY);
+    });
+    if (b.favicon) {
+      var icon = document.createElement('img');
+      icon.className = 'bm-chip-icon';
+      icon.src = b.favicon;
+      icon.alt = '';
+      icon.addEventListener('error', function () { icon.remove(); });
+      chip.appendChild(icon);
+    }
+    var label = document.createElement('span');
+    label.className = 'bm-label';
+    label.textContent = b.title || b.url;
+    chip.appendChild(label);
+    return chip;
+  }
+
+  // ---- bookmark drag-to-reorder + drop-on-folder + drag-out-of-folder ----
   // Same gesture model as the tab strip: hold, pass a 5px threshold, then
-  // the bar reorders live under the cursor. The dragged chip is skipped
-  // while scanning, so the insertion point is the first other chip whose
-  // midpoint the cursor has passed; past all of them means the right end.
+  // the drop zones light up under the cursor. Three zones decide what a
+  // drop means:
+  //   folder chip — files the bookmark into that folder (drag in);
+  //   the open folder menu — reorders the members, or files a top-level
+  //     chip dragged into the menu at the hovered position;
+  //   the bar — reorders the top level; a chip dragged OUT of a folder
+  //     menu onto the bar leaves the folder and takes the drop position.
+  // A folder member released anywhere else snaps back into the menu (a
+  // top-level chip keeps the bar's reorder preview, as it always has).
   document.addEventListener('mousemove', function (e) {
     if (!bmDrag) return;
+    // The button came up outside this overlay's viewport (a mouseup over
+    // the page never reaches this document) — finish the drag where it
+    // stands instead of leaving a zombie gesture behind.
+    if (bmDrag.dragging && !e.buttons) { finishBmDrag(); return; }
     var dx = e.clientX - bmDrag.startX, dy = e.clientY - bmDrag.startY;
     if (!bmDrag.dragging) {
       if (Math.abs(dx) < BM_DRAG_THRESHOLD && Math.abs(dy) < BM_DRAG_THRESHOLD) return;
       bmDrag.dragging = true;
       bmDrag.el.classList.add('bm-dragging');
+      // Remember where the element came from so a cancelled drag can put
+      // it back (folder members restore into the menu; top-level chips
+      // never need restoring — every bar position is a valid commit).
+      bmDrag.homeParent = bmDrag.el.parentNode;
+      bmDrag.homeNext = bmDrag.el.nextSibling;
     }
+    // Folder drop targeting: the topmost folder chip under the cursor wins.
+    // Folder chips are never draggable themselves, so a hit is always a
+    // genuine "file this bookmark here" target — except the folder the
+    // member was dragged FROM, which is a no-op, not a move.
+    var folderHit = null;
+    var under = document.elementFromPoint(e.clientX, e.clientY);
+    if (under && under.closest) {
+      var fc = under.closest('.bm-chip[data-folder-id]');
+      if (fc && bookmarksBar.contains(fc) && fc.dataset.folderId !== bmDrag.fromFolder) folderHit = fc;
+    }
+    if (folderHit !== bmDrag.overFolder) {
+      if (bmDrag.overFolder) bmDrag.overFolder.classList.remove('folder-drop-target');
+      if (folderHit) folderHit.classList.add('folder-drop-target');
+      bmDrag.overFolder = folderHit;
+    }
+    if (folderHit) { bmDrag.zone = 'folder'; return; } // aiming at a folder — no reorder preview meanwhile
+
+    // Zone detection by geometry, not by elementFromPoint: the dragged chip
+    // itself often sits under the cursor (it moves with it), and the bar /
+    // menu rects stay meaningful whether or not the chip is inside them.
+    var menuOpen = bmFolderMenu.classList.contains('show');
+    var mRect = menuOpen ? bmFolderMenu.getBoundingClientRect() : null;
+    var inMenu = !!(mRect && e.clientY >= mRect.top && e.clientY <= mRect.bottom && e.clientX >= mRect.left && e.clientX <= mRect.right);
+    var bRect = bookmarksBar.getBoundingClientRect();
+    var inBar = bookmarksBar.classList.contains('show') &&
+      e.clientY >= bRect.top && e.clientY <= bRect.bottom + 2 &&
+      e.clientX >= bRect.left && e.clientX <= bRect.right;
+    if (inMenu) bmDrag.zone = 'menu';
+    else if (inBar) bmDrag.zone = 'bar';
+    else bmDrag.zone = bmDrag.fromFolder ? 'away' : 'bar'; // a top-level chip keeps the bar preview anywhere
+
+    if (bmDrag.zone === 'menu') {
+      // Live insertion preview between the member chips (the dragged chip
+      // is skipped): this both reorders a member within its folder and
+      // previews where a top-level chip would land in the folder.
+      var mList = bmFolderMenu.querySelector('.fmi-list');
+      if (mList) {
+        var rows = mList.querySelectorAll('.bm-chip.fmi');
+        var mTarget = null;
+        for (var i = 0; i < rows.length; i++) {
+          var mc = rows[i];
+          if (mc === bmDrag.el) continue;
+          var mr = mc.getBoundingClientRect();
+          if (e.clientY < mr.top + mr.height / 2) { mTarget = mc; break; }
+        }
+        if (mTarget) mList.insertBefore(bmDrag.el, mTarget);
+        else if (mList.lastElementChild !== bmDrag.el) mList.appendChild(bmDrag.el);
+      }
+      return;
+    }
+    if (bmDrag.zone === 'away') {
+      // A folder member carried off the bar and the menu — show it waiting
+      // back at its home position; dropping here cancels the move.
+      if (bmDrag.homeParent && bmDrag.homeParent.isConnected &&
+          bmDrag.el.parentNode !== bmDrag.homeParent) {
+        bmDrag.homeParent.insertBefore(bmDrag.el, bmDrag.homeNext);
+      }
+      return;
+    }
+    // 'bar' zone: top-level reorder preview, exactly like the bare bar drag.
+    // The dragged chip is skipped while scanning, so the insertion point is
+    // the first other chip whose midpoint the cursor has passed; past all
+    // of them means the right end.
     var chips = bookmarksBar.querySelectorAll('.bm-chip');
     var target = null;
-    for (var i = 0; i < chips.length; i++) {
-      var c = chips[i];
+    for (var j = 0; j < chips.length; j++) {
+      var c = chips[j];
       if (c === bmDrag.el) continue;
       var r = c.getBoundingClientRect();
       if (e.clientX < r.left + r.width / 2) { target = c; break; }
@@ -1160,22 +1402,96 @@
   });
 
   document.addEventListener('mouseup', function () {
-    if (!bmDrag) return;
-    if (bmDrag.dragging) {
-      bmDrag.el.classList.remove('bm-dragging');
-      suppressNextBmClick = true;
-      // Only bookmark chips carry data-bm-id — folder chips never join this
-      // scan. The bar only ever orders the TOP LEVEL (its own chips), so
-      // the scoped payload targets the top level explicitly.
-      var ids = Array.prototype.map.call(bookmarksBar.querySelectorAll('.bm-chip[data-bm-id]'), function (c) { return c.dataset.bmId; });
-      window.api.reorderBookmarks({ ids: ids, folderId: null });
-      // A click event fires in the same task, right after this handler —
-      // clear the suppressor after it so it can never eat a LATER,
-      // unrelated click on a chip.
-      setTimeout(function () { suppressNextBmClick = false; }, 0);
-    }
-    bmDrag = null;
+    if (bmDrag && bmDrag.dragging) finishBmDrag();
+    else bmDrag = null;
   });
+
+  // A cursor that leaves the overlay's viewport mid-drag (over the page
+  // below the reserved strip, or out of the window) can never deliver the
+  // mouseup here. A folder member must not hang in the air: it returns to
+  // the menu. A top-level chip keeps the preview — the same lenient
+  // behavior the bare bar drag has always had.
+  document.addEventListener('mouseout', function (e) {
+    if (!bmDrag || !bmDrag.dragging || e.relatedTarget) return;
+    if (bmDrag.fromFolder) cancelBmDrag();
+  });
+
+  // Puts a dragged folder member back where the gesture started and clears
+  // the drag state, without closing the menu it came from.
+  function cancelBmDrag() {
+    var drag = bmDrag;
+    bmDrag = null;
+    if (!drag) return;
+    drag.el.classList.remove('bm-dragging');
+    if (drag.overFolder) drag.overFolder.classList.remove('folder-drop-target');
+    if (drag.homeParent && drag.homeParent.isConnected) {
+      drag.homeParent.insertBefore(drag.el, drag.homeNext);
+    }
+  }
+
+  // Commits (or cancels) the drag in progress according to the zone the
+  // cursor last previewed. Shared by mouseup and the missed-mouseup path.
+  function finishBmDrag() {
+    var drag = bmDrag;
+    bmDrag = null;
+    drag.el.classList.remove('bm-dragging');
+    suppressNextBmClick = true;
+    // A click event fires in the same task, right after this handler —
+    // clear the suppressor after it so it can never eat a LATER,
+    // unrelated click on a chip.
+    setTimeout(function () { suppressNextBmClick = false; }, 0);
+    if (drag.overFolder) {
+      // Dropped on a folder chip: file the bookmark into that folder.
+      // main.js validates the id and the next state push rebuilds the
+      // bar — the chip leaves the top level and joins the folder menu.
+      drag.overFolder.classList.remove('folder-drop-target');
+      window.api.updateBookmark(drag.id, { folderId: drag.overFolder.dataset.folderId });
+      closeAllMenus();
+      return;
+    }
+    var menuFolderId = bmFolderMenu.classList.contains('show') ? bmFolderMenu.dataset.folderId : null;
+    if (drag.zone === 'menu' && menuFolderId) {
+      var mList = bmFolderMenu.querySelector('.fmi-list');
+      if (mList && mList.contains(drag.el)) {
+        // Every listed id joins the folder scope in this order — a member
+        // reordered in place, or a top-level chip filed into the open menu
+        // at the hovered position (the scoped payload moves it in AND
+        // orders it in one call).
+        var ids = Array.prototype.map.call(mList.querySelectorAll('.bm-chip.fmi'), function (c) { return c.dataset.bmId; });
+        window.api.reorderBookmarks({ ids: ids, folderId: menuFolderId });
+        // Rebuild the menu in place from the order just committed — the
+        // state push that agrees with it is still in flight, and the menu
+        // (unlike the bar) does not rebuild itself on pushes.
+        var f2 = (state.bookmarkFolders || []).find(function (x) { return x.id === menuFolderId; });
+        if (f2) buildFolderMenuContent(f2, ids);
+        return;
+      }
+      // The menu vanished mid-drag (Escape, another opener) — fall through
+      // to the plain top-level commit; the chip's data never changed.
+    }
+    if (drag.zone === 'away' && drag.fromFolder) {
+      // Released with the member neither on the bar, the menu nor a folder
+      // chip: cancelled — back where it came from.
+      cancelBmDragFrom(drag);
+      return;
+    }
+    // Default: commit the top-level order currently previewed on the bar.
+    // A member dropped on the bar leaves the folder at the drop position
+    // (the scoped payload moves it to the top level AND orders it); a
+    // top-level chip just reorders.
+    var ids2 = Array.prototype.map.call(bookmarksBar.querySelectorAll('.bm-chip[data-bm-id]'), function (c) { return c.dataset.bmId; });
+    window.api.reorderBookmarks({ ids: ids2, folderId: null });
+    if (drag.fromFolder) closeAllMenus();
+  }
+
+  // cancelBmDrag for a drag object already detached from the bmDrag slot.
+  function cancelBmDragFrom(drag) {
+    drag.el.classList.remove('bm-dragging');
+    if (drag.overFolder) drag.overFolder.classList.remove('folder-drop-target');
+    if (drag.homeParent && drag.homeParent.isConnected) {
+      drag.homeParent.insertBefore(drag.el, drag.homeNext);
+    }
+  }
 
   function applyTheme() {
     document.body.classList.toggle('dark', !!(state.settings && state.settings.theme === 'dark'));
@@ -1259,8 +1575,16 @@
     tabContextMenu.classList.remove('show');
     bmContextMenu.classList.remove('show');
     bmFolderMenu.classList.remove('show');
+    // Menus whose contents are rebuilt on each open hold nothing between
+    // opens — clearing here means a hidden menu can never keep stale items
+    // around (the folder menu's per-open append was exactly that bug).
+    bmFolderMenu.innerHTML = '';
+    bmBarMenu.classList.remove('show');
+    bmFolderCtx.classList.remove('show');
     bmEditId = null;
     bmEditor.classList.remove('show');
+    fldEditId = null;
+    fldEditor.classList.remove('show');
     hideGroupSubmenu(true);
     groupContextMenu.classList.remove('show');
     grpEditId = null;
@@ -1272,7 +1596,10 @@
            tabContextMenu.classList.contains('show') ||
            bmContextMenu.classList.contains('show') ||
            bmFolderMenu.classList.contains('show') ||
+           bmBarMenu.classList.contains('show') ||
+           bmFolderCtx.classList.contains('show') ||
            bmEditor.classList.contains('show') ||
+           fldEditor.classList.contains('show') ||
            groupContextMenu.classList.contains('show') ||
            grpEditor.classList.contains('show');
   }
@@ -1345,7 +1672,12 @@
     if (!e.target.closest('.floating-menu') && !e.target.closest('#menuBtn')) closeAllMenus();
   });
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape') { closeAllMenus(); closeFindBar(); }
+    if (e.key === 'Escape') {
+      // Escape during a folder-member drag cancels the drag (the chip snaps
+      // back into its menu) instead of closing the menu out from under it.
+      if (bmDrag && bmDrag.dragging && bmDrag.fromFolder) { cancelBmDrag(); return; }
+      closeAllMenus(); closeFindBar();
+    }
   });
 
   // ---- main menu items (internal pages open as NEW TABS, never replace the current page) ----
@@ -1396,7 +1728,14 @@
     newItem.appendChild(newLabel);
     newItem.addEventListener('click', function () {
       closeAllMenus();
-      window.api.addTabToGroup(tabId, null);
+      window.api.addTabToGroup(tabId, null).then(function (g) {
+        // Desktop-style flow: the new group's chip appears with the name +
+        // color editor open under it, name preselected so typing renames
+        // it right away. The short wait lets the state push render the
+        // header chip so the editor anchors beneath it; without a chip yet
+        // the editor still opens centered as a fallback.
+        if (g && g.id) setTimeout(function () { openGroupEditor(g.id); }, 180);
+      });
     });
     groupSubmenu.appendChild(newItem);
     var groups = state.groups || [];
@@ -1522,14 +1861,35 @@
     closeAllMenus();
   });
 
-  // ---- group rename editor (header right-click → Rename) ----
+  // ---- group editor (name + color) ----
+  // Opens under a newly created group's chip right after "Add to group →
+  // New group", and from the group menu's Rename…. The name waits for
+  // Save (or Enter); picking a color applies live, like the chip's
+  // right-click palette.
   var grpEditId = null;
+  var grpEditColor = null;
   function openGroupEditor(gid) {
     closeAllMenus();
     var g = groupById(gid);
     if (!g) return;
     grpEditId = gid;
+    grpEditColor = g.color;
     grpEditName.value = g.name || '';
+    document.getElementById('grpEditorTitle').textContent = (g.name && g.name !== 'New group') ? 'Edit group' : 'Name this group';
+    var row = document.getElementById('grpEditColors');
+    row.innerHTML = '';
+    GROUP_COLORS.forEach(function (c) {
+      var sw = document.createElement('div');
+      sw.className = 'color-swatch' + (c === grpEditColor ? ' selected' : '');
+      sw.style.background = c;
+      sw.title = c;
+      sw.addEventListener('click', function () {
+        grpEditColor = c;
+        if (grpEditId) window.api.setGroupProps(grpEditId, { color: c });
+        row.querySelectorAll('.color-swatch').forEach(function (s2) { s2.classList.toggle('selected', s2 === sw); });
+      });
+      row.appendChild(sw);
+    });
     // Anchored under the group's header chip when possible, centered under
     // the toolbar as a fallback.
     var top = 40, left = null;
@@ -1551,8 +1911,11 @@
   function saveGroupEditor() {
     var id = grpEditId;
     var name = grpEditName.value;
+    var color = grpEditColor;
     closeAllMenus();
-    if (id && name.trim()) window.api.setGroupProps(id, { name: name });
+    if (!id) return;
+    if (name.trim()) window.api.setGroupProps(id, { name: name });
+    if (color) window.api.setGroupProps(id, { color: color });
   }
   document.getElementById('grpEditSave').addEventListener('click', saveGroupEditor);
   document.getElementById('grpEditCancel').addEventListener('click', function () { closeAllMenus(); });
@@ -1595,6 +1958,157 @@
     var b = bookmarkById(contextBookmarkId);
     if (b) window.api.removeBookmark(b.id);
     closeAllMenus();
+  });
+
+  // ---- bookmarks bar context menu (right-click the bar's empty stretch) ----
+  // Chips and folder chips stopPropagation on their own contextmenu events,
+  // so this listener only ever fires for the bar itself (including the
+  // "Bookmarks you save will appear here" placeholder). It offers the same
+  // actions the star button, the main menu and the manager page cover:
+  // save the current tab, flip the bar's visibility, open the manager.
+  bookmarksBar.addEventListener('contextmenu', function (e) {
+    e.preventDefault();
+    openBmBarMenu(e.clientX, e.clientY);
+  });
+
+  function openBmBarMenu(x, y) {
+    closeAllMenus();
+    bmBarMenuPt = { x: x, y: y };
+    var active = activeTab();
+    // Saving makes sense only for a real page that is not already saved;
+    // otherwise the item greys out (the star button stays the toggle).
+    var savable = !!(active && active.url && !isHomeUrl(active.url) && !active.bookmarked);
+    document.getElementById('bmBarAdd').style.opacity = savable ? '1' : '0.45';
+    document.getElementById('bmBarAdd').style.pointerEvents = savable ? '' : 'none';
+    document.getElementById('bmBarCheck').textContent =
+      (state.settings && state.settings.showBookmarksBar) ? '\u2713' : '';
+    bmBarMenu.style.top = (y + 2) + 'px';
+    bmBarMenu.style.left = x + 'px';
+    bmBarMenu.style.right = '';
+    capMenuHeight(bmBarMenu, y + 2);
+    bmBarMenu.classList.add('show');
+    var rect = bmBarMenu.getBoundingClientRect();
+    if (rect.right > window.innerWidth - 8) {
+      bmBarMenu.style.left = Math.max(8, window.innerWidth - rect.width - 8) + 'px';
+    }
+    growToFit(bmBarMenu);
+  }
+
+  document.getElementById('bmBarAdd').addEventListener('click', function () {
+    var active = activeTab();
+    if (active && active.url && !active.bookmarked) {
+      window.api.addBookmark(active.url, active.title, active.favicon);
+    }
+    closeAllMenus();
+  });
+  document.getElementById('bmBarToggle').addEventListener('click', function () {
+    var current = !!(state.settings && state.settings.showBookmarksBar);
+    window.api.setSettings({ showBookmarksBar: !current });
+    closeAllMenus();
+  });
+  document.getElementById('bmBarManage').addEventListener('click', function () {
+    window.api.createTab('daybreak://bookmarks');
+    closeAllMenus();
+  });
+  // "New folder…" on the bar's own right-click menu: the name editor opens
+  // at the menu's position; saving creates the folder and the next state
+  // push puts its chip on the bar.
+  document.getElementById('bmBarNewFolder').addEventListener('click', function () {
+    var pt = bmBarMenuPt;
+    closeAllMenus();
+    openFldEditorCreate(pt);
+  });
+
+  // ---- folder chip context menu (right-click a folder on the bar) ----
+  function openBmFolderContextMenu(x, y) {
+    closeAllMenus();
+    var f = (state.bookmarkFolders || []).find(function (x2) { return x2.id === contextFolderId; });
+    if (!f) return;
+    var members = (state.bookmarks || []).filter(function (b) { return b.folderId === f.id; });
+    document.getElementById('bmFCtxOpenAllLabel').textContent =
+      members.length ? 'Open all (' + members.length + ')' : 'Empty folder';
+    bmFolderCtx.style.top = (y + 2) + 'px';
+    bmFolderCtx.style.left = x + 'px';
+    bmFolderCtx.style.right = '';
+    capMenuHeight(bmFolderCtx, y + 2);
+    bmFolderCtx.classList.add('show');
+    var rect = bmFolderCtx.getBoundingClientRect();
+    if (rect.right > window.innerWidth - 8) {
+      bmFolderCtx.style.left = Math.max(8, window.innerWidth - rect.width - 8) + 'px';
+    }
+    growToFit(bmFolderCtx);
+  }
+
+  document.getElementById('bmFCtxOpenAll').addEventListener('click', function () {
+    var members = (state.bookmarks || []).filter(function (b) { return b.folderId === contextFolderId; });
+    closeAllMenus();
+    members.forEach(function (b) { window.api.createTab(b.url, { background: true }); });
+  });
+  document.getElementById('bmFCtxRename').addEventListener('click', function () {
+    var id = contextFolderId;
+    if (id) openFldEditor(id); else closeAllMenus();
+  });
+  document.getElementById('bmFCtxDelete').addEventListener('click', function () {
+    var id = contextFolderId;
+    closeAllMenus();
+    // Non-destructive by construction: main.js moves the folder's bookmarks
+    // back to the top level, so a direct delete needs no confirmation.
+    if (id) window.api.deleteFolder(id);
+  });
+
+  // ---- folder editor (bar right-click → New folder… / Rename folder…) ----
+  var fldEditMode = 'rename'; // 'rename' edits an existing chip's folder; 'create' makes a new one
+  function anchorFldEditor(left, top) {
+    fldEditor.style.top = top + 'px';
+    fldEditor.style.right = '';
+    fldEditor.style.left = Math.round(Math.min(Math.max(8, left === null ? (window.innerWidth - 320) / 2 : left), Math.max(8, window.innerWidth - 328))) + 'px';
+    capMenuHeight(fldEditor, top);
+    fldEditor.classList.add('show');
+    growToFit(fldEditor);
+    fldEditName.focus();
+  }
+  function openFldEditor(id) {
+    closeAllMenus();
+    var f = (state.bookmarkFolders || []).find(function (x) { return x.id === id; });
+    if (!f) return;
+    fldEditMode = 'rename';
+    fldEditId = id;
+    fldEditName.value = f.name || '';
+    document.getElementById('fldEditorTitle').textContent = 'Rename folder';
+    // Anchored under the chip when possible, centered as a fallback.
+    var top = 84, left = null;
+    var chip = bookmarksBar.querySelector('.bm-chip[data-folder-id="' + id + '"]');
+    if (chip) {
+      var r = chip.getBoundingClientRect();
+      left = r.left;
+      top = Math.round(r.bottom + 6);
+    }
+    anchorFldEditor(left, top);
+    fldEditName.select();
+  }
+  // Create mode: opened from the bar's context menu, anchored at the menu
+  // position. An emptied name falls back to "New folder" in main.js.
+  function openFldEditorCreate(at) {
+    closeAllMenus();
+    fldEditMode = 'create';
+    fldEditId = null;
+    fldEditName.value = '';
+    document.getElementById('fldEditorTitle').textContent = 'New folder';
+    anchorFldEditor(at && typeof at.x === 'number' ? at.x : null, at && typeof at.y === 'number' ? Math.min(Math.max(4, at.y + 2), window.innerHeight - 160) : 84);
+  }
+
+  function saveFldEditor() {
+    var id = fldEditId;
+    var name = fldEditName.value;
+    var mode = fldEditMode;
+    closeAllMenus();
+    if (mode === 'create') { window.api.createFolder(name); return; }
+    if (id && name.trim()) window.api.renameFolder(id, name);
+  }
+  document.getElementById('fldEditSave').addEventListener('click', saveFldEditor);
+  document.getElementById('fldEditCancel').addEventListener('click', function () { closeAllMenus(); });
+  fldEditName.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); saveFldEditor(); }
   });
 
   // ---- bookmark editor (chip right-click → Edit) ----
@@ -1663,6 +2177,15 @@
     document.getElementById('pwBarVerb').textContent = p.mode === 'update' ? 'Update password for' : 'Save password for';
     document.getElementById('pwBarHost').textContent = p.host || '';
     document.getElementById('pwBarUser').textContent = p.username ? ' (' + p.username + ')' : '';
+    // The bar shows the site's own favicon when the active tab has one and
+    // falls back to the key glyph otherwise (image failed to load, private
+    // tab, no favicon yet). The save bar is a popup the user reads about a
+    // specific site — its icon beats a generic symbol.
+    var fav = document.getElementById('pwBarFav');
+    var keyIcon = document.getElementById('pwBarIcon');
+    var active = activeTab();
+    if (active && active.favicon) { fav.src = active.favicon; fav.style.display = ''; keyIcon.style.display = 'none'; }
+    else { fav.removeAttribute('src'); fav.style.display = 'none'; keyIcon.style.display = ''; }
     pwBar.style.top = Math.round(chromeEl.getBoundingClientRect().bottom) + 'px';
     pwBar.classList.add('show');
     growToFit(pwBar);

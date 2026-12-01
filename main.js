@@ -1,7 +1,7 @@
-const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Menu, clipboard, dialog, safeStorage, screen } = require('electron');
+const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Menu, clipboard, dialog, safeStorage, screen, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { randomUUID } = require('crypto');
+const { randomUUID, createHmac, randomInt } = require('crypto');
 const pages = require('./pages.js');
 
 // A fully self-contained static page (its own theme system, its own
@@ -234,6 +234,38 @@ function saveJSONDebounced(name, getData) {
   }, 300);
 }
 
+// ---------------- store-change broadcasts (internal-page auto-sync) ----------------
+
+// Internal pages fetch their data once when they load. Before this, any
+// change made elsewhere — a bookmark from the star button, a saved password
+// from the save bar, a download finishing — left every already-open manager
+// page stale until a manual reload. Every persistence funnel below now also
+// announces the change here: each open tab gets a tiny 'store:changed'
+// message naming the data kind, and the internal pages re-fetch and
+// re-render themselves in place (web pages receive the message too but have
+// no listener — the bridge is only exposed to daybreak:// pages). The
+// toolbar overlay keeps its own dedicated pushStateAll() sync on top of
+// this; the two mechanisms never interact.
+function broadcastStore(kind) {
+  for (const st of windows) {
+    for (const [, tab] of st.tabs) {
+      if (!tab.view || tab.view.webContents.isDestroyed()) continue;
+      try { tab.view.webContents.send('store:changed', kind); } catch (e) { /* never let a notice break a save */ }
+    }
+  }
+}
+const broadcastTimers = {};
+// History and downloads change in bursts (every navigation, every download
+// progress tick), so their announcements are coalesced the same way their
+// disk writes are debounced — at most one message per kind per 200ms.
+function broadcastStoreDebounced(kind) {
+  if (broadcastTimers[kind]) return;
+  broadcastTimers[kind] = setTimeout(() => {
+    delete broadcastTimers[kind];
+    broadcastStore(kind);
+  }, 200);
+}
+
 // Bookmarks and their folders share one file. Older versions stored a bare
 // array of bookmarks — that shape still loads (no folders), while new saves
 // write { folders, items }. A folder is { id, name, createdAt }; a bookmark
@@ -293,15 +325,25 @@ let settings = Object.assign(
 // busy page firing several navigations within milliseconds, or a
 // downloads's progress ticking) — those are debounced so we don't do a
 // synchronous disk write on every single event.
-function saveBookmarks() { saveJSON('bookmarks.json', { folders: bookmarkFolders, items: bookmarks }); }
-function saveHistory() { saveJSONDebounced('history.json', () => history); }
+function saveBookmarks() {
+  saveJSON('bookmarks.json', { folders: bookmarkFolders, items: bookmarks });
+  broadcastStore('bookmarks');
+}
+function saveHistory() {
+  saveJSONDebounced('history.json', () => history);
+  broadcastStoreDebounced('history');
+}
 function saveDownloads() {
   // Private-window downloads stay in the in-memory list for the current
   // session but must never reach downloads.json — that's the whole point
   // of a private window.
   saveJSONDebounced('downloads.json', () => downloads.filter((d) => !d.priv));
+  broadcastStoreDebounced('downloads');
 }
-function saveSettings() { saveJSON('settings.json', settings); }
+function saveSettings() {
+  saveJSON('settings.json', settings);
+  broadcastStore('settings');
+}
 
 // ---------------- password manager ----------------
 
@@ -332,6 +374,51 @@ function hostnameOf(originOrUrl) {
   try { return new URL(originOrUrl).hostname.replace(/^www\./, '').toLowerCase(); } catch (e) { return ''; }
 }
 
+// ---------------- favicon cache ----------------
+
+// A small host → favicon-URL map, kept so surfaces that show site icons
+// without a tab open on the site (the Passwords page rows, for entries
+// without an uploaded picture) can show the site's real favicon instead of
+// a colored initial. Fed from every tab's page-favicon-updated events and
+// persisted — http(s) URLs only, capped at 500 hosts — so the icons survive
+// a restart. data: URLs are kept in memory for the current run but never
+// written, so the file stays small.
+let faviconCache = new Map();
+function rememberFavicon(host, url) {
+  if (!host || !url || typeof url !== 'string') return;
+  if (!/^(https?:\/\/|data:image\/)/i.test(url)) return;
+  if (faviconCache.get(host) === url) return;
+  faviconCache.set(host, url);
+  if (faviconCache.size > 500) {
+    const oldest = faviconCache.keys().next().value;
+    faviconCache.delete(oldest);
+  }
+  saveJSONDebounced('favicon-cache.json', () => [...faviconCache].filter(([, u]) => /^https?:\/\//i.test(u)));
+}
+{
+  const rawFavicons = loadJSON('favicon-cache.json', []);
+  if (Array.isArray(rawFavicons)) {
+    for (const pair of rawFavicons) {
+      if (Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string' && /^https?:\/\//i.test(pair[1])) {
+        faviconCache.set(pair[0], pair[1]);
+        if (faviconCache.size >= 500) break;
+      }
+    }
+  }
+}
+
+// A saved login can carry a small custom picture the user picked on the
+// Passwords page; the login-field dropdown and the save-password bar show
+// it in place of the generic avatar. Only image data URLs survive a load:
+// anything else (a hand-edited file, an import, an older shape) is dropped
+// rather than ever being handed to a renderer.
+function validIconField(v) {
+  if (typeof v !== 'string') return null;
+  if (v.length > 300000 || v.length < 20) return null;
+  if (!/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(v)) return null;
+  return v;
+}
+
 async function loadPasswordStore() {
   passwordStoreLoaded = true;
   const raw = loadJSON('passwords.json', null);
@@ -339,24 +426,62 @@ async function loadPasswordStore() {
   if (raw && Array.isArray(raw.items)) {
     for (const it of raw.items) {
       if (!it || typeof it !== 'object') continue;
+      // Every secret the row carries (password, note text, 2FA seed) is
+      // decrypted independently with the OS key store. A row whose
+      // ciphertext cannot be opened here (written by another OS account,
+      // a hand-mangled file) is dropped wholesale — a half-decrypted row
+      // would be worse than no row.
       let password = '';
-      try {
-        password = await safeStorage.decryptStringAsync(Buffer.from(String(it.pass || ''), 'base64'));
-      } catch (err) { continue; } // undecryptable (e.g. written by another OS account) — drop it, never crash
-      if (!password) continue;
-      // "[object Object]" is the fingerprint of a bug in an older build (a
-      // non-string was stored where the password belongs). Such a row has no
-      // usable password to keep — drop it instead of showing the artifact
-      // again on the Passwords page.
-      if (password === '[object Object]') continue;
-      items.push({
+      if (it.pass) {
+        try {
+          password = await safeStorage.decryptStringAsync(Buffer.from(String(it.pass), 'base64'));
+        } catch (err) { continue; }
+        if (!password) continue;
+        // "[object Object]" is the fingerprint of a bug in an older build
+        // (a non-string was stored where the password belongs). Such a row
+        // has no usable password — drop it instead of showing the artifact
+        // again.
+        if (password === '[object Object]') continue;
+      }
+      let notes = '';
+      if (it.notes) {
+        try { notes = await safeStorage.decryptStringAsync(Buffer.from(String(it.notes), 'base64')); }
+        catch (err) { continue; }
+      }
+      let totp = '';
+      if (it.totp) {
+        try { totp = await safeStorage.decryptStringAsync(Buffer.from(String(it.totp), 'base64')); }
+        catch (err) { continue; }
+      }
+      const item = {
         id: typeof it.id === 'string' && it.id ? it.id : randomUUID(),
+        kind: it.kind === 'note' ? 'note' : 'login',
+        // A free-form label (the only title a note has; optional for
+        // logins, which fall back to their site).
+        name: typeof it.name === 'string' ? it.name.slice(0, 256) : '',
         origin: typeof it.origin === 'string' ? it.origin : '',
         username: typeof it.username === 'string' ? it.username.slice(0, 256) : '',
         password: String(password).slice(0, 1024),
+        notes: String(notes).slice(0, 10000),
+        totp: normalizeTotpSecret(totp),
+        favorite: !!it.favorite,
+        // Soft deletion: a timestamp when the row sits in the trash, 0
+        // while it is live. Trash rows are invisible to autofill, the
+        // fill menus and capture until restored.
+        trashedAt: Number(it.trashedAt) || 0,
+        icon: validIconField(it.icon),
+        // The site's favicon rides alongside (captured when the login was
+        // saved, or cached from a later visit) — an http(s) URL or a small
+        // image data URL, anything else is dropped. Like the icon, it is
+        // not secret and rides unencrypted.
+        favicon: (typeof it.favicon === 'string' && it.favicon.length < 20000 && /^(https?:\/\/|data:image\/)/i.test(it.favicon)) ? it.favicon : null,
         createdAt: Number(it.createdAt) || Date.now(),
         updatedAt: Number(it.updatedAt) || Date.now()
-      });
+      };
+      // A row with no content at all is dead weight — drop it instead of
+      // rendering an untouchable ghost.
+      if (!item.password && !item.username && !item.notes && !item.totp && !item.origin && !item.name) continue;
+      items.push(item);
     }
   }
   passwordStore = {
@@ -367,28 +492,58 @@ async function loadPasswordStore() {
   };
 }
 
+// A login row actually eligible for capture / fill / suggest: notes and
+// trashed rows never participate in any of those.
+function isLiveLogin(it) {
+  return it && it.kind !== 'note' && !it.trashedAt;
+}
+
 async function savePasswordStore() {
   if (!passwordStoreLoaded) await loadPasswordStore();
   const doc = {
     app: 'daybreak',
     kind: 'passwords',
-    version: 1,
+    version: 2,
     savedAt: new Date().toISOString(),
     neverSave: passwordStore.neverSave,
-    items: await Promise.all(passwordStore.items.map(async (it) => ({
-      id: it.id,
-      origin: it.origin,
-      username: it.username,
-      pass: (await safeStorage.encryptStringAsync(it.password)).toString('base64'),
-      createdAt: it.createdAt,
-      updatedAt: it.updatedAt
-    })))
+    items: await Promise.all(passwordStore.items.map(async (it) => {
+      const row = {
+        id: it.id,
+        kind: it.kind === 'note' ? 'note' : 'login',
+        origin: it.origin || '',
+        username: it.username || '',
+        pass: it.password ? (await safeStorage.encryptStringAsync(it.password)).toString('base64') : '',
+        createdAt: it.createdAt,
+        updatedAt: it.updatedAt
+      };
+      // The name, favorite flag and trash timestamp are not secret — they
+      // ride unencrypted, omitted entirely when unset so the file stays
+      // lean. The note text and the 2FA seed ARE secret: they are
+      // encrypted exactly like the password.
+      if (it.name) row.name = it.name;
+      if (it.notes) row.notes = (await safeStorage.encryptStringAsync(it.notes)).toString('base64');
+      if (it.totp) row.totp = (await safeStorage.encryptStringAsync(it.totp)).toString('base64');
+      if (it.favorite) row.favorite = true;
+      if (it.trashedAt) row.trashedAt = it.trashedAt;
+      // The icon is not secret — it rides unencrypted like the username.
+      // The site's favicon is stored the same way, for the same reason.
+      if (it.icon) row.icon = it.icon;
+      if (it.favicon) row.favicon = it.favicon;
+      return row;
+    }))
   };
   saveJSON('passwords.json', doc);
+  // Every save/update/delete/clear/icon/trash change funnels through here,
+  // so this is the single announcement point for the Passwords page's
+  // auto-sync.
+  broadcastStore('passwords');
 }
 
 // Create-or-update one login, matched by host + username — a site that
-// rotates between http/https or ports still updates the same row.
+// rotates between http/https or ports still updates the same row. When the
+// caller saw the site's favicon (the submitting tab usually has one), it
+// rides along so the Passwords page can show the site's icon instead of a
+// colored initial. Only live logins participate in the match.
 async function upsertPassword(payload) {
   const password = payload && typeof payload.password === 'string' ? payload.password : '';
   const origin = payload && typeof payload.origin === 'string' ? payload.origin : '';
@@ -396,17 +551,179 @@ async function upsertPassword(payload) {
   if (!password) return null;
   const host = hostnameOf(origin);
   if (!host) return null;
-  const existing = passwordStore.items.find((it) => hostnameOf(it.origin) === host && it.username === username);
+  const favicon = payload && typeof payload.favicon === 'string' && payload.favicon.length < 20000 && /^(https?:\/\/|data:image\/)/i.test(payload.favicon)
+    ? payload.favicon
+    : null;
+  const existing = passwordStore.items.find((it) => isLiveLogin(it) && hostnameOf(it.origin) === host && it.username === username);
   if (existing) {
     existing.password = password;
+    if (favicon) existing.favicon = favicon;
     existing.updatedAt = Date.now();
     await savePasswordStore();
     return existing;
   }
-  const item = { id: randomUUID(), origin, username, password, createdAt: Date.now(), updatedAt: Date.now() };
+  const item = { id: randomUUID(), kind: 'login', name: '', origin, username, password, notes: '', totp: '', favorite: false, trashedAt: 0, createdAt: Date.now(), updatedAt: Date.now() };
+  if (favicon) item.favicon = favicon;
   passwordStore.items.push(item);
   await savePasswordStore();
   return item;
+}
+
+// ---------------- password strength / health / 2FA / generator ----------------
+
+// A compact LOCAL strength estimate, scored 0-4. It weighs length and
+// character-class variety and penalizes the well-known patterns (common
+// passwords, runs, sequences, all-digit short codes). No network lookups,
+// no giant dictionary — enough for a per-entry meter and the monitor's
+// weak list.
+const COMMON_PASSWORDS = new Set([
+  'password', 'password1', 'password123', '123456', '1234567', '12345678',
+  '123456789', '1234567890', 'qwerty', 'qwerty123', 'abc123', 'iloveyou',
+  'admin', 'admin123', 'welcome', 'welcome1', 'monkey', 'letmein',
+  'dragon', 'sunshine', 'princess', 'football', 'baseball', 'shadow',
+  'michael', 'ninja', 'mustang', 'superman', 'trustno1', 'hello123',
+  '111111', '000000', '123123', '123321', '654321', '1q2w3e4r', 'zaq12wsx'
+]);
+
+function passwordStrength(pw) {
+  const s = String(pw || '');
+  if (!s) return 0;
+  const low = s.toLowerCase();
+  if (COMMON_PASSWORDS.has(low)) return 0;
+  let classes = 0;
+  if (/[a-z]/.test(s)) classes++;
+  if (/[A-Z]/.test(s)) classes++;
+  if (/[0-9]/.test(s)) classes++;
+  if (/[^A-Za-z0-9]/.test(s)) classes++;
+  const poolSize = { 1: 26, 2: 52, 3: 62, 4: 90 }[classes] || 26;
+  let entropy = s.length * Math.log2(poolSize);
+  if (/^(.)\1+$/.test(s)) entropy = Math.min(entropy, 6); // a single repeated character
+  if (/(?:0123|1234|2345|3456|4567|5678|6789|abcd|bcde|cdef|qwer|asdf|zxcv)/i.test(s)) entropy -= 14;
+  if (/(.)\1{2,}/.test(s)) entropy -= 10; // a run of 3+ identical characters
+  if (/^\d+$/.test(s) && s.length < 12) entropy = Math.min(entropy, 18);
+  if (entropy < 28) return 0;
+  if (entropy < 40) return 1;
+  if (entropy < 56) return 2;
+  if (entropy < 76) return 3;
+  return 4;
+}
+
+// The monitor's findings over the live logins: weak entries, passwords
+// reused across entries, and passwords untouched for too long. Notes and
+// trash never appear here. Computed fresh on every list fetch — the store
+// is small, the math is trivial, and cached flags would go stale.
+const PASSWORD_STALE_MS = 180 * 24 * 60 * 60 * 1000; // half a year
+
+function passwordHealth() {
+  const live = passwordStore.items.filter((it) => isLiveLogin(it));
+  const weakIds = live.filter((it) => passwordStrength(it.password) <= 1).map((it) => it.id);
+  const byPassword = new Map();
+  live.forEach((it) => {
+    if (!it.password) return;
+    if (!byPassword.has(it.password)) byPassword.set(it.password, []);
+    byPassword.get(it.password).push(it.id);
+  });
+  const reusedIds = [];
+  for (const group of byPassword.values()) {
+    if (group.length > 1) reusedIds.push(...group);
+  }
+  const oldIds = live
+    .filter((it) => it.password && it.updatedAt && (Date.now() - it.updatedAt) > PASSWORD_STALE_MS)
+    .map((it) => it.id);
+  return { weakIds, reusedIds, oldIds };
+}
+
+// ---- TOTP (RFC 6238, SHA-1, 6 digits, 30s period — the de-facto default
+// every major 2FA setup uses). The base32 seed is stored encrypted and the
+// code is computed HERE, in the main process: the plaintext seed never
+// crosses IPC, and the page just polls for the current code.
+
+// Accepts a raw base32 seed (spaces, dashes and = padding tolerated) or a
+// full otpauth:// URI, and returns the clean uppercase base32 string, or
+// '' when nothing usable is in there.
+function normalizeTotpSecret(input) {
+  let s = String(input || '').trim();
+  if (!s) return '';
+  if (/^otpauth:\/\//i.test(s)) {
+    try {
+      const u = new URL(s);
+      const secret = (u.searchParams.get('secret') || '').trim();
+      if (secret) s = secret;
+    } catch (err) { /* fall through to raw cleanup */ }
+  }
+  s = s.toUpperCase().replace(/[\s-]/g, '').replace(/=+$/, '');
+  return /^[A-Z2-7]{6,}$/.test(s) ? s.slice(0, 200) : '';
+}
+
+function base32Decode(s) {
+  const clean = String(s || '').toUpperCase().replace(/[\s-]/g, '').replace(/=+$/, '');
+  if (!/^[A-Z2-7]{4,}$/.test(clean)) return null;
+  const alpha = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = 0;
+  let value = 0;
+  const out = [];
+  for (let i = 0; i < clean.length; i++) {
+    value = (value << 5) | alpha.indexOf(clean[i]);
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+
+const TOTP_PERIOD = 30;
+function totpNow(secret) {
+  const key = base32Decode(secret);
+  if (!key || !key.length) return null;
+  const counter = Math.floor(Date.now() / 1000 / TOTP_PERIOD);
+  const buf = Buffer.alloc(8);
+  buf.writeUInt32BE(Math.floor(counter / 0x100000000), 0);
+  buf.writeUInt32BE(counter >>> 0, 4);
+  const hmac = createHmac('sha1', key).update(buf).digest();
+  const off = hmac[hmac.length - 1] & 0xf;
+  const code = (((hmac[off] & 0x7f) << 24) | (hmac[off + 1] << 16) | (hmac[off + 2] << 8) | hmac[off + 3]) % 1000000;
+  return {
+    code: String(code).padStart(6, '0'),
+    remaining: TOTP_PERIOD - (Math.floor(Date.now() / 1000) % TOTP_PERIOD),
+    period: TOTP_PERIOD
+  };
+}
+
+// ---- password generator. crypto-grade randomness (randomInt, never
+// Math.random), with one character guaranteed from every enabled class so
+// a generated password can never accidentally miss one.
+const GEN_CLASSES = [
+  'abcdefghijklmnopqrstuvwxyz',
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+  '0123456789',
+  '!@#$%^&*()-_=+[]{};:,.?/'
+];
+
+function generatePassword(opts) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  let length = Math.round(Number(o.length));
+  if (!isFinite(length)) length = 20;
+  length = Math.max(8, Math.min(64, length));
+  const flags = [o.upper !== false, o.digits !== false, o.symbols !== false];
+  let alphabet = GEN_CLASSES[0];
+  const required = [GEN_CLASSES[0][randomInt(GEN_CLASSES[0].length)]];
+  flags.forEach((on, i) => {
+    if (on) {
+      alphabet += GEN_CLASSES[i + 1];
+      required.push(GEN_CLASSES[i + 1][randomInt(GEN_CLASSES[i + 1].length)]);
+    }
+  });
+  const chars = required.slice(0, length);
+  while (chars.length < length) chars.push(alphabet[randomInt(alphabet.length)]);
+  // Fisher-Yates with crypto randomness, so the guaranteed characters sit
+  // at unpredictable positions.
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = randomInt(i + 1);
+    const t = chars[i]; chars[i] = chars[j]; chars[j] = t;
+  }
+  return chars.join('');
 }
 
 // ---------------- layout ----------------
@@ -600,7 +917,7 @@ function buildPageContextMenu(st, wc, params, id) {
     if (settings.savePasswords !== false && encryptionAvailable()) {
       const pageUrl = safeCall(() => wc.getURL(), '') || '';
       const pageHost = /^https?:/i.test(pageUrl) ? hostnameOf(pageUrl) : '';
-      const matches = pageHost ? passwordStore.items.filter((it) => hostnameOf(it.origin) === pageHost).slice(0, 3) : [];
+      const matches = pageHost ? passwordStore.items.filter((it) => isLiveLogin(it) && hostnameOf(it.origin) === pageHost).slice(0, 3) : [];
       template.push({ type: 'separator' });
       if (matches.length) {
         matches.forEach((m) => template.push({
@@ -911,6 +1228,11 @@ function attachTabListeners(st, id, tab) {
       const entry = history.find((h) => h.id === tab.lastHistoryId);
       if (entry) { entry.title = title; saveHistory(); }
     }
+    // A bookmarked page that renamed itself (a site rebrand, a retitled
+    // article) updates its own bookmark — see syncBookmarkForTab — so the
+    // bar, the manager page and the tiles show the site's CURRENT identity
+    // instead of the one from the day it was bookmarked.
+    syncBookmarkForTab(tab);
     pushState(st);
   });
 
@@ -919,6 +1241,12 @@ function attachTabListeners(st, id, tab) {
   wc.on('media-paused', () => { tab.statsDirty = true; pushState(st); });
   wc.on('page-favicon-updated', (_e, favicons) => {
     tab.favicon = (favicons && favicons[0]) || null;
+    // Feed the favicon cache (the Passwords page rows read it) and let a
+    // bookmarked page keep its stored icon current, same rule as the title.
+    if (tab.favicon && /^https?:\/\//i.test(tab.url)) {
+      rememberFavicon(hostnameOf(tab.url), tab.favicon);
+      syncBookmarkForTab(tab);
+    }
     pushState(st);
   });
 
@@ -1232,7 +1560,10 @@ function closeTab(st, id) {
 
   // Private-window tabs never enter the reopen list — Ctrl+Shift+T must
   // not resurrect a private browsing session after it was closed.
-  if (!st.priv && tab.url && tab.url !== 'daybreak://newtab') {
+  // The home page is skipped in BOTH spellings (with and without the
+  // trailing slash the protocol layer normalizes onto the committed URL) —
+  // an exact compare used to leak homepage tabs into the reopen list.
+  if (!st.priv && tab.url && !/^daybreak:\/\/newtab\/?$/.test(tab.url)) {
     closedTabs.push({ url: tab.url, pinned: !!tab.pinned });
     if (closedTabs.length > 25) closedTabs.shift();
   }
@@ -2177,6 +2508,29 @@ ipcMain.handle('zoom:reset', (_e, id) => {
 
 // ---------------- IPC: bookmarks ----------------
 
+// Keep a bookmark in step with its site: when a bookmarked page commits a
+// new title or favicon, the stored bookmark adopts them (unless the "title"
+// is just the URL, or the favicon is not a real icon URL). Called from the
+// page-title-updated and page-favicon-updated handlers, so a site that
+// renamed or re-branded shows its CURRENT name and icon on the bar, the
+// manager page and the New Tab tiles instead of the ones from the day it
+// was bookmarked. The change flows through saveBookmarks() — which also
+// broadcasts to every open internal page — plus pushStateAll() so the bar
+// and star states catch up in every window.
+function syncBookmarkForTab(tab) {
+  if (!tab || !tab.url || !/^https?:\/\//i.test(tab.url)) return;
+  const b = bookmarks.find((x) => x.url === tab.url);
+  if (!b) return;
+  let changed = false;
+  const t = String(tab.title || '').trim();
+  if (t && t !== b.title && t !== tab.url) { b.title = t.slice(0, 500); changed = true; }
+  if (tab.favicon && tab.favicon !== b.favicon && /^(https?:\/\/|data:image\/)/i.test(tab.favicon)) { b.favicon = tab.favicon; changed = true; }
+  if (changed) {
+    saveBookmarks();
+    pushStateAll();
+  }
+}
+
 ipcMain.handle('bookmarks:list', () => bookmarks);
 ipcMain.handle('bookmarks:add', (_e, { url, title, favicon, folderId }) => {
   if (!bookmarks.some((b) => b.url === url)) {
@@ -2424,12 +2778,22 @@ ipcMain.handle('data:export', async (e, kind) => {
     // cannot read back would be useless for moving to another machine (the
     // on-disk blobs are keyed to THIS device's credential store), so the
     // file is readable and the Passwords page warns and asks before every
-    // passwords export. The file also carries the warning in writing.
-    items = passwordStore.items.map((r) => ({
-      origin: r.origin || ('https://' + (hostnameOf(r.origin) || 'unknown.invalid')),
-      username: r.username || '',
-      password: r.password
-    }));
+    // passwords export. The file also carries the warning in writing. Both
+    // kinds ride along — logins with their 2FA seeds and favorite flags,
+    // secure notes with their text (the one plaintext copy of those).
+    items = passwordStore.items.map((r) => {
+      const row = {
+        kind: r.kind === 'note' ? 'note' : 'login',
+        name: r.name || '',
+        origin: r.kind === 'note' ? '' : (r.origin || ('https://' + (hostnameOf(r.origin) || 'unknown.invalid'))),
+        username: r.username || '',
+        password: r.password || '',
+        notes: r.notes || '',
+        totp: r.totp || '',
+        favorite: !!r.favorite
+      };
+      return row;
+    });
   }
   let docs = '';
   try { docs = app.getPath('documents'); } catch (err) { /* dialog picks its own default */ }
@@ -2456,11 +2820,39 @@ ipcMain.handle('data:export', async (e, kind) => {
   }
 });
 
-// Password import rows: {origin|site|url, username|user, password|pass}.
+// Password import rows. Logins: {origin|site|url, username|user,
+// password|pass, notes?, totp?, name?, favorite?}; secure notes:
+// {kind:'note'} or a row with no site at all but named note content.
 // Origins are normalized like manual adds (a bare domain becomes https://,
-// http(s) only); rows without a password are useless and skipped.
+// http(s) only); the 2FA seed accepts a base32 string or an otpauth:// URI
+// and is normalized into plain base32. A "[object Object]" password is the
+// corruption fingerprint of an older build's bug — never re-import it.
 function normalizePasswordImport(raw) {
   if (!raw || typeof raw !== 'object') return null;
+  const name = typeof raw.name === 'string' ? raw.name.trim().slice(0, 256) : '';
+  const notes = typeof raw.notes === 'string' ? raw.notes.slice(0, 10000) : '';
+  const totp = normalizeTotpSecret(raw.totp);
+  const favorite = !!raw.favorite;
+  const username = typeof raw.username === 'string' ? raw.username : (typeof raw.user === 'string' ? raw.user : '');
+  const password = typeof raw.password === 'string' ? raw.password : (typeof raw.pass === 'string' ? raw.pass : '');
+  if (password === '[object Object]') return null;
+  const declaredNote = raw.kind === 'note';
+  const hasSite = !!(raw.origin || raw.site || raw.url);
+  // A note row: identified explicitly, or by carrying no site at all but
+  // named/textual content instead.
+  if (declaredNote || (!hasSite && !password && (name || notes))) {
+    if (!name && !notes) return null;
+    return {
+      kind: 'note',
+      name: name || (notes.split('\n', 1)[0] || 'Imported note').slice(0, 60),
+      origin: '',
+      username: '',
+      password: '',
+      notes,
+      totp,
+      favorite
+    };
+  }
   const rawOrigin = typeof raw.origin === 'string' && raw.origin.trim() ? raw.origin
     : (typeof raw.site === 'string' && raw.site.trim() ? raw.site : (typeof raw.url === 'string' ? raw.url : ''));
   let origin = rawOrigin.trim();
@@ -2477,15 +2869,19 @@ function normalizePasswordImport(raw) {
   } catch (err) {
     return null;
   }
-  const username = typeof raw.username === 'string' ? raw.username : (typeof raw.user === 'string' ? raw.user : '');
-  const password = typeof raw.password === 'string' ? raw.password : (typeof raw.pass === 'string' ? raw.pass : '');
-  if (!password) return null;
-  // "[object Object]" is the corruption fingerprint of an older build's bug
-  // (a non-string was stored where the password belongs). It is a valid
-  // string, so an old export file could carry it back in here — never
-  // re-import it.
-  if (password === '[object Object]') return null;
-  return { origin, username: username.slice(0, 256), password: password.slice(0, 1024) };
+  // A login row must carry SOMETHING to keep: a password, a 2FA seed or a
+  // note (a username alone would be an empty shell).
+  if (!password && !totp && !notes) return null;
+  return {
+    kind: 'login',
+    name,
+    origin,
+    username: username.slice(0, 256),
+    password: password.slice(0, 1024),
+    notes,
+    totp,
+    favorite
+  };
 }
 
 ipcMain.handle('data:import', async (e, kind) => {
@@ -2553,20 +2949,27 @@ ipcMain.handle('data:import', async (e, kind) => {
       pushStateAll();
     }
   } else if (kind === 'passwords') {
-    // Merged like everything else: a row whose host + username pair already
-    // exists is skipped (never overwritten), new rows are appended and
-    // encrypted into the store like manually added ones. There is no
-    // replacement or deletion path in imports — nothing already saved can
-    // be lost by importing a file.
-    const seen = new Set(passwordStore.items.map((it) => hostnameOf(it.origin) + '|' + it.username));
+    // Merged like everything else: a login whose host + username pair
+    // already exists is skipped (never overwritten), a note whose NAME
+    // already exists likewise; new rows are appended and encrypted into
+    // the store like manually added ones. There is no replacement or
+    // deletion path in imports — nothing already saved can be lost by
+    // importing a file.
+    const keyOf = (it) => (it.kind === 'note' ? 'n|' + (it.name || '') : hostnameOf(it.origin) + '|' + it.username);
+    const seen = new Set(passwordStore.items.map(keyOf));
     const additions = [];
     for (const raw of rawItems) {
       if (additions.length >= IMPORT_MAX_ITEMS) { skipped += rawItems.length - additions.length - skipped; break; }
       const item = normalizePasswordImport(raw);
-      const key = item ? hostnameOf(item.origin) + '|' + item.username : null;
+      const key = item ? keyOf(item) : null;
       if (!item || seen.has(key)) { skipped++; continue; }
       seen.add(key);
-      additions.push({ id: randomUUID(), origin: item.origin, username: item.username, password: item.password, createdAt: Date.now(), updatedAt: Date.now() });
+      additions.push({
+        id: randomUUID(), kind: item.kind, name: item.name || '', origin: item.origin || '',
+        username: item.username || '', password: item.password || '', notes: item.notes || '',
+        totp: item.totp || '', favorite: !!item.favorite, trashedAt: 0,
+        createdAt: Date.now(), updatedAt: Date.now()
+      });
       imported++;
     }
     if (additions.length) {
@@ -2618,14 +3021,17 @@ ipcMain.on('pw:capture', (e, payload) => {
   const host = hostnameOf(parsed.origin);
   if (!host || passwordStore.neverSave.includes(host)) return;
   // Already stored byte-for-byte (the common re-login) — nothing to ask.
-  if (passwordStore.items.some((it) => hostnameOf(it.origin) === host && it.username === username && it.password === password)) return;
+  if (passwordStore.items.some((it) => isLiveLogin(it) && hostnameOf(it.origin) === host && it.username === username && it.password === password)) return;
   hit.st.pwPrompt = {
     tabId: hit.id,
     host,
     origin: parsed.origin,
     username,
     password,
-    mode: passwordStore.items.some((it) => hostnameOf(it.origin) === host && it.username === username) ? 'update' : 'save'
+    // The submitting tab's favicon, if it has one — the saved entry keeps
+    // it so the Passwords page can show the site's icon. Never a secret.
+    favicon: (hit.tab.favicon && typeof hit.tab.favicon === 'string') ? hit.tab.favicon : null,
+    mode: passwordStore.items.some((it) => isLiveLogin(it) && hostnameOf(it.origin) === host && it.username === username) ? 'update' : 'save'
   };
   syncPwPrompt(hit.st);
 });
@@ -2650,7 +3056,7 @@ ipcMain.on('pw:prompt-respond', async (e, action) => {
   st.pwPrompt = null;
   try {
     if (action === 'save') {
-      await upsertPassword({ origin: p.origin, username: p.username, password: p.password });
+      await upsertPassword({ origin: p.origin, username: p.username, password: p.password, favicon: p.favicon });
     } else if (action === 'never') {
       if (!passwordStore.neverSave.includes(p.host)) {
         passwordStore.neverSave.push(p.host);
@@ -2662,20 +3068,39 @@ ipcMain.on('pw:prompt-respond', async (e, action) => {
 });
 
 // Page-side management API (daybreak://passwords). The list payload never
-// includes passwords; they are handed out one at a time by explicit id.
+// includes passwords, note text or 2FA seeds — those are handed out one at
+// a time by explicit id (reveal / notes / totp), and never all at once.
+// What it DOES carry is everything the page needs to render: kind, label,
+// favorite flag, trash timestamp, which secrets an entry has, its strength
+// score, plus the monitor's findings (weak / reused / old) so the page can
+// build its security view without seeing any secret.
 ipcMain.handle('pw:list', () => ({
   available: encryptionAvailable(),
   items: passwordStore.items.map((it) => ({
     id: it.id,
-    origin: it.origin,
-    host: hostnameOf(it.origin) || it.origin,
+    kind: it.kind === 'note' ? 'note' : 'login',
+    name: it.name || '',
+    origin: it.origin || '',
+    host: it.kind === 'note' ? '' : (hostnameOf(it.origin) || it.origin),
     username: it.username,
+    icon: it.icon || null,
+    // The site's own favicon: stored on the entry when it was saved, or
+    // looked up in the favicon cache from any visit to the site. The
+    // Passwords page falls back to it before the colored initial.
+    favicon: it.kind === 'note' ? null : (it.favicon || faviconCache.get(hostnameOf(it.origin)) || null),
+    favorite: !!it.favorite,
+    trashedAt: it.trashedAt || 0,
+    hasPassword: !!it.password,
+    hasNotes: !!it.notes,
+    hasTotp: !!it.totp,
+    strength: passwordStrength(it.password),
     createdAt: it.createdAt,
     updatedAt: it.updatedAt
   })),
-  neverSave: passwordStore.neverSave.slice()
+  neverSave: passwordStore.neverSave.slice(),
+  health: passwordHealth()
 }));
-// Manual order of the saved logins (drag rows on the Passwords page). The
+// Manual order of the saved items (drag rows on the Passwords page). The
 // array order IS the display order everywhere: the page lists entries in
 // this order and the right-click fill menu offers the first three matches
 // in this order. Unknown ids are dropped; entries the page did not mention
@@ -2696,6 +3121,27 @@ ipcMain.handle('pw:reorder', async (_e, orderedIds) => {
 ipcMain.handle('pw:reveal', (_e, id) => {
   const it = passwordStore.items.find((x) => x.id === id);
   return it ? it.password : '';
+});
+// The decrypted note text, one entry at a time — same on-demand contract
+// as pw:reveal, for the notes a login or a secure note carries.
+ipcMain.handle('pw:notes', (_e, id) => {
+  const it = passwordStore.items.find((x) => x.id === id);
+  return it ? String(it.notes || '') : '';
+});
+// The current 2FA code for one entry. The seed itself never leaves this
+// process; the page polls this for the code + the seconds left in the
+// window.
+ipcMain.handle('pw:totp', (_e, id) => {
+  const it = passwordStore.items.find((x) => x.id === id);
+  if (!it || !it.totp) return null;
+  return totpNow(it.totp);
+});
+// Generate a password with the requested shape. The password is produced
+// and scored here and returned once; nothing is stored until the caller
+// saves it into an entry.
+ipcMain.handle('pw:generate', (_e, opts) => {
+  const password = generatePassword(opts);
+  return { password, strength: passwordStrength(password) };
 });
 ipcMain.handle('pw:copy', (_e, id) => {
   const it = passwordStore.items.find((x) => x.id === id);
@@ -2725,25 +3171,45 @@ ipcMain.handle('pw:suggest', (e) => {
   return {
     host,
     items: passwordStore.items
-      .filter((it) => hostnameOf(it.origin) === host)
-      .map((it) => ({ id: it.id, username: it.username }))
+      .filter((it) => isLiveLogin(it) && hostnameOf(it.origin) === host)
+      .map((it) => ({ id: it.id, username: it.username, icon: it.icon || null }))
   };
 });
 ipcMain.handle('pw:fillById', (e, id) => {
   const hit = tabFromSender(e.sender);
   if (!hit || !hit.tab || !hit.tab.view) return { ok: false };
   if (settings.autoFillPasswords === false) return { ok: false };
-  const it = passwordStore.items.find((x) => x.id === id);
+  const it = passwordStore.items.find((x) => isLiveLogin(x) && x.id === id);
   if (!it) return { ok: false };
   let pageUrl = '';
   try { pageUrl = hit.tab.view.webContents.getURL(); } catch (err) { return { ok: false }; }
   if (!/^https?:/i.test(pageUrl) || hostnameOf(pageUrl) !== hostnameOf(it.origin)) return { ok: false };
   return { ok: true, username: it.username, password: it.password };
 });
-// Manual add from the Passwords page. The site is normalized like the
-// address bar (a bare domain becomes https://), http(s) only.
+// Manual add from the Passwords page's editor. Two kinds: a LOGIN (site +
+// optional username / password / 2FA seed / note) and a SECURE NOTE (name +
+// encrypted text). The site is normalized like the address bar (a bare
+// domain becomes https://), http(s) only; a login whose host + username
+// pair already exists is updated in place instead of doubled.
 ipcMain.handle('pw:save', async (_e, payload) => {
   if (!payload || typeof payload !== 'object') return { ok: false, error: 'Invalid payload.' };
+  const name = typeof payload.name === 'string' ? payload.name.trim().slice(0, 256) : '';
+  const username = typeof payload.username === 'string' ? payload.username.slice(0, 256) : '';
+  const password = typeof payload.password === 'string' ? payload.password.slice(0, 1024) : '';
+  const notes = typeof payload.notes === 'string' ? payload.notes.slice(0, 10000) : '';
+  const totp = normalizeTotpSecret(payload.totp);
+  const favorite = !!payload.favorite;
+  if (payload.kind === 'note') {
+    if (!name) return { ok: false, error: 'Give the note a name.' };
+    if (!notes && !password && !totp && !username) return { ok: false, error: 'The note is empty.' };
+    const item = {
+      id: randomUUID(), kind: 'note', name, origin: '', username, password,
+      notes, totp, favorite, trashedAt: 0, createdAt: Date.now(), updatedAt: Date.now()
+    };
+    passwordStore.items.push(item);
+    await savePasswordStore();
+    return { ok: true, id: item.id };
+  }
   let origin = typeof payload.origin === 'string' ? payload.origin.trim() : '';
   if (!origin) return { ok: false, error: 'The site is required.' };
   if (!/^https?:\/\//i.test(origin)) {
@@ -2753,11 +3219,25 @@ ipcMain.handle('pw:save', async (_e, payload) => {
   let parsed;
   try { parsed = new URL(origin); } catch (err) { return { ok: false, error: 'That site is not a valid URL.' }; }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return { ok: false, error: 'Only http(s) sites can be saved.' };
-  const username = typeof payload.username === 'string' ? payload.username.slice(0, 256) : '';
-  const password = typeof payload.password === 'string' ? payload.password.slice(0, 1024) : '';
-  if (!password) return { ok: false, error: 'The password is required.' };
-  await upsertPassword({ origin: parsed.origin, username, password });
-  return { ok: true };
+  if (!password && !username && !notes && !totp) return { ok: false, error: 'Fill at least one field to save.' };
+  const host = hostnameOf(parsed.origin);
+  const existing = passwordStore.items.find((it) => isLiveLogin(it) && hostnameOf(it.origin) === host && it.username === username);
+  if (existing) {
+    if (password) existing.password = password;
+    if (notes) existing.notes = notes;
+    if (totp) existing.totp = totp;
+    if (name) existing.name = name;
+    existing.updatedAt = Date.now();
+    await savePasswordStore();
+    return { ok: true, id: existing.id };
+  }
+  const item = {
+    id: randomUUID(), kind: 'login', name, origin: parsed.origin, username,
+    password, notes, totp, favorite, trashedAt: 0, createdAt: Date.now(), updatedAt: Date.now()
+  };
+  passwordStore.items.push(item);
+  await savePasswordStore();
+  return { ok: true, id: item.id };
 });
 ipcMain.handle('pw:update', async (_e, payload) => {
   const id = payload && typeof payload === 'object' ? payload.id : null;
@@ -2766,8 +3246,44 @@ ipcMain.handle('pw:update', async (_e, payload) => {
   if (!it || !patch || typeof patch !== 'object') return { ok: false };
   if (typeof patch.username === 'string') it.username = patch.username.slice(0, 256);
   if (typeof patch.password === 'string' && patch.password) it.password = patch.password.slice(0, 1024);
+  if (typeof patch.name === 'string') it.name = patch.name.trim().slice(0, 256);
+  if (typeof patch.notes === 'string') it.notes = patch.notes.slice(0, 10000);
+  if (typeof patch.totp === 'string' && patch.totp.trim()) it.totp = normalizeTotpSecret(patch.totp);
+  if (typeof patch.favorite === 'boolean') it.favorite = patch.favorite;
+  if (typeof patch.origin === 'string' && patch.origin.trim()) {
+    let origin = patch.origin.trim();
+    if (!/^https?:\/\//i.test(origin) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(origin)) origin = 'https://' + origin;
+    try {
+      const parsed = new URL(origin);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') it.origin = parsed.origin;
+    } catch (err) { /* not a URL — keep the old site */ }
+  }
   it.updatedAt = Date.now();
   await savePasswordStore();
+  return { ok: true };
+});
+// Soft deletion: trashing hides an entry from every list, from autofill and
+// from capture without destroying anything; restoring brings it back
+// exactly as it was. Deleting forever (pw:delete, below) is the only
+// irreversible step, and emptying the trash applies it in bulk.
+ipcMain.handle('pw:trash', async (_e, id) => {
+  const it = passwordStore.items.find((x) => x.id === id);
+  if (!it) return { ok: false };
+  it.trashedAt = Date.now();
+  await savePasswordStore();
+  return { ok: true };
+});
+ipcMain.handle('pw:restore', async (_e, id) => {
+  const it = passwordStore.items.find((x) => x.id === id);
+  if (!it) return { ok: false };
+  it.trashedAt = 0;
+  await savePasswordStore();
+  return { ok: true };
+});
+ipcMain.handle('pw:emptyTrash', async () => {
+  const had = passwordStore.items.some((x) => x.trashedAt);
+  passwordStore.items = passwordStore.items.filter((x) => !x.trashedAt);
+  if (had) await savePasswordStore();
   return { ok: true };
 });
 ipcMain.handle('pw:delete', async (_e, id) => {
@@ -2786,6 +3302,60 @@ ipcMain.handle('pw:unblock', async (_e, host) => {
     passwordStore.neverSave = passwordStore.neverSave.filter((x) => x !== h);
     await savePasswordStore();
   }
+  return { ok: true };
+});
+
+// ---- login picture upload (Passwords page) ----
+// Each saved login can carry a small custom picture that the login-field
+// dropdown and the save-password bar show in place of the generic avatar
+// (the site's own favicon remains the default for entries without one).
+// The page only ever names the ENTRY — the file dialog, the reading, the
+// downscale and the storage all live here, exactly like the export/import
+// dialogs. The picture is cut to a centered square and re-encoded as a
+// small PNG data URL, so a multi-megabyte photo lands as a few kilobytes.
+ipcMain.handle('pw:uploadIcon', async (e, id) => {
+  const hit = tabFromSender(e.sender);
+  const it = passwordStore.items.find((x) => x.id === id);
+  if (!it) return { ok: false, error: 'That entry no longer exists.' };
+  const owner = hit && winAlive(hit.st) ? hit.st.win : null;
+  let picked;
+  try {
+    picked = await dialog.showOpenDialog(owner, {
+      title: 'Choose a picture for this login',
+      message: 'Choose a picture for this login',
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] }],
+      properties: ['openFile']
+    });
+  } catch (err) { return { ok: false, error: 'Could not open the picture dialog.' }; }
+  if (!picked || picked.canceled || !picked.filePaths || !picked.filePaths.length) return { ok: false, canceled: true };
+  const file = picked.filePaths[0];
+  let buf;
+  try {
+    const stat = await fs.promises.stat(file);
+    if (stat.size > 8 * 1024 * 1024) return { ok: false, error: 'That picture is too large (over 8 MB).' };
+    buf = await fs.promises.readFile(file);
+  } catch (err) { return { ok: false, error: 'Could not read that picture.' }; }
+  let img = nativeImage.createFromBuffer(buf);
+  if (img.isEmpty()) return { ok: false, error: 'That file is not a readable picture.' };
+  // Center-crop to a square (avatars render round), then cap at 48px.
+  const size = img.getSize();
+  const side = Math.min(size.width, size.height);
+  if (!side) return { ok: false, error: 'That picture has no pixels to use.' };
+  img = img
+    .crop({ x: Math.floor((size.width - side) / 2), y: Math.floor((size.height - side) / 2), width: side, height: side })
+    .resize({ width: 48, height: 48, quality: 'good' });
+  const dataUrl = img.toDataURL();
+  if (!validIconField(dataUrl)) return { ok: false, error: 'That picture could not be encoded.' };
+  it.icon = dataUrl;
+  it.updatedAt = Date.now();
+  await savePasswordStore();
+  return { ok: true, icon: dataUrl };
+});
+ipcMain.handle('pw:removeIcon', async (_e, id) => {
+  const it = passwordStore.items.find((x) => x.id === id);
+  if (!it) return { ok: false };
+  delete it.icon;
+  await savePasswordStore();
   return { ok: true };
 });
 
@@ -2866,7 +3436,7 @@ function autoFillForTab(st, id, attempt) {
   if (!/^https?:/i.test(pageUrl)) return; // internal pages and files are never filled
   const host = hostnameOf(pageUrl);
   if (!host) return;
-  const matches = passwordStore.items.filter((it) => hostnameOf(it.origin) === host);
+  const matches = passwordStore.items.filter((it) => isLiveLogin(it) && hostnameOf(it.origin) === host);
   if (!matches.length) return;
   const best = matches.reduce((a, b) => ((b.updatedAt || 0) > (a.updatedAt || 0) ? b : a));
   const script = 'try{(function(){var u=' + JSON.stringify(best.username) + ',p=' + JSON.stringify(best.password) + ';' + PW_AUTOFILL_BODY + '})()}catch(e){}';

@@ -83,7 +83,7 @@ const BASE_STYLE = `
     font-size: 12px; padding: 4px 10px; border-radius: 4px; flex-shrink: 0;
   }
   button.icon-btn:hover { background: var(--border); color: var(--text); }
-  .empty { color: var(--text-dim); font-size: 13px; padding: 24px 0; text-align: center; }
+  .empty { color: var(--text-dim); font-size: 13px; padding: 24px 20px; text-align: center; }
   .toolbar { display: flex; gap: 8px; margin-bottom: 16px; }
   input[type="text"], input[type="search"] {
     flex: 1; padding: 8px 12px; border: 1px solid var(--border); border-radius: 6px;
@@ -162,6 +162,21 @@ const SCRIPT_COMMON = `
     _toastTimer = setTimeout(function () { t.classList.remove('show'); }, 3500);
   }
   function basename(p) { return String(p == null ? '' : p).split(/[\\\\/]/).pop(); }
+  // ---- store auto-sync ----
+  // main.js announces every bookmarks / passwords / history / downloads /
+  // settings change ('store:changed', one argument naming the kind). A page
+  // registers the kinds it cares about here; the registered refresh runs in
+  // place, so an open manager page always shows current data — a bookmark
+  // added from the star button, a password saved from the save bar or a
+  // download finishing elsewhere all appear without a manual reload.
+  var _storeSync = {};
+  function onStoreSync(kind, fn) { _storeSync[kind] = fn; }
+  if (window.internalAPI && window.internalAPI.onStoreChanged) {
+    window.internalAPI.onStoreChanged(function (kind) {
+      var fn = _storeSync[kind];
+      if (fn) { try { fn(); } catch (err) { /* a failed refresh must not break anything else */ } }
+    });
+  }
 `;
 
 // Applied first in every internal page so the overlay's theme choice carries
@@ -257,7 +272,10 @@ const PANEL_STYLE = `
   }
   .pn-sep { height: 1px; background: var(--border); margin: 12px 14px; }
   .pn-main { margin-left: 236px; padding: 28px 0 120px; }
-  .pn-col { max-width: 672px; margin: 0 auto; padding: 0 24px; }
+  /* The column follows the available width now (up to a sane ceiling) —
+     the old 672px cap left the cards as a narrow strip in the middle of
+     wide windows, which wasted most of the page. */
+  .pn-col { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
   .p-card { background: var(--card); border-radius: 12px; padding: 4px 0 2px; margin-bottom: 20px; }
   .p-head {
     display: flex; align-items: center; justify-content: space-between;
@@ -733,6 +751,12 @@ function newTabPage() {
       window.internalAPI.restoreTiles().then(function (s) { tileData.settings = s || tileData.settings; renderTiles(); });
     });
 
+    // Auto-sync: the tiles are a view of the bookmarks list and of the tile
+    // preferences, so a change to either — made here or in any other tab or
+    // window — re-renders the grid without a manual reload.
+    onStoreSync('bookmarks', refreshTiles);
+    onStoreSync('settings', refreshTiles);
+
     refreshTiles().catch(function () {});
   `;
   return shell('New Tab', body, script);
@@ -741,23 +765,77 @@ function newTabPage() {
 function bookmarksPage() {
   const body = `
     <style>
-      /* Page-scoped: the manager rows are draggable, with a grip glyph as
-         the drag affordance at the left edge of every row. */
+      /* Page-scoped: the manager is a two-pane layout — a folder rail on
+         the left, the scoped bookmark list on the right — the same shape
+         as the desktop bookmark managers, so the folder scope, the counts
+         and the actions are all visible in one glance instead of being
+         spread across separate cards and a dropdown. */
+      .bm-manager { display: flex; align-items: stretch; padding: 0 0 10px; }
+      .bm-rail {
+        width: 224px; flex-shrink: 0; border-right: 1px solid var(--border);
+        padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 2px;
+      }
+      .bm-rail-label {
+        font-size: 10px; color: var(--text-dim); text-transform: uppercase;
+        letter-spacing: .07em; padding: 10px 10px 5px;
+      }
+      .bm-rail-item {
+        display: flex; align-items: center; gap: 8px;
+        padding: 8px 10px; border-radius: 8px; cursor: pointer;
+        font-size: 12.5px; color: var(--text);
+      }
+      .bm-rail-item:hover { background: var(--hover); }
+      .bm-rail-item.active {
+        background: color-mix(in srgb, var(--accent) 14%, transparent);
+        color: var(--accent); font-weight: 600;
+      }
+      .bm-rail-item .r-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bm-rail-item .r-count { font-size: 10.5px; color: var(--text-dim); flex-shrink: 0; font-weight: 400; }
+      .bm-rail-item.active .r-count { color: var(--accent); }
+      .bm-rail-item .r-act { display: none; flex-shrink: 0; }
+      .bm-rail-item:hover .r-act { display: inline-flex; gap: 2px; }
+      .bm-rail-item .r-act button {
+        border: none; background: transparent; color: var(--text-dim); cursor: pointer;
+        font-size: 11px; padding: 2px 6px; border-radius: 4px;
+      }
+      .bm-rail-item .r-act button:hover { background: var(--border); color: var(--text); }
+      .bm-rail-item .r-act button.danger-text { color: var(--danger); }
+      .bm-newfolder {
+        display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+        border: 1px dashed var(--border); border-radius: 8px;
+        color: var(--text-dim); font-size: 12.5px; cursor: pointer; margin-top: 8px;
+      }
+      .bm-newfolder:hover { color: var(--accent); border-color: var(--accent); }
+      .bm-list-pane { flex: 1; min-width: 0; }
+      /* Row actions sit behind a hover reveal so the resting list reads as
+         content, not a wall of buttons. */
+      .p-row .row-act { display: inline-flex; gap: 2px; flex-shrink: 0; opacity: 0; transition: opacity .12s ease; }
+      .p-row:hover .row-act, .p-row:focus-within .row-act { opacity: 1; }
       .bm-page-row { cursor: grab; }
       .bm-page-row.row-dragging { opacity: 0.5; }
+      /* Rail entries light up while a dragged row is aimed at them: dropping
+         there files the bookmark into that scope — a folder (drag into) or
+         the top level (drag out), the way the desktop bookmark managers do
+         it between their tree and the list. */
+      .bm-rail-item.rail-drop-target {
+        background: color-mix(in srgb, var(--accent) 16%, transparent);
+        outline: 1.5px dashed var(--accent);
+        outline-offset: -2px;
+      }
       .drag-dots {
         color: var(--text-dim); font-size: 12px; flex-shrink: 0;
         cursor: grab; letter-spacing: -2px; padding-right: 2px;
         user-select: none;
       }
-      .p-head .p-meta { margin-left: -6px; }
       .folder-glyph { width: 16px; height: 12px; flex-shrink: 0; }
-      .scope-row { display: flex; align-items: center; gap: 10px; padding: 0 20px 10px; font-size: 12px; color: var(--text-dim); }
-      .scope-row select { flex-shrink: 0; }
       .folder-tag {
         display: inline-block; font-size: 10.5px; color: var(--accent);
         background: color-mix(in srgb, var(--accent) 12%, transparent);
         border-radius: 999px; padding: 1px 8px; margin-right: 6px; vertical-align: 1px;
+      }
+      @media (max-width: 640px) {
+        .bm-manager { flex-direction: column; }
+        .bm-rail { width: auto; border-right: none; border-bottom: 1px solid var(--border); }
       }
     </style>
     <section class="p-card" data-filtergroup>
@@ -765,22 +843,16 @@ function bookmarksPage() {
         <h2>Bookmarks</h2>
         <span class="p-meta" id="bmCount"></span>
         <div class="p-actions">
-          <button class="secondary" id="newFolderBtn">New folder</button>
           <button class="secondary" id="openAllBtn">Open all in tabs</button>
           <button class="secondary" id="sortBtn">Sort A&#8202;&#8594;&#8202;Z</button>
           <button class="secondary" id="exportBtn">Export JSON</button>
           <button class="secondary" id="importBtn">Import JSON</button>
         </div>
       </div>
-      <div class="scope-row">
-        <span>Show</span>
-        <select id="scopeSel" aria-label="Folder scope"></select>
+      <div class="bm-manager">
+        <aside class="bm-rail" id="bmRail" aria-label="Folders and scopes"></aside>
+        <div class="bm-list-pane"><div id="list"><div class="empty">Loading&#8230;</div></div></div>
       </div>
-      <div id="list"><div class="empty">Loading&#8230;</div></div>
-    </section>
-    <section class="p-card" data-filtergroup>
-      <div class="p-head"><h2>Folders</h2><span class="p-meta" id="folderCount"></span></div>
-      <div id="folders"><div class="empty">Loading&#8230;</div></div>
     </section>
     <div class="empty pn-hide" id="pnNoResults">No matching bookmarks</div>
 
@@ -797,25 +869,48 @@ function bookmarksPage() {
         </div>
       </div>
     </div>
+
+    <div id="bmEditBackdrop" style="position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;z-index:50">
+      <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:18px;width:340px;max-width:90vw;box-shadow:0 10px 34px rgba(0,0,0,.22)">
+        <div style="font-size:13.5px;font-weight:600;margin-bottom:12px">Edit bookmark</div>
+        <div style="font-size:11px;color:var(--text-dim);margin-bottom:4px">Name</div>
+        <input type="text" id="bmEditName" spellcheck="false" style="width:100%;margin-bottom:10px">
+        <div style="font-size:11px;color:var(--text-dim);margin-bottom:4px">URL</div>
+        <input type="text" id="bmEditUrl" spellcheck="false" style="width:100%;margin-bottom:14px">
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button class="secondary" id="bmEditCancel">Cancel</button>
+          <button class="action" id="bmEditSave">Save</button>
+        </div>
+      </div>
+    </div>
   `;
   const script = `
     var all = [];
     var folders = [];
     var scope = 'all';            // 'all' = every bookmark, '' = top level, otherwise a folder id
     var listEl = document.getElementById('list');
-    var foldersEl = document.getElementById('folders');
+    var railEl = document.getElementById('bmRail');
     var dragEl = null;
+    var railDropScope = null;     // rail entry currently aimed at during a row drag ('' = top level, folder id, null = none)
     var pendingMoveId = null;     // bookmark awaiting the "New folder…" flow
 
-    // Rows are only draggable in a single-folder / top-level scope while the
-    // sidebar search box is empty: a drag over a filtered or mixed view
-    // would send a partial order and push rows to the wrong place.
+    // Rows are draggable whenever the sidebar search box is empty. What a
+    // drop does depends on where it lands: aiming at a rail entry (a
+    // folder, or the top level) MOVES the dragged bookmark there — that
+    // works from any scope, the mixed "All bookmarks" view included —
+    // while dropping between rows reorders the current scope, which is
+    // only safe in a single-folder / top-level scope (a partial order over
+    // the mixed view would push rows into the wrong place, so from there a
+    // drag either lands on a rail target or snaps back).
     function searchActive() {
       var box = document.getElementById('pnSearch');
       return !!(box && box.value && box.value.trim());
     }
     function dragAllowed() {
-      return scope !== 'all' && !searchActive();
+      return !searchActive();
+    }
+    function clearRailDropHighlight() {
+      railEl.querySelectorAll('.bm-rail-item.rail-drop-target').forEach(function (el) { el.classList.remove('rail-drop-target'); });
     }
     function folderById(id) {
       return folders.find(function (f) { return f.id === id; }) || null;
@@ -833,22 +928,70 @@ function bookmarksPage() {
       return Promise.all([window.internalAPI.getBookmarks(), window.internalAPI.listFolders()]).then(function (res) {
         all = Array.isArray(res[0]) ? res[0] : [];
         folders = Array.isArray(res[1]) ? res[1] : [];
+        // The scope's folder can vanish (a delete in another tab or window)
+        // — fall back to the overview rather than an empty selection.
+        if (scope !== 'all' && scope !== '' && !folderById(scope)) scope = 'all';
         render();
       });
     }
 
-    function renderScopeSelect() {
-      var sel = document.getElementById('scopeSel');
-      var html = '<option value="all">All bookmarks</option><option value="">Top level</option>';
+    var FOLDER_SVG = '<svg class="folder-glyph" viewBox="0 0 20 15" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-linejoin="round">' +
+      '<path d="M1.5 2.5c0-.6.4-1 1-1h5l2 2.5h8c.6 0 1 .4 1 1v8.5c0 .6-.4 1-1 1h-15c-.6 0-1-.4-1-1z"/></svg>';
+    var PLUS_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">' +
+      '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>';
+
+    // ---- folder rail (the left pane): scope switcher + folders ----
+    function renderRail() {
+      var topCount = all.filter(function (b) { return !b.folderId; }).length;
+      function item(scopeValue, label, count, isFolder) {
+        var cls = 'bm-rail-item' + (scope === scopeValue ? ' active' : '');
+        var acts = '';
+        if (isFolder) {
+          acts = '<span class="r-act">' +
+            '<button type="button" data-frename="' + escapeHtml(scopeValue) + '" title="Rename folder">Rename</button>' +
+            '<button type="button" class="danger-text" data-fdelete="' + escapeHtml(scopeValue) + '" title="Delete folder">Delete</button>' +
+            '</span>';
+        }
+        return '<div class="' + cls + '" role="button" tabindex="0" data-scope="' + escapeHtml(scopeValue) + '">' + (isFolder ? FOLDER_SVG : '') +
+          '<span class="r-name">' + escapeHtml(label) + '</span>' + acts +
+          '<span class="r-count">' + count + '</span></div>';
+      }
+      var html = item('all', 'All bookmarks', all.length, false) + item('', 'Top level', topCount, false);
+      if (folders.length) html += '<div class="bm-rail-label">Folders</div>';
       folders.forEach(function (f) {
-        html += '<option value="' + escapeHtml(f.id) + '">' + escapeHtml(f.name) + '</option>';
+        var n = all.filter(function (b) { return b.folderId === f.id; }).length;
+        html += item(f.id, f.name, n, true);
       });
-      sel.innerHTML = html;
-      sel.value = scope;
-      // The scope's folder can vanish (a Delete in another render) — fall
-      // back to the overview rather than an empty selection.
-      if (sel.value !== scope && !(scope === 'all' || scope === '')) { scope = 'all'; sel.value = 'all'; }
-      sel.onchange = function () { scope = sel.value; render(); };
+      html += '<div class="bm-newfolder" id="newFolderBtn" role="button" tabindex="0">' + PLUS_SVG + '<span>New folder</span></div>';
+      railEl.innerHTML = html;
+      railEl.querySelectorAll('.bm-rail-item').forEach(function (it) {
+        it.addEventListener('click', function () {
+          scope = it.getAttribute('data-scope');
+          render();
+        });
+      });
+      railEl.querySelectorAll('button[data-frename]').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          openFolderDialog(btn.getAttribute('data-frename'));
+        });
+      });
+      railEl.querySelectorAll('button[data-fdelete]').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          var id = btn.getAttribute('data-fdelete');
+          var f = folderById(id);
+          if (!f) return;
+          var n = all.filter(function (b) { return b.folderId === id; }).length;
+          if (!window.confirm('Delete folder "' + f.name + '"?' + (n ? '\\n\\nIts ' + n + ' bookmark' + (n === 1 ? '' : 's') + ' move back to the top level — nothing is deleted.' : ''))) return;
+          window.internalAPI.deleteFolder(id).then(function () {
+            if (scope === id) scope = 'all';
+            showToast('Folder deleted');
+            load();
+          });
+        });
+      });
+      document.getElementById('newFolderBtn').addEventListener('click', function () { openFolderDialog(null); });
     }
 
     function rowHtml(b) {
@@ -865,28 +1008,74 @@ function bookmarksPage() {
         '<a class="p-title-link" href="' + escapeHtml(b.url) + '">' + icon +
         '<span style="min-width:0"><div class="p-title">' + escapeHtml(b.title || b.url) + '</div>' +
         '<div class="p-sub">' + folderTag + escapeHtml(b.url) + '</div></span></a>' +
+        '<span class="row-act">' +
+        '<button class="icon-btn" data-edit="' + escapeHtml(b.id) + '">Edit</button>' +
         '<button class="icon-btn" data-move="' + escapeHtml(b.id) + '">Move</button>' +
-        '<button class="icon-btn" data-remove="' + escapeHtml(b.id) + '">Remove</button></div>';
+        '<button class="icon-btn" data-remove="' + escapeHtml(b.id) + '">Remove</button>' +
+        '</span></div>';
     }
-
-    var FOLDER_SVG = '<svg class="folder-glyph" viewBox="0 0 20 15" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-linejoin="round">' +
-      '<path d="M1.5 2.5c0-.6.4-1 1-1h5l2 2.5h8c.6 0 1 .4 1 1v8.5c0 .6-.4 1-1 1h-15c-.6 0-1-.4-1-1z"/></svg>';
 
     function finishRowDrag() {
       if (!dragEl) return;
       dragEl.classList.remove('row-dragging');
+      var droppedId = dragEl.getAttribute('data-bm-id');
+      var target = railDropScope;
       dragEl = null;
+      clearRailDropHighlight();
+      railDropScope = null;
+      if (target !== null) {
+        // Dropped ON a rail entry: file the bookmark there — into the
+        // folder (drag in) or out to the top level (drag out), from any
+        // scope. "All bookmarks" is a virtual view and never a destination,
+        // and dropping on the entry the row already lives in falls through
+        // to the plain reorder below (it acts like an in-scope drop).
+        var dropped = all.find(function (x) { return x.id === droppedId; });
+        var currentFid = dropped && dropped.folderId ? dropped.folderId : null;
+        var wanted = target === '' ? null : target;
+        if (wanted !== currentFid) {
+          var f = wanted ? folderById(wanted) : null;
+          window.internalAPI.updateBookmark(droppedId, { folderId: wanted }).then(function () {
+            showToast(f ? 'Bookmark moved to "' + f.name + '"' : 'Bookmark moved to the top level');
+            load();
+          }).catch(function () { load(); });
+          return;
+        }
+      }
+      if (scope === 'all' || searchActive()) { load(); return; } // no safe reorder from the mixed view — snap the preview back
       var ids = [];
       listEl.querySelectorAll('.p-row[data-bm-id]').forEach(function (r) { ids.push(r.getAttribute('data-bm-id')); });
       // Scoped: every dragged row joins the current scope's folder (no-op
-      // while staying inside one scope, and how a future cross-scope drag
-      // would move rows), then takes the dropped order.
+      // while staying inside one scope), then takes the dropped order.
       window.internalAPI.reorderBookmarks({ ids: ids, folderId: scope === '' ? null : scope });
       // The reorder channel is fire-and-forget; re-fetching now is safe —
       // IPC messages from this page are processed in order, so the list
       // read back already reflects the new order.
       load();
     }
+
+    // Rail drop targeting during a row drag: the rail entry under the
+    // cursor (a folder or the top level — never the virtual "All bookmarks"
+    // view) lights up and becomes the drop destination. Purely visual
+    // tracking here; the actual move happens on dragend in finishRowDrag,
+    // which reads railDropScope. Aiming at the rail never triggers the
+    // row-to-row reorder preview — the pointer is not over any row there.
+    document.addEventListener('dragover', function (e) {
+      if (!dragEl) return;
+      var t = e.target;
+      var item = t && t.closest ? t.closest('.bm-rail-item') : null;
+      var s = item ? item.getAttribute('data-scope') : null;
+      // '' (the top level) is a real destination; 'all' and "no item" are not.
+      var wanted = (s === null || s === 'all') ? null : s;
+      if (wanted !== railDropScope) {
+        clearRailDropHighlight();
+        if (wanted !== null && item) {
+          item.classList.add('rail-drop-target');
+          railDropScope = wanted;
+        } else {
+          railDropScope = null;
+        }
+      }
+    });
 
     function wireRow(row) {
       var id = row.getAttribute('data-bm-id');
@@ -899,6 +1088,8 @@ function bookmarksPage() {
         var r = mv.getBoundingClientRect();
         openMoveMenu(id, Math.round(r.left), Math.round(r.bottom + 4));
       });
+      var ed = row.querySelector('button[data-edit]');
+      if (ed) ed.addEventListener('click', function () { openBmEditDialog(id); });
       var link = row.querySelector('a.p-title-link');
       if (link) {
         var href = link.getAttribute('href');
@@ -912,11 +1103,14 @@ function bookmarksPage() {
           if (e.button === 1) { e.preventDefault(); window.internalAPI.openInTab(href, { background: true }); }
         });
       }
-      // Drag-to-reorder: hold a row, move it between the others, drop. The
-      // drop sends the scoped payload (see finishRowDrag).
+      // Drag-to-reorder + drag-into-folder: hold a row, move it between the
+      // others or over a rail entry, drop (see finishRowDrag for how the
+      // drop is resolved).
       row.addEventListener('dragstart', function (e) {
         if (!dragAllowed()) { e.preventDefault(); return; }
         dragEl = row;
+        railDropScope = null;
+        clearRailDropHighlight();
         row.classList.add('row-dragging');
         if (e.dataTransfer) {
           e.dataTransfer.effectAllowed = 'move';
@@ -927,6 +1121,7 @@ function bookmarksPage() {
       row.addEventListener('dragend', finishRowDrag);
       row.addEventListener('dragover', function (e) {
         if (!dragEl || dragEl === row) return;
+        if (scope === 'all') return; // the mixed view never reorders — a rail drop is the only move from here
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
         var r = row.getBoundingClientRect();
@@ -937,7 +1132,7 @@ function bookmarksPage() {
     }
 
     function render() {
-      renderScopeSelect();
+      renderRail();
       var count = document.getElementById('bmCount');
       var shown = scoped();
       if (count) count.textContent = shown.length ? shown.length + ' bookmark' + (shown.length === 1 ? '' : 's') : '';
@@ -945,45 +1140,13 @@ function bookmarksPage() {
       if (!shown.length) {
         var emptyText = scope === 'all'
           ? 'No bookmarks yet'
-          : (scope === '' ? 'No top-level bookmarks — every bookmark lives in a folder' : 'This folder is empty');
+          : (scope === '' ? 'No top-level bookmarks' : 'This folder is empty');
         listEl.innerHTML = '<div class="empty">' + emptyText + '</div>';
       } else {
         // Stored order IS the manual order now (the bar, the tiles and this
         // page all render the same array) — no reversing on top of it.
         listEl.innerHTML = shown.map(rowHtml).join('');
         listEl.querySelectorAll('.p-row[data-bm-id]').forEach(wireRow);
-      }
-
-      var fCount = document.getElementById('folderCount');
-      if (fCount) fCount.textContent = folders.length ? folders.length + ' folder' + (folders.length === 1 ? '' : 's') : '';
-      if (!folders.length) {
-        foldersEl.innerHTML = '<div class="empty">No folders yet — use "New folder" above, then move bookmarks into it with the Move button on a row</div>';
-      } else {
-        foldersEl.innerHTML = folders.map(function (f) {
-          var n = all.filter(function (b) { return b.folderId === f.id; }).length;
-          return '<div class="p-row" data-filter data-folder-row="' + escapeHtml(f.id) + '">' + FOLDER_SVG +
-            '<div class="p-main"><div class="p-title">' + escapeHtml(f.name) + '</div>' +
-            '<div class="p-sub">' + n + ' bookmark' + (n === 1 ? '' : 's') + '</div></div>' +
-            '<button class="icon-btn" data-frename="' + escapeHtml(f.id) + '">Rename</button>' +
-            '<button class="icon-btn" data-fdelete="' + escapeHtml(f.id) + '">Delete</button></div>';
-        }).join('');
-        foldersEl.querySelectorAll('button[data-frename]').forEach(function (btn) {
-          btn.addEventListener('click', function () { openFolderDialog(btn.getAttribute('data-frename')); });
-        });
-        foldersEl.querySelectorAll('button[data-fdelete]').forEach(function (btn) {
-          btn.addEventListener('click', function () {
-            var id = btn.getAttribute('data-fdelete');
-            var f = folderById(id);
-            if (!f) return;
-            var n = all.filter(function (b) { return b.folderId === id; }).length;
-            if (!window.confirm('Delete folder "' + f.name + '"?' + (n ? '\\n\\nIts ' + n + ' bookmark' + (n === 1 ? '' : 's') + ' move back to the top level — nothing is deleted.' : ''))) return;
-            window.internalAPI.deleteFolder(id).then(function () {
-              if (scope === id) scope = 'all';
-              showToast('Folder deleted');
-              load();
-            });
-          });
-        });
       }
       panelFilter();
     }
@@ -1065,8 +1228,46 @@ function bookmarksPage() {
     });
     backdrop.addEventListener('mousedown', function (e) { if (e.target === backdrop) closeFolderDialog(); });
 
+    // ---- edit bookmark dialog (name + URL, same rules as the bar editor:
+    //      the main process resolves the URL like the address bar, and an
+    //      emptied name falls back to the URL) ----
+    var bmEditBackdrop = document.getElementById('bmEditBackdrop');
+    var bmEditId = null;
+    function closeBmEditDialog() { bmEditBackdrop.style.display = 'none'; bmEditId = null; }
+    function openBmEditDialog(id) {
+      var b = all.find(function (x) { return x.id === id; });
+      if (!b) return;
+      bmEditId = id;
+      document.getElementById('bmEditName').value = b.title === b.url ? '' : (b.title || '');
+      document.getElementById('bmEditUrl').value = b.url;
+      bmEditBackdrop.style.display = 'flex';
+      document.getElementById('bmEditName').focus();
+    }
+    function saveBmEditDialog() {
+      if (!bmEditId) { closeBmEditDialog(); return; }
+      window.internalAPI.updateBookmark(bmEditId, {
+        title: document.getElementById('bmEditName').value,
+        url: document.getElementById('bmEditUrl').value
+      }).then(function () {
+        closeBmEditDialog();
+        showToast('Bookmark updated');
+        load();
+      });
+    }
+    document.getElementById('bmEditCancel').addEventListener('click', closeBmEditDialog);
+    document.getElementById('bmEditSave').addEventListener('click', saveBmEditDialog);
+    document.getElementById('bmEditName').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); document.getElementById('bmEditUrl').focus(); }
+    });
+    document.getElementById('bmEditUrl').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); saveBmEditDialog(); }
+    });
+    bmEditBackdrop.addEventListener('mousedown', function (e) { if (e.target === bmEditBackdrop) closeBmEditDialog(); });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && bmEditBackdrop.style.display === 'flex') { e.preventDefault(); closeBmEditDialog(); }
+    });
+
     window.internalAPI.getBookmarks().then(function (list) { all = list || []; return window.internalAPI.listFolders(); }).then(function (fl) { folders = fl || []; render(); }).catch(function () { render(); });
-    document.getElementById('newFolderBtn').addEventListener('click', function () { openFolderDialog(null); });
     document.getElementById('openAllBtn').addEventListener('click', function () {
       var shown = scoped();
       if (!shown.length) return;
@@ -1097,10 +1298,14 @@ function bookmarksPage() {
         } else if (res && !res.canceled) showToast(res.error || 'Import failed');
       });
     });
+
+    // Auto-sync: any bookmark or folder change — made here, on the bar, on
+    // the star button, in the New Tab tiles or in another window —
+    // re-renders the rail and the list without a manual reload.
+    onStoreSync('bookmarks', load);
   `;
   return panelShell({ title: 'Bookmarks', active: 'bookmarks', search: 'Search bookmarks', body: body, script: script });
 }
-
 function historyPage() {
   const body = `
     <section class="p-card" data-filtergroup>
@@ -1145,6 +1350,12 @@ function historyPage() {
     window.internalAPI.getHistory().then(function (list) { all = list; render(all); });
     document.getElementById('clearBtn').addEventListener('click', function () {
       window.internalAPI.clearHistory().then(function () { all = []; render(all); });
+    });
+    // Auto-sync: entries are written while browsing (or removed/cleared
+    // from anywhere), so an open History page refreshes itself instead of
+    // showing last load's rows.
+    onStoreSync('history', function () {
+      window.internalAPI.getHistory().then(function (list) { all = list; render(all); });
     });
     document.getElementById('exportBtn').addEventListener('click', function () {
       window.internalAPI.exportData('history').then(function (res) {
@@ -1227,7 +1438,9 @@ function settingsPage() {
       .st-nav-label { padding: 16px 16px 5px; font-size: 11px; color: var(--text-dim); }
       .st-nav-sep { height: 1px; background: var(--border); margin: 12px 14px; }
       .st-main { margin-left: 236px; padding: 28px 0 120px; }
-      .st-col { max-width: 672px; margin: 0 auto; padding: 0 24px; }
+      /* Same widening as the panel pages' .pn-col — Settings cards must
+         fill the window too, not sit in a narrow middle strip. */
+      .st-col { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
       section { scroll-margin-top: 20px; margin-bottom: 20px; }
       .card { background: var(--card); border-radius: 12px; padding: 4px 0 2px; }
       .card h2 { font-size: 15px; font-weight: 600; margin: 0; padding: 16px 20px 6px; }
@@ -1621,6 +1834,31 @@ function settingsPage() {
         });
       });
     })();
+
+    // ---------- auto-sync: settings changed in another window ----------
+    // Re-apply the current values so the page never shows a stale toggle,
+    // but skip the control the user is typing in — a change made elsewhere
+    // must not stomp an in-progress edit.
+    onStoreSync('settings', function () {
+      API.getSettings().then(function (s) {
+        s = s || {};
+        var activeId = document.activeElement ? document.activeElement.id : '';
+        if (activeId !== 'theme') document.getElementById('theme').value = s.theme === 'dark' ? 'dark' : 'light';
+        if (activeId !== 'showBookmarksBar') document.getElementById('showBookmarksBar').checked = !!s.showBookmarksBar;
+        if (activeId !== 'adBlockEnabled') document.getElementById('adBlockEnabled').checked = s.adBlockEnabled !== false;
+        if (activeId !== 'memorySaverEnabled') document.getElementById('memorySaverEnabled').checked = s.memorySaverEnabled === true;
+        if (activeId !== 'savePasswords') document.getElementById('savePasswords').checked = s.savePasswords !== false;
+        if (activeId !== 'autoFillPasswords') document.getElementById('autoFillPasswords').checked = s.autoFillPasswords !== false;
+        if (activeId !== 'homepage') document.getElementById('homepage').value = s.homepage || 'daybreak://newtab';
+        var wanted = s.searchEngine || 'google';
+        var radio = document.querySelector('input[name="searchEngine"][value="' + wanted + '"]');
+        if (radio && !radio.checked && document.activeElement !== radio) {
+          document.querySelectorAll('input[name="searchEngine"]').forEach(function (r2) { r2.checked = false; });
+          radio.checked = true;
+        }
+        document.body.classList.toggle('dark', s.theme === 'dark');
+      }).catch(function () {});
+    });
   `;
   return shell('Settings', body, script);
 }
@@ -1684,6 +1922,9 @@ function downloadsPage() {
     document.getElementById('clearBtn').addEventListener('click', function () {
       window.internalAPI.clearDownloads().then(render);
     });
+    // Auto-sync: a download started, progressed or finished anywhere shows
+    // up here immediately (progress polling keeps running on top of it).
+    onStoreSync('downloads', refresh);
   `;
   return panelShell({ title: 'Downloads', active: 'downloads', search: 'Search downloads', body: body, script: script });
 }
@@ -1696,29 +1937,172 @@ function downloadsPage() {
 function passwordsPage() {
   const body = `
     <style>
-      /* Page-scoped: saved-login rows are draggable to set the manual order
-         (the same order the page shows and the right-click fill menu uses).
-         Rows here hold no links, so no extra relay guards are needed. */
-      .pw-page-row { cursor: grab; }
-      .pw-page-row.row-dragging { opacity: 0.5; }
-      .drag-dots {
-        color: var(--text-dim); font-size: 12px; flex-shrink: 0;
-        cursor: grab; letter-spacing: -2px; padding-right: 2px;
-        user-select: none;
+      /* ---- Pass-style three-pane manager ----
+         Left: categories (All / Favorites / Logins / Secure notes / Pass
+         monitor / Generator / Trash). Middle: the item list for the active
+         category. Right: the full detail card for the selected item — the
+         same shape the major password managers use, built from the shared
+         panel tokens so theme and typography stay one system. */
+      .pwpro {
+        display: grid;
+        grid-template-columns: 210px minmax(240px, 330px) minmax(0, 1fr);
+        gap: 14px;
+        align-items: stretch;
+      }
+      .pwpro-side, .pwpro-listpane, .pwpro-detail {
+        background: var(--card); border-radius: 12px; min-height: 430px;
+      }
+      .pwpro-side { padding: 12px 10px; display: flex; flex-direction: column; gap: 10px; }
+      .pwpro-new { width: 100%; text-align: center; }
+      .pwpro-cats { display: flex; flex-direction: column; gap: 2px; }
+      .pcat {
+        display: flex; align-items: center; gap: 9px;
+        padding: 7px 10px; border-radius: 8px; font-size: 12.5px;
+        color: var(--text); cursor: pointer; border: none;
+        background: transparent; text-align: left; width: 100%;
+      }
+      .pcat:hover { background: var(--hover); }
+      .pcat.active {
+        background: color-mix(in srgb, var(--accent) 14%, transparent);
+        color: var(--accent); font-weight: 600;
+      }
+      .pcat.danger { color: var(--danger); }
+      .pcat svg { width: 15px; height: 15px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+      .pcat svg .f { fill: currentColor; stroke: none; }
+      .pcat-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .pcat-count { font-size: 10.5px; color: var(--text-dim); flex-shrink: 0; }
+      .pcat-sep { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); padding: 8px 10px 2px; }
+      .pwpro-side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 4px; }
+      .pwpro-side-foot button { text-align: center; }
+      .pwpro-listhead { display: flex; align-items: center; gap: 8px; padding: 14px 14px 8px; }
+      .pwpro-listtitle { font-size: 14px; font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .pwpro-items { padding: 0 8px 10px; overflow-y: auto; }
+      .pwrow {
+        display: flex; align-items: center; gap: 10px;
+        padding: 9px 10px; border-radius: 8px; cursor: pointer;
+      }
+      .pwrow:hover { background: var(--hover); }
+      .pwrow.sel { background: color-mix(in srgb, var(--accent) 13%, transparent); }
+      .pwrow.row-dragging { opacity: 0.5; }
+      .pw-avatar {
+        width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
+        object-fit: cover; display: inline-block;
+      }
+      .pw-avatar.pw-avatar-lg { width: 42px; height: 42px; }
+      span.pw-avatar {
+        color: #fff; font-size: 12px; font-weight: 600;
+        display: inline-flex; align-items: center; justify-content: center;
+      }
+      span.pw-avatar.pw-avatar-lg { font-size: 16px; }
+      #iconPreview { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; border: 1px solid var(--border); background: var(--hover); flex-shrink: 0; }
+      .pwrow-main { flex: 1; min-width: 0; }
+      .pwrow-title { font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .pwrow-sub { font-size: 11px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
+      .pw-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+      .pw-star { width: 13px; height: 13px; flex-shrink: 0; fill: var(--accent); stroke: none; }
+      .pw-meta { font-size: 10.5px; color: var(--text-dim); flex-shrink: 0; }
+      .pwmon-chips { display: flex; gap: 8px; padding: 0 14px 8px; flex-wrap: wrap; }
+      .pwmon-chip {
+        border: 1px solid var(--border); background: transparent; color: var(--text);
+        border-radius: 16px; padding: 4px 12px; font-size: 12px; cursor: pointer;
+      }
+      .pwmon-chip:hover { background: var(--hover); }
+      .pwmon-chip.active {
+        border-color: var(--accent); color: var(--accent);
+        background: color-mix(in srgb, var(--accent) 12%, transparent);
+      }
+      .pwmon-chip b { font-weight: 600; }
+      .pwpro-detail { padding: 18px; overflow-y: auto; }
+      .pw-empty-detail { color: var(--text-dim); font-size: 12.5px; text-align: center; padding: 150px 10px; }
+      .pw-detail-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+      .pw-detail-headtext { min-width: 0; }
+      .pw-detail-title { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .pw-detail-sub { font-size: 11.5px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+      .pw-field { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border); }
+      .pw-field.pw-field-top { align-items: flex-start; }
+      .pw-field-label { width: 86px; font-size: 11px; color: var(--text-dim); flex-shrink: 0; padding-top: 1px; }
+      .pw-field-value { flex: 1; min-width: 0; font-size: 13px; word-break: break-all; }
+      .pw-field-value.mono { font-family: ui-monospace, Consolas, Menlo, monospace; letter-spacing: .05em; }
+      .pw-strength-inline { font-size: 10.5px; margin-top: 2px; }
+      .pw-totp-bar { width: 42px; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; flex-shrink: 0; }
+      .pw-totp-fill { height: 100%; background: var(--accent); }
+      .pw-note-pre {
+        white-space: pre-wrap; word-break: break-word;
+        font: 12px/1.55 ui-monospace, Consolas, Menlo, monospace;
+        background: var(--hover); border-radius: 8px; padding: 12px; margin: 0;
+      }
+      .pw-meta-line { font-size: 11px; color: var(--text-dim); margin-top: 12px; }
+      .pw-detail-actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+      /* ---- generator ---- */
+      .pw-gen-ctl { padding: 4px 10px 14px; display: flex; flex-direction: column; gap: 10px; }
+      .pw-gen-row { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--text); }
+      .pw-gen-row label { flex: 1; min-width: 0; }
+      .pw-gen-out {
+        font-family: ui-monospace, Consolas, Menlo, monospace;
+        font-size: 16px; line-height: 1.5; background: var(--hover);
+        padding: 16px 14px; border-radius: 10px; word-break: break-all;
+        text-align: center; letter-spacing: .04em;
+      }
+      input[type="range"] { accent-color: var(--accent); flex: 1.4; }
+      input[type="checkbox"] { accent-color: var(--accent); }
+      /* ---- editor modal ---- */
+      .pw-ed-kind { display: flex; gap: 8px; margin-bottom: 12px; }
+      .pw-ed-kind button { flex: 1; }
+      .pw-ed-kind button.active { border-color: var(--accent); color: var(--accent); }
+      .pw-ed-label { font-size: 11px; color: var(--text-dim); margin-bottom: 4px; }
+      .pw-editor { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 18px; width: 430px; max-width: 92vw; max-height: 86vh; overflow-y: auto; box-shadow: 0 10px 34px rgba(0,0,0,.22); }
+      textarea {
+        width: 100%; min-height: 110px; padding: 8px 10px; border: 1px solid var(--border);
+        border-radius: 6px; background: var(--bg); color: var(--text);
+        font: 12.5px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;
+        outline: none; resize: vertical;
+      }
+      textarea:focus { border-color: var(--accent); }
+      .pw-gen-pop {
+        position: fixed; z-index: 60; background: var(--card); border: 1px solid var(--border);
+        border-radius: 10px; padding: 14px; width: 300px; box-shadow: 0 10px 34px rgba(0,0,0,.22);
+      }
+      .pw-gen-pop-title { font-size: 12px; font-weight: 600; margin-bottom: 10px; }
+      .pw-gen-pop .pw-gen-out { font-size: 13px; padding: 10px; }
+      @media (max-width: 980px) {
+        .pwpro { grid-template-columns: 1fr; }
+        .pwpro-side { flex-direction: row; flex-wrap: wrap; align-items: flex-start; }
+        .pwpro-cats { flex-direction: row; flex-wrap: wrap; flex: 1; }
+        .pcat { width: auto; }
+        .pcat-sep { width: 100%; padding-top: 2px; }
+        .pwpro-side-foot { margin-top: 0; flex-direction: row; }
+        .pwpro-detail { min-height: 300px; }
       }
     </style>
     <section class="p-card" data-filtergroup>
       <div class="p-head">
         <h2>Passwords</h2>
         <div class="p-actions">
-          <button class="secondary" id="addBtn">Add password</button>
           <button class="secondary" id="exportBtn">Export JSON</button>
           <button class="secondary" id="importBtn">Import JSON</button>
-          <button class="secondary danger-text" id="clearBtn">Delete all</button>
         </div>
       </div>
       <div class="p-lede pn-hide" id="warnBox">Password saving is unavailable because this system offers no encrypted credential storage. Existing entries still show, but new ones cannot be saved.</div>
-      <div id="list"><div class="empty">Loading…</div></div>
+      <div class="pwpro">
+        <aside class="pwpro-side">
+          <button class="action pwpro-new" id="newItemBtn">+ New item</button>
+          <nav class="pwpro-cats" id="pwCats" aria-label="Password categories"></nav>
+          <div class="pwpro-side-foot">
+            <button class="secondary danger-text" id="clearBtn">Delete all data</button>
+          </div>
+        </aside>
+        <div class="pwpro-listpane">
+          <div class="pwpro-listhead">
+            <div class="pwpro-listtitle" id="listTitle">All items</div>
+            <button class="secondary danger-text pn-hide" id="emptyTrashBtn">Empty trash</button>
+          </div>
+          <div class="pwmon-chips pn-hide" id="monChips"></div>
+          <div class="pwpro-items" id="pwList"><div class="empty">Loading&hellip;</div></div>
+        </div>
+        <div class="pwpro-detail" id="pwDetail">
+          <div class="pw-empty-detail">Select an item to see its details</div>
+        </div>
+      </div>
     </section>
     <section class="p-card" data-filtergroup>
       <div class="p-head"><h2>Never save</h2></div>
@@ -1728,211 +2112,897 @@ function passwordsPage() {
     <div class="empty pn-hide" id="pnNoResults">No matching rows</div>
 
     <div id="pwBackdrop" style="position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;z-index:50">
-      <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:18px;width:360px;max-width:90vw;box-shadow:0 10px 34px rgba(0,0,0,.22)">
-        <div id="pwEditorTitle" style="font-size:13.5px;font-weight:600;margin-bottom:12px">Add password</div>
-        <div style="font-size:11px;color:var(--text-dim);margin-bottom:4px">Site</div>
-        <input type="text" id="editOrigin" placeholder="https://example.com" spellcheck="false" style="width:100%;margin-bottom:10px">
-        <div style="font-size:11px;color:var(--text-dim);margin-bottom:4px">Username</div>
-        <input type="text" id="editUser" spellcheck="false" style="width:100%;margin-bottom:10px">
-        <div style="font-size:11px;color:var(--text-dim);margin-bottom:4px">Password</div>
-        <input type="text" id="editPass" spellcheck="false" style="width:100%;margin-bottom:14px">
-        <div style="display:flex;justify-content:flex-end;gap:8px">
+      <div class="pw-editor">
+        <div id="pwEditorTitle" style="font-size:13.5px;font-weight:600;margin-bottom:12px">New item</div>
+        <div class="pw-ed-kind" id="edKindRow">
+          <button class="secondary" id="edKindLogin" type="button">Login</button>
+          <button class="secondary" id="edKindNote" type="button">Secure note</button>
+        </div>
+        <div id="edLoginFields">
+          <div class="pw-ed-label">Label (optional)</div>
+          <input type="text" id="editName" spellcheck="false" style="width:100%;margin-bottom:10px">
+          <div class="pw-ed-label">Site</div>
+          <input type="text" id="editOrigin" placeholder="https://example.com" spellcheck="false" style="width:100%;margin-bottom:10px">
+          <div class="pw-ed-label">Username</div>
+          <input type="text" id="editUser" spellcheck="false" style="width:100%;margin-bottom:10px">
+          <div class="pw-ed-label">Password</div>
+          <div style="display:flex;gap:8px;margin-bottom:4px">
+            <input type="text" id="editPass" spellcheck="false" style="flex:1">
+            <button class="secondary" id="genBtn" type="button" title="Generate a strong password">&#10022; Generate</button>
+          </div>
+          <div class="pw-strength-inline" id="edStrength"></div>
+          <div class="pw-ed-label" style="margin-top:10px">2FA secret (base32 or otpauth:// URI &mdash; optional)</div>
+          <input type="text" id="editTotp" spellcheck="false" style="width:100%;margin-bottom:10px">
+        </div>
+        <div id="edNoteFields" style="display:none">
+          <div class="pw-ed-label">Name</div>
+          <input type="text" id="editNoteName" spellcheck="false" style="width:100%;margin-bottom:10px">
+        </div>
+        <div class="pw-ed-label">Note</div>
+        <textarea id="editNotes" placeholder="Anything you want to keep with this item &mdash; encrypted like the passwords"></textarea>
+        <div id="iconRow" style="display:none">
+          <div class="pw-ed-label" style="margin-top:12px">Picture &mdash; shown next to this login in the site's login popup (the site's favicon shows until you upload one)</div>
+          <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
+            <img id="iconPreview" alt="">
+            <button class="secondary" id="iconChoose">Choose image&#8230;</button>
+            <button class="secondary" id="iconRemove" style="display:none">Remove</button>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
           <button class="secondary" id="editCancel">Cancel</button>
           <button class="action" id="editSave">Save</button>
         </div>
       </div>
     </div>
+
+    <div id="genPop" class="pw-gen-pop" style="display:none">
+      <div class="pw-gen-pop-title">Password generator</div>
+      <div class="pw-gen-out mono" id="genPopOut">&hellip;</div>
+      <div class="pw-gen-row" style="margin-top:12px"><label for="genLen">Length <b id="genLenVal">20</b></label><input type="range" id="genLen" min="8" max="64" value="20"></div>
+      <div class="pw-gen-row"><label for="genUpper">Uppercase letters</label><input type="checkbox" id="genUpper" checked></div>
+      <div class="pw-gen-row"><label for="genDigits">Digits</label><input type="checkbox" id="genDigits" checked></div>
+      <div class="pw-gen-row"><label for="genSyms">Symbols</label><input type="checkbox" id="genSyms" checked></div>
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <button class="secondary" id="genRegen" style="flex:1">Generate</button>
+        <button class="action" id="genUse" style="flex:1">Use password</button>
+      </div>
+    </div>
   `;
   const script = `
-    var data = { available: true, items: [], neverSave: [] };
-    var revealed = {};
+    var data = { available: true, items: [], neverSave: [], health: { weakIds: [], reusedIds: [], oldIds: [] } };
+    var view = 'all';          // all | favorites | logins | notes | security | generator | trash
+    var monGroup = 'weak';     // active monitor group while view === 'security'
+    var selectedId = null;
+    var revealed = {};         // id -> true while the password is revealed
+    var noteShown = {};        // id -> true while the note text is revealed
     var editingId = null;
+    var editingKind = 'login';
+    var totpTimer = null;
+    var genOpts = { length: 20, upper: true, digits: true, symbols: true };
+    var genPassword = '';
+    var genStrength = 3;
+    var api = window.internalAPI;
 
-    function load() {
-      return window.internalAPI.getPasswords().then(function (d) {
-        data = d || data;
-        render();
+    var STRENGTH_LABELS = ['Very weak', 'Weak', 'Fair', 'Strong', 'Very strong'];
+    var STRENGTH_COLORS = ['#d93025', '#e8710a', '#f9ab00', '#188038', '#188038'];
+
+    // ---- category icons (static markup, same stroke language as the sidebar) ----
+    function svgIcon(name) {
+      var paths = {
+        all: '<rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect>',
+        star: '<path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"></path>',
+        key: '<circle cx="8" cy="15" r="4.5"></circle><path d="M11.2 11.8L20 3M15.5 7.5l3 3"></path>',
+        note: '<path d="M6 2.5h9l4 4v15H6z"></path><path d="M15 2.5v4h4M9 12.5h6M9 16.5h6"></path>',
+        shield: '<path d="M12 2.5l7.5 3v6c0 5-3.2 8.5-7.5 10-4.3-1.5-7.5-5-7.5-10v-6z"></path><path d="M9 12l2 2 4-4.5"></path>',
+        dice: '<rect x="3.5" y="3.5" width="17" height="17" rx="3"></rect><circle cx="8.3" cy="8.3" r="1.5" class="f"></circle><circle cx="15.7" cy="8.3" r="1.5" class="f"></circle><circle cx="8.3" cy="15.7" r="1.5" class="f"></circle><circle cx="15.7" cy="15.7" r="1.5" class="f"></circle>',
+        trash: '<path d="M4 6.5h16M9 6.5V4h6v2.5M6.5 6.5l1 14h9l1-14M10 10.5v6M14 10.5v6"></path>'
+      };
+      return '<svg viewBox="0 0 24 24" aria-hidden="true">' + (paths[name] || '') + '</svg>';
+    }
+
+    // ---- avatar chain: uploaded picture, then the site's own favicon,
+    // then a colored initial — the same rule the login dropdown uses.
+    function hueFor(str) {
+      var s = String(str || '');
+      var h = 0;
+      for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360;
+      return h;
+    }
+    function avatarHtml(it, size) {
+      var cls = 'pw-avatar' + (size ? ' pw-avatar-' + size : '');
+      if (it.icon) return '<img class="' + cls + '" src="' + escapeHtml(it.icon) + '" alt="">';
+      var host = it.kind === 'note' ? (it.name || '?') : String(it.host || it.origin || '?');
+      var letter = (host[0] || '?').toUpperCase();
+      var hue = hueFor(host);
+      if (it.favicon) {
+        return '<img class="' + cls + '" src="' + escapeHtml(it.favicon) + '" alt="" data-letter="' + escapeHtml(letter) + '" data-hue="' + hue + '">';
+      }
+      return '<span class="' + cls + '" style="background:hsl(' + hue + ',55%,45%)">' + escapeHtml(letter) + '</span>';
+    }
+    function wireAvatarFallbacks(scopeEl) {
+      (scopeEl || document).querySelectorAll('img.pw-avatar[data-letter]').forEach(function (img) {
+        img.addEventListener('error', function () {
+          var span = document.createElement('span');
+          span.className = img.className.indexOf('pw-avatar-lg') !== -1 ? 'pw-avatar pw-avatar-lg' : 'pw-avatar';
+          span.style.background = 'hsl(' + (img.getAttribute('data-hue') || '0') + ',55%,45%)';
+          span.textContent = img.getAttribute('data-letter') || '?';
+          if (img.parentNode) img.parentNode.replaceChild(span, img);
+        });
       });
+    }
+
+    function displayTitle(it) {
+      return it.name || (it.kind === 'note' ? 'Untitled note' : (it.host || it.username || it.origin || 'Untitled login'));
+    }
+    function fmtDate(ts) {
+      var d = Number(ts);
+      return d ? new Date(d).toLocaleDateString() : '';
+    }
+    function searchActive() {
+      var b = document.getElementById('pnSearch');
+      return !!(b && b.value.trim());
+    }
+    function liveItems() {
+      return (data.items || []).filter(function (it) { return !it.trashedAt; });
+    }
+    function monitorIds() {
+      var ids = {};
+      var h = data.health || {};
+      (h[monGroup + 'Ids'] || []).forEach(function (id) { ids[id] = true; });
+      return ids;
+    }
+    function monitorCount() {
+      var h = data.health || {};
+      var all = {};
+      ['weakIds', 'reusedIds', 'oldIds'].forEach(function (k) { (h[k] || []).forEach(function (id) { all[id] = true; }); });
+      return Object.keys(all).length;
+    }
+    function itemsInView() {
+      if (view === 'trash') return (data.items || []).filter(function (it) { return !!it.trashedAt; });
+      if (view === 'security') {
+        var ids = monitorIds();
+        return liveItems().filter(function (it) { return it.kind !== 'note' && ids[it.id]; });
+      }
+      var live = liveItems();
+      if (view === 'favorites') return live.filter(function (it) { return it.favorite; });
+      if (view === 'logins') return live.filter(function (it) { return it.kind !== 'note'; });
+      if (view === 'notes') return live.filter(function (it) { return it.kind === 'note'; });
+      return live;
+    }
+
+    var CATS = [
+      { key: 'all', label: 'All items', icon: 'all' },
+      { key: 'favorites', label: 'Favorites', icon: 'star' },
+      { sep: 'Categories' },
+      { key: 'logins', label: 'Logins', icon: 'key' },
+      { key: 'notes', label: 'Secure notes', icon: 'note' },
+      { sep: 'Tools' },
+      { key: 'security', label: 'Pass monitor', icon: 'shield' },
+      { key: 'generator', label: 'Generator', icon: 'dice' },
+      { sep: '' },
+      { key: 'trash', label: 'Trash', icon: 'trash', danger: true }
+    ];
+    function countFor(key) {
+      if (key === 'generator') return null;
+      if (key === 'security') return monitorCount();
+      if (key === 'all') return liveItems().length;
+      if (key === 'favorites') return liveItems().filter(function (it) { return it.favorite; }).length;
+      if (key === 'logins') return liveItems().filter(function (it) { return it.kind !== 'note'; }).length;
+      if (key === 'notes') return liveItems().filter(function (it) { return it.kind === 'note'; }).length;
+      if (key === 'trash') return (data.items || []).length - liveItems().length;
+      return null;
+    }
+    function renderCats() {
+      var el = document.getElementById('pwCats');
+      if (!el) return;
+      el.innerHTML = '';
+      CATS.forEach(function (c) {
+        if (c.sep !== undefined) {
+          if (!c.sep) return;
+          var s = document.createElement('div');
+          s.className = 'pcat-sep';
+          s.textContent = c.sep;
+          el.appendChild(s);
+          return;
+        }
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'pcat' + (view === c.key ? ' active' : '') + (c.danger ? ' danger' : '');
+        var n = countFor(c.key);
+        b.innerHTML = svgIcon(c.icon) +
+          '<span class="pcat-label">' + escapeHtml(c.label) + '</span>' +
+          (n !== null ? '<span class="pcat-count">' + n + '</span>' : '');
+        b.addEventListener('click', function () { switchView(c.key); });
+        el.appendChild(b);
+      });
+    }
+    function switchView(key) {
+      view = key;
+      selectedId = null;
+      render();
     }
 
     function render() {
       var warn = document.getElementById('warnBox');
       if (warn) warn.classList.toggle('pn-hide', !!data.available);
-
-      var el = document.getElementById('list');
-      var api = window.internalAPI;
-      if (!data.items.length) {
-        el.innerHTML = '<div class="empty">No saved passwords yet. Sign in on a website and Daybreak will offer to save it, or use "Add password" above.</div>';
-      } else {
-        el.innerHTML = data.items.map(function (it) {
-          var shown = revealed[it.id] !== undefined;
-          // Everything below is page-controlled (hosts and usernames come
-          // from websites) — escaped before it enters markup. The revealed
-          // password line starts empty and is filled with textContent after.
-          return '<div class="p-row pw-page-row" data-filter data-pw-id="' + escapeHtml(it.id) + '" draggable="true">' +
-            '<span class="drag-dots" title="Drag to reorder">&#8942;&#8942;</span>' +
-            '<div class="p-main">' +
-            '<div class="p-title">' + escapeHtml(it.host || it.origin) + '</div>' +
-            '<div class="p-sub">' + escapeHtml(it.username || 'No username') + ' \\u00b7 saved ' + escapeHtml(new Date(it.createdAt).toLocaleDateString()) + '</div>' +
-            '<div class="p-sub" data-pw="' + escapeHtml(it.id) + '">' + (shown ? '' : '\\u2022\\u2022\\u2022\\u2022\\u2022\\u2022\\u2022\\u2022') + '</div>' +
-            '</div>' +
-            '<button class="icon-btn" data-act="reveal" data-id="' + escapeHtml(it.id) + '">' + (shown ? 'Hide' : 'Show') + '</button>' +
-            '<button class="icon-btn" data-act="copy" data-id="' + escapeHtml(it.id) + '">Copy</button>' +
-            '<button class="icon-btn" data-act="edit" data-id="' + escapeHtml(it.id) + '">Edit</button>' +
-            '<button class="icon-btn" data-act="delete" data-id="' + escapeHtml(it.id) + '">Delete</button>' +
-            '</div>';
-        }).join('');
-        // Filling by matching attributes (not by building a selector out of
-        // the id) — an id from a hand-edited store can never turn into
-        // selector markup this way. The reveal result is checked for being a
-        // real, usable string: a non-string (or the "[object Object]"
-        // fingerprint of an older build's corruption) renders as nothing
-        // instead of showing the artifact.
-        el.querySelectorAll('[data-pw]').forEach(function (span) {
-          var id = span.getAttribute('data-pw');
-          if (revealed[id]) api.revealPassword(id).then(function (pw) {
-            span.textContent = (typeof pw === 'string' && pw !== '[object Object]') ? pw : '';
-          });
-        });
-        el.querySelectorAll('button[data-act]').forEach(function (btn) {
-          btn.addEventListener('click', function () { rowAction(btn.getAttribute('data-act'), btn.getAttribute('data-id')); });
-        });
-        // Drag-to-reorder: the drop sends the full new id order; entries are
-        // stored in that order, which is also the fill menu's offer order.
-        var dragEl = null;
-        el.querySelectorAll('.pw-page-row').forEach(function (row) {
-          row.addEventListener('dragstart', function (e) {
-            dragEl = row;
-            row.classList.add('row-dragging');
-            if (e.dataTransfer) {
-              e.dataTransfer.effectAllowed = 'move';
-              try { e.dataTransfer.setData('text/plain', ''); } catch (err) { /* reorder works without it */ }
-            }
-          });
-          row.addEventListener('dragend', function () {
-            if (!dragEl) return;
-            dragEl.classList.remove('row-dragging');
-            dragEl = null;
-            var ids = [];
-            el.querySelectorAll('.pw-page-row').forEach(function (r) { ids.push(r.getAttribute('data-pw-id')); });
-            api.reorderPasswords(ids).then(load);
-          });
-          row.addEventListener('dragover', function (e) {
-            if (!dragEl || dragEl === row) return;
-            e.preventDefault();
-            if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-            var r = row.getBoundingClientRect();
-            var before = e.clientY < r.top + r.height / 2;
-            if (before) el.insertBefore(dragEl, row);
-            else if (row.nextSibling !== dragEl) el.insertBefore(dragEl, row.nextSibling);
-          });
-        });
-      }
-
-      var blockedEl = document.getElementById('blockedList');
-      if (!data.neverSave.length) {
-        blockedEl.innerHTML = '<div class="empty">Nothing is on the never-save list</div>';
-      } else {
-        blockedEl.innerHTML = data.neverSave.map(function (h) {
-          return '<div class="p-row" data-filter><div class="p-main"><div class="p-title">' + escapeHtml(h) + '</div></div>' +
-            '<button class="icon-btn" data-host="' + escapeHtml(h) + '">Allow again</button></div>';
-        }).join('');
-        blockedEl.querySelectorAll('button[data-host]').forEach(function (btn) {
-          btn.addEventListener('click', function () {
-            window.internalAPI.unblockSite(btn.getAttribute('data-host')).then(function () {
-              showToast('Saving will be offered again on this site');
-              load();
-            });
-          });
-        });
-      }
-      panelFilter();
+      renderCats();
+      renderList();
+      renderDetail();
+      renderNeverSave();
     }
 
-    function rowAction(act, id) {
-      var api = window.internalAPI;
-      var item = data.items.find(function (x) { return x.id === id; });
+    // The never-save blocklist: a site on this list never raises the
+    // "Save password?" bar again; "Allow again" removes it from the list.
+    function renderNeverSave() {
+      var el = document.getElementById('blockedList');
+      if (!el) return;
+      if (!(data.neverSave || []).length) {
+        el.innerHTML = '<div class="empty">Nothing is on the never-save list</div>';
+        return;
+      }
+      el.innerHTML = data.neverSave.map(function (h) {
+        return '<div class="p-row" data-filter><div class="p-main"><div class="p-title">' + escapeHtml(h) + '</div></div>' +
+          '<button class="icon-btn" data-host="' + escapeHtml(h) + '">Allow again</button></div>';
+      }).join('');
+      el.querySelectorAll('button[data-host]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          api.unblockSite(btn.getAttribute('data-host')).then(function () {
+            showToast('Saving will be offered again on this site');
+            load();
+          });
+        });
+      });
+    }
+
+    var LIST_TITLES = {
+      all: 'All items', favorites: 'Favorites', logins: 'Logins',
+      notes: 'Secure notes', security: 'Pass monitor',
+      generator: 'Generator', trash: 'Trash'
+    };
+    var EMPTY_TEXTS = {
+      all: 'No saved items yet. Sign in on a website and Daybreak will offer to save it, or use "New item" on the left.',
+      favorites: 'No favorites yet. Open an item and use "Add to favorites".',
+      logins: 'No logins saved yet. Sign in on a website, or use "New item" on the left.',
+      notes: 'No secure notes yet. Use "New item" and pick "Secure note".',
+      security: 'Nothing to fix here — every login looks strong and unique.',
+      trash: 'The trash is empty.'
+    };
+    function renderList() {
+      var titleEl = document.getElementById('listTitle');
+      if (titleEl) titleEl.textContent = LIST_TITLES[view] || 'All items';
+      var emptyBtn = document.getElementById('emptyTrashBtn');
+      if (emptyBtn) emptyBtn.classList.toggle('pn-hide', !(view === 'trash' && itemsInView().length));
+      var chips = document.getElementById('monChips');
+      if (chips) {
+        if (view === 'security') { chips.classList.remove('pn-hide'); renderMonChips(); }
+        else chips.classList.add('pn-hide');
+      }
+      var el = document.getElementById('pwList');
+      if (!el) return;
+      if (view === 'generator') {
+        el.innerHTML = generatorControlsHtml();
+        wireGeneratorControls(el);
+        panelFilter();
+        return;
+      }
+      var rows = itemsInView();
+      if (!rows.length) {
+        el.innerHTML = '<div class="empty">' + escapeHtml(EMPTY_TEXTS[view] || 'Nothing here.') + '</div>';
+        panelFilter();
+        return;
+      }
+      el.innerHTML = rows.map(rowHtml).join('');
+      wireRows(el);
+      wireAvatarFallbacks(el);
+      panelFilter();
+    }
+    function rowHtml(it) {
+      var title = displayTitle(it);
+      var sub = it.kind === 'note' ? 'Secure note' : (it.username || '(no username)');
+      var strength = (it.strength != null) ? it.strength : 0;
+      var dot = (it.kind !== 'note' && !it.trashedAt)
+        ? '<span class="pw-dot" title="' + escapeHtml(STRENGTH_LABELS[strength]) + ' password" style="background:' + STRENGTH_COLORS[strength] + '"></span>'
+        : '';
+      var star = it.favorite ? '<svg class="pw-star" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"></path></svg>' : '';
+      var meta = it.trashedAt ? '<span class="pw-meta">In trash</span>' : '';
+      return '<div class="pwrow' + (it.id === selectedId ? ' sel' : '') + '" data-id="' + escapeHtml(it.id) + '" data-filter>' +
+        avatarHtml(it) +
+        '<div class="pwrow-main"><div class="pwrow-title">' + escapeHtml(title) + '</div>' +
+        '<div class="pwrow-sub">' + escapeHtml(sub) + '</div></div>' +
+        star + dot + meta +
+        '</div>';
+    }
+    function wireRows(el) {
+      el.querySelectorAll('.pwrow').forEach(function (row) {
+        row.addEventListener('click', function () { selectItem(row.getAttribute('data-id')); });
+      });
+      // Drag-to-reorder only in the plain "All items" view with no sidebar
+      // search text: a filtered or category view shows a subset, and
+      // committing a subset order would push every hidden item to the end
+      // of the stored order (the same rule the bookmarks manager uses).
+      if (view !== 'all' || searchActive()) return;
+      var dragEl = null;
+      el.querySelectorAll('.pwrow').forEach(function (row) {
+        row.draggable = true;
+        row.addEventListener('dragstart', function (e) {
+          dragEl = row;
+          row.classList.add('row-dragging');
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'move';
+            try { e.dataTransfer.setData('text/plain', ''); } catch (err) { /* reorder works without it */ }
+            try { e.dataTransfer.setData('application/x-daybreak-reorder', '1'); } catch (err2) { /* optional marker */ }
+          }
+        });
+        row.addEventListener('dragend', function () {
+          if (!dragEl) return;
+          dragEl.classList.remove('row-dragging');
+          dragEl = null;
+          if (!reorderableList(el)) { load(); return; }
+          var ids = [];
+          el.querySelectorAll('.pwrow').forEach(function (r) { ids.push(r.getAttribute('data-id')); });
+          api.reorderPasswords(ids).then(load);
+        });
+        row.addEventListener('dragover', function (e) {
+          if (!dragEl || dragEl === row) return;
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+          var r = row.getBoundingClientRect();
+          var before = e.clientY < r.top + r.height / 2;
+          if (before) el.insertBefore(dragEl, row);
+          else if (row.nextSibling !== dragEl) el.insertBefore(dragEl, row.nextSibling);
+        });
+      });
+    }
+    function reorderableList(el) {
+      // The list the drag started in must still be the full, unfiltered
+      // "All items" set — a store sync mid-drag may have switched views.
+      return view === 'all' && !searchActive() &&
+        el.querySelectorAll('.pwrow').length === liveItems().length;
+    }
+    function renderMonChips() {
+      var el = document.getElementById('monChips');
+      if (!el) return;
+      var h = data.health || {};
+      var groups = [['weak', 'Weak'], ['reused', 'Reused'], ['old', 'Old passwords']];
+      el.innerHTML = groups.map(function (g) {
+        var n = (h[g[0] + 'Ids'] || []).length;
+        return '<button type="button" class="pwmon-chip' + (monGroup === g[0] ? ' active' : '') + '" data-group="' + g[0] + '">' + escapeHtml(g[1]) + ' <b>' + n + '</b></button>';
+      }).join('');
+      el.querySelectorAll('button[data-group]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          monGroup = btn.getAttribute('data-group');
+          selectedId = null;
+          render();
+        });
+      });
+    }
+
+    function selectItem(id) {
+      selectedId = id;
+      renderList();
+      renderDetail();
+    }
+
+    // ---- detail pane ----
+    function renderDetail() {
+      stopTotp();
+      var el = document.getElementById('pwDetail');
+      if (!el) return;
+      if (view === 'generator') { renderGeneratorDetail(el); return; }
+      var it = (data.items || []).find(function (x) { return x.id === selectedId; });
+      if (!it) {
+        el.innerHTML = '<div class="pw-empty-detail">Select an item to see its details</div>';
+        return;
+      }
+      if (it.kind === 'note') renderNoteDetail(el, it); else renderLoginDetail(el, it);
+    }
+    function detailHeadHtml(it) {
+      var sub = it.kind === 'note'
+        ? 'Secure note'
+        : ((it.host || it.origin || 'No site saved') + (it.trashedAt ? ' · In trash' : ''));
+      return '<div class="pw-detail-head">' + avatarHtml(it, 'lg') +
+        '<div class="pw-detail-headtext">' +
+        '<div class="pw-detail-title">' + escapeHtml(displayTitle(it)) + '</div>' +
+        '<div class="pw-detail-sub">' + escapeHtml(sub) + '</div>' +
+        '</div></div>';
+    }
+    function metaLineHtml(it) {
+      var parts = ['Saved ' + fmtDate(it.createdAt), 'Updated ' + fmtDate(it.updatedAt)];
+      if (it.trashedAt) parts.push('In trash since ' + fmtDate(it.trashedAt));
+      return '<div class="pw-meta-line">' + escapeHtml(parts.join(' · ')) + '</div>';
+    }
+    function actionsHtml(it) {
+      if (it.trashedAt) {
+        return '<div class="pw-detail-actions">' +
+          '<button class="action" data-act="restore">Restore</button>' +
+          '<button class="secondary danger-text" data-act="delete-forever">Delete forever</button>' +
+          '</div>';
+      }
+      return '<div class="pw-detail-actions">' +
+        '<button class="action" data-act="edit">Edit</button>' +
+        '<button class="secondary" data-act="fav">' + (it.favorite ? 'Remove favorite' : 'Add to favorites') + '</button>' +
+        '<button class="secondary danger-text" data-act="trash">Move to trash</button>' +
+        '</div>';
+    }
+    function renderLoginDetail(el, it) {
+      var shown = !!revealed[it.id];
+      var strength = (it.strength != null) ? it.strength : 0;
+      var html = detailHeadHtml(it);
+      html += '<div class="pw-field"><div class="pw-field-label">Username</div>' +
+        '<div class="pw-field-value">' + escapeHtml(it.username || '—') + '</div>' +
+        '<button class="icon-btn" data-act="copy-user">Copy</button></div>';
+      html += '<div class="pw-field"><div class="pw-field-label">Password</div>' +
+        '<div class="pw-field-value"><div class="mono" id="pwVal" data-id="' + escapeHtml(it.id) + '">' + (shown ? '' : '&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;') + '</div>' +
+        '<div class="pw-strength-inline" style="color:' + STRENGTH_COLORS[strength] + '">' + (it.hasPassword ? escapeHtml(STRENGTH_LABELS[strength]) : 'No password stored') + '</div></div>' +
+        (it.hasPassword ? '<button class="icon-btn" data-act="reveal">' + (shown ? 'Hide' : 'Show') + '</button>' +
+        '<button class="icon-btn" data-act="copy-pass">Copy</button>' : '') +
+        '</div>';
+      if (it.origin) {
+        html += '<div class="pw-field"><div class="pw-field-label">Website</div>' +
+          '<div class="pw-field-value">' + escapeHtml(it.host || it.origin) + '</div>' +
+          '<button class="icon-btn" data-act="open-site">Open</button></div>';
+      }
+      if (it.hasTotp) {
+        html += '<div class="pw-field"><div class="pw-field-label">2FA code</div>' +
+          '<div class="pw-field-value mono" id="totpValue">&#8230;</div>' +
+          '<div class="pw-totp-bar"><div class="pw-totp-fill" id="totpBar"></div></div>' +
+          '<button class="icon-btn" data-act="copy-totp">Copy</button></div>';
+      }
+      if (it.hasNotes) {
+        html += '<div class="pw-field pw-field-top"><div class="pw-field-label">Note</div>' +
+          '<div class="pw-field-value" id="noteVal">' + (noteShown[it.id] ? '' : 'Hidden') + '</div>' +
+          '<button class="icon-btn" data-act="toggle-note">' + (noteShown[it.id] ? 'Hide' : 'Show') + '</button></div>';
+      }
+      html += metaLineHtml(it) + actionsHtml(it);
+      el.innerHTML = html;
+      wireDetail(el, it);
+      if (shown) fillRevealed(it.id);
+      if (it.hasNotes && noteShown[it.id]) fillNote(it.id);
+      if (it.hasTotp && !it.trashedAt) startTotp(it.id);
+    }
+    function renderNoteDetail(el, it) {
+      var html = detailHeadHtml(it);
+      html += '<div class="pw-note-pre" id="noteVal">Loading&#8230;</div>';
+      html += metaLineHtml(it) + actionsHtml(it);
+      el.innerHTML = html;
+      wireDetail(el, it);
+      // A secure note IS its own content, so the detail view shows it
+      // decrypted right away — same contract as the big password managers.
+      api.revealNotes(it.id).then(function (t) {
+        var span = document.getElementById('noteVal');
+        if (span) span.textContent = (typeof t === 'string' && t) ? t : '(empty note)';
+      }).catch(function () {
+        var span = document.getElementById('noteVal');
+        if (span) span.textContent = '';
+      });
+    }
+    function wireDetail(el, it) {
+      el.querySelectorAll('button[data-act]').forEach(function (btn) {
+        btn.addEventListener('click', function () { detailAction(btn.getAttribute('data-act'), it.id); });
+      });
+    }
+    function detailAction(act, id) {
+      var it = (data.items || []).find(function (x) { return x.id === id; });
+      if (!it) return;
       if (act === 'reveal') {
-        if (revealed[id] !== undefined) { delete revealed[id]; render(); return; }
-        revealed[id] = true;
-        render();
-      } else if (act === 'copy') {
+        if (revealed[id]) delete revealed[id]; else revealed[id] = true;
+        renderDetail();
+      } else if (act === 'copy-pass') {
         api.copyPassword(id).then(function () { showToast('Password copied to the clipboard'); });
+      } else if (act === 'copy-user') {
+        copyText(it.username || '');
+      } else if (act === 'copy-totp') {
+        api.totpCode(id).then(function (res) {
+          if (res && res.code) copyText(res.code);
+        });
+      } else if (act === 'open-site') {
+        if (it.origin) api.openInTab(it.origin);
+      } else if (act === 'toggle-note') {
+        if (noteShown[id]) delete noteShown[id]; else noteShown[id] = true;
+        renderDetail();
       } else if (act === 'edit') {
-        if (item) openEditor(item);
-      } else if (act === 'delete') {
-        if (!item) return;
-        if (!window.confirm('Delete the saved password for ' + (item.host || item.origin) + '?')) return;
+        openEditor(it);
+      } else if (act === 'fav') {
+        api.updatePassword(id, { favorite: !it.favorite }).then(load);
+      } else if (act === 'trash') {
+        api.trashPassword(id).then(function () {
+          showToast('Moved to trash');
+          selectedId = null;
+          load();
+        });
+      } else if (act === 'restore') {
+        api.restorePassword(id).then(function () { showToast('Restored'); load(); });
+      } else if (act === 'delete-forever') {
+        if (!window.confirm('Delete this item forever? This cannot be undone.')) return;
         api.deletePassword(id).then(function () {
-          showToast('Password deleted');
-          delete revealed[id];
+          showToast('Deleted forever');
+          selectedId = null;
           load();
         });
       }
     }
+    function fillRevealed(id) {
+      api.revealPassword(id).then(function (pw) {
+        var span = document.getElementById('pwVal');
+        if (span && span.getAttribute('data-id') === id) {
+          span.textContent = (typeof pw === 'string' && pw !== '[object Object]') ? pw : '';
+        }
+      });
+    }
+    function fillNote(id) {
+      api.revealNotes(id).then(function (t) {
+        var span = document.getElementById('noteVal');
+        if (span && typeof t === 'string') span.textContent = t;
+      });
+    }
+    function copyText(t) {
+      var val = String(t == null ? '' : t);
+      if (!val) { showToast('Nothing to copy'); return; }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(val).then(function () { showToast('Copied to the clipboard'); }, function () { fallbackCopy(val); });
+        return;
+      }
+      fallbackCopy(val);
+    }
+    function fallbackCopy(val) {
+      var ta = document.createElement('textarea');
+      ta.value = val;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); showToast('Copied to the clipboard'); } catch (e) { /* best effort */ }
+      document.body.removeChild(ta);
+    }
 
-    // ---- add / edit dialog (same conventions as the tile editor) ----
+    // ---- live 2FA code (polls once a second while the detail shows the item) ----
+    function stopTotp() {
+      if (totpTimer) { clearInterval(totpTimer); totpTimer = null; }
+    }
+    function startTotp(id) {
+      stopTotp();
+      var tick = function () {
+        api.totpCode(id).then(function (res) {
+          var codeEl = document.getElementById('totpValue');
+          if (!codeEl) { stopTotp(); return; }
+          if (res && res.code) {
+            codeEl.textContent = String(res.code).replace(/^(.{3})/, '$1 ');
+            var bar = document.getElementById('totpBar');
+            if (bar && res.period) bar.style.width = Math.round((res.remaining / res.period) * 100) + '%';
+          }
+        }).catch(function () { /* keep the last code on a failed poll */ });
+      };
+      tick();
+      totpTimer = setInterval(tick, 1000);
+    }
+
+    // ---- generator ----
+    function generatorControlsHtml() {
+      return '<div class="pw-gen-ctl">' +
+        '<div class="pw-gen-row"><label for="genLenCtl">Length <b id="genLenVal">' + genOpts.length + '</b></label>' +
+        '<input type="range" id="genLenCtl" min="8" max="64" value="' + genOpts.length + '"></div>' +
+        '<div class="pw-gen-row"><label for="genUpperCtl">Uppercase letters</label>' +
+        '<input type="checkbox" id="genUpperCtl"' + (genOpts.upper ? ' checked' : '') + '></div>' +
+        '<div class="pw-gen-row"><label for="genDigitsCtl">Digits</label>' +
+        '<input type="checkbox" id="genDigitsCtl"' + (genOpts.digits ? ' checked' : '') + '></div>' +
+        '<div class="pw-gen-row"><label for="genSymsCtl">Symbols</label>' +
+        '<input type="checkbox" id="genSymsCtl"' + (genOpts.symbols ? ' checked' : '') + '></div>' +
+        '<div class="p-lede" style="padding:0">The generated password appears on the right. "Use in new login" opens the editor with it filled in.</div>' +
+        '</div>';
+    }
+    function wireGeneratorControls(el) {
+      var len = el.querySelector('#genLenCtl');
+      var lenVal = el.querySelector('#genLenVal');
+      if (len) {
+        len.addEventListener('input', function () {
+          genOpts.length = Number(len.value) || 20;
+          if (lenVal) lenVal.textContent = String(genOpts.length);
+          syncGenPopControls();
+          regen();
+        });
+      }
+      [['genUpperCtl', 'upper'], ['genDigitsCtl', 'digits'], ['genSymsCtl', 'symbols']].forEach(function (pair) {
+        var box = el.querySelector('#' + pair[0]);
+        if (box) {
+          box.addEventListener('change', function () {
+            genOpts[pair[1]] = !!box.checked;
+            syncGenPopControls();
+            regen();
+          });
+        }
+      });
+    }
+    function renderGeneratorDetail(el) {
+      if (!genPassword) regen();
+      var strength = genStrength != null ? genStrength : 3;
+      el.innerHTML =
+        '<div class="pw-detail-head"><span class="pw-avatar pw-avatar-lg" style="background:var(--accent)">' + '&#10022;' + '</span>' +
+        '<div class="pw-detail-headtext"><div class="pw-detail-title">Password generator</div>' +
+        '<div class="pw-detail-sub">Random, generated on this device with crypto-grade randomness</div></div></div>' +
+        '<div class="pw-gen-out" id="genOut">' + escapeHtml(genPassword || '\u2026') + '</div>' +
+        '<div class="pw-strength-inline" id="genStrength" style="color:' + STRENGTH_COLORS[strength] + ';margin-top:8px">' + escapeHtml(STRENGTH_LABELS[strength]) + '</div>' +
+        '<div class="pw-detail-actions">' +
+        '<button class="action" data-gact="regen">Generate</button>' +
+        '<button class="secondary" data-gact="copy">Copy</button>' +
+        '<button class="secondary" data-gact="use">Use in new login</button>' +
+        '</div>';
+      el.querySelectorAll('button[data-gact]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var act = btn.getAttribute('data-gact');
+          if (act === 'regen') regen();
+          else if (act === 'copy') copyText(genPassword);
+          else if (act === 'use') openEditor(null, genPassword);
+        });
+      });
+    }
+    function regen() {
+      api.generatePassword(genOpts).then(function (res) {
+        if (!res || typeof res.password !== 'string') return;
+        genPassword = res.password;
+        genStrength = res.strength != null ? res.strength : 3;
+        var out = document.getElementById('genOut');
+        if (out) out.textContent = genPassword;
+        var st = document.getElementById('genStrength');
+        if (st) {
+          st.textContent = STRENGTH_LABELS[genStrength];
+          st.style.color = STRENGTH_COLORS[genStrength];
+        }
+        var pout = document.getElementById('genPopOut');
+        if (pout) pout.textContent = genPassword;
+      }).catch(function () { /* generator unavailable — leave the placeholder */ });
+    }
+
+    // ---- editor dialog ----
     var backdrop = document.getElementById('pwBackdrop');
-    function closeEditor() { backdrop.style.display = 'none'; editingId = null; }
-    function openEditor(item) {
+    function closeEditor() {
+      backdrop.style.display = 'none';
+      editingId = null;
+      closeGenPop();
+    }
+    function syncKindRow() {
+      var login = editingKind === 'login';
+      document.getElementById('edKindLogin').classList.toggle('active', login);
+      document.getElementById('edKindNote').classList.toggle('active', !login);
+      document.getElementById('edLoginFields').style.display = login ? 'block' : 'none';
+      document.getElementById('edNoteFields').style.display = login ? 'none' : 'block';
+    }
+    // A local copy of the main-process strength scorer, for the live meter
+    // under the editor's password field — same thresholds, same penalties,
+    // no IPC needed while typing.
+    var COMMON_PASSWORDS = ['password', 'password1', 'password123', '123456', '1234567', '12345678', '123456789', '1234567890', 'qwerty', 'qwerty123', 'abc123', 'iloveyou', 'admin', 'admin123', 'welcome', 'welcome1', 'monkey', 'letmein', 'dragon', 'sunshine', 'princess', 'football', 'baseball', 'shadow', 'michael', 'ninja', 'mustang', 'superman', 'trustno1', 'hello123', '111111', '000000', '123123', '123321', '654321', '1q2w3e4r', 'zaq12wsx'];
+    function scorePassword(pw) {
+      var s = String(pw || '');
+      if (!s) return null;
+      var low = s.toLowerCase();
+      if (COMMON_PASSWORDS.indexOf(low) !== -1) return 0;
+      var classes = 0;
+      if (/[a-z]/.test(s)) classes++;
+      if (/[A-Z]/.test(s)) classes++;
+      if (/[0-9]/.test(s)) classes++;
+      if (/[^A-Za-z0-9]/.test(s)) classes++;
+      var poolSize = { 1: 26, 2: 52, 3: 62, 4: 90 }[classes] || 26;
+      var entropy = s.length * Math.log2(poolSize);
+      if (/^(.)\\1+$/.test(s)) entropy = Math.min(entropy, 6);
+      if (/(?:0123|1234|2345|3456|4567|5678|6789|abcd|bcde|cdef|qwer|asdf|zxcv)/i.test(s)) entropy -= 14;
+      if (/(.)\\1{2,}/.test(s)) entropy -= 10;
+      if (/^[0-9]+$/.test(s) && s.length < 12) entropy = Math.min(entropy, 18);
+      if (entropy < 28) return 0;
+      if (entropy < 40) return 1;
+      if (entropy < 56) return 2;
+      if (entropy < 76) return 3;
+      return 4;
+    }
+    function updateEdStrength() {
+      var el = document.getElementById('edStrength');
+      if (!el) return;
+      var score = scorePassword(document.getElementById('editPass').value);
+      if (score === null) { el.textContent = ''; return; }
+      el.textContent = STRENGTH_LABELS[score] + ' password';
+      el.style.color = STRENGTH_COLORS[score];
+    }
+    function syncIconControls(item) {
+      var row = document.getElementById('iconRow');
+      var prev = document.getElementById('iconPreview');
+      var removeBtn = document.getElementById('iconRemove');
+      if (!row) return;
+      // Editing only: a picture belongs to a saved entry, so the New dialog
+      // hides the section entirely.
+      if (!item || item.kind === 'note') { row.style.display = 'none'; prev.removeAttribute('src'); removeBtn.style.display = 'none'; return; }
+      row.style.display = 'block';
+      if (item.icon) { prev.src = item.icon; removeBtn.style.display = ''; }
+      else if (item.favicon) { prev.src = item.favicon; removeBtn.style.display = 'none'; }
+      else { prev.removeAttribute('src'); removeBtn.style.display = 'none'; }
+    }
+    function openEditor(item, presetPassword) {
       editingId = item ? item.id : null;
-      document.getElementById('pwEditorTitle').textContent = item ? 'Edit password' : 'Add password';
-      document.getElementById('editOrigin').value = item ? (item.origin || item.host || '') : '';
-      document.getElementById('editOrigin').disabled = !!item;
+      editingKind = item ? (item.kind === 'note' ? 'note' : 'login') : (view === 'notes' ? 'note' : 'login');
+      document.getElementById('pwEditorTitle').textContent = item ? 'Edit item' : 'New item';
+      document.getElementById('edKindRow').style.display = item ? 'none' : 'flex';
+      syncKindRow();
+      document.getElementById('editName').value = item ? (item.name || '') : '';
+      document.getElementById('editOrigin').value = item ? (item.origin || '') : '';
       document.getElementById('editUser').value = item ? (item.username || '') : '';
-      document.getElementById('editPass').value = '';
-      document.getElementById('editPass').placeholder = item ? 'Type the new password to replace the stored one' : '';
+      var passEl = document.getElementById('editPass');
+      passEl.value = presetPassword || '';
+      passEl.placeholder = item ? 'Type a new password to replace the stored one' : '';
+      var totpEl = document.getElementById('editTotp');
+      totpEl.value = '';
+      totpEl.placeholder = item ? 'Leave empty to keep the stored seed' : 'e.g. JBSWY3DPEHPK3PXP or an otpauth:// URI';
+      document.getElementById('editNoteName').value = item ? (item.name || '') : '';
+      var notesEl = document.getElementById('editNotes');
+      notesEl.value = '';
+      notesEl.placeholder = item ? 'Loading the stored note\u2026' : 'Anything you want to keep with this item — encrypted like the passwords';
+      updateEdStrength();
+      syncIconControls(item);
       backdrop.style.display = 'flex';
       (item ? document.getElementById('editUser') : document.getElementById('editOrigin')).focus();
+      if (item && item.hasNotes) {
+        api.revealNotes(item.id).then(function (t) {
+          if (editingId === item.id) notesEl.value = typeof t === 'string' ? t : '';
+        }).catch(function () { /* leave the field empty */ });
+      }
     }
     function saveEditor() {
-      var origin = document.getElementById('editOrigin').value.trim();
-      var username = document.getElementById('editUser').value;
-      var password = document.getElementById('editPass').value;
-      var wasEdit = !!editingId;
+      var notes = document.getElementById('editNotes').value;
       var call;
-      if (wasEdit) {
-        if (!password) { showToast('Type the password first'); return; }
-        call = window.internalAPI.updatePassword(editingId, { username: username, password: password });
+      if (editingKind === 'login') {
+        var name = document.getElementById('editName').value.trim();
+        var origin = document.getElementById('editOrigin').value.trim();
+        var username = document.getElementById('editUser').value;
+        var password = document.getElementById('editPass').value;
+        var totp = document.getElementById('editTotp').value;
+        if (!editingId && !origin) { showToast('The site is required'); return; }
+        if (editingId) {
+          var patch = { name: name, username: username, notes: notes };
+          if (password) patch.password = password;
+          if (totp.trim()) patch.totp = totp;
+          if (origin) patch.origin = origin;
+          call = api.updatePassword(editingId, patch);
+        } else {
+          call = api.addPassword({ kind: 'login', name: name, origin: origin, username: username, password: password, notes: notes, totp: totp });
+        }
       } else {
-        if (!origin) { showToast('The site is required'); return; }
-        if (!password) { showToast('The password is required'); return; }
-        call = window.internalAPI.addPassword({ origin: origin, username: username, password: password });
+        var noteName = document.getElementById('editNoteName').value.trim();
+        if (!editingId && !noteName) { showToast('Give the note a name'); return; }
+        if (editingId) {
+          call = api.updatePassword(editingId, { name: noteName, notes: notes });
+        } else {
+          call = api.addPassword({ kind: 'note', name: noteName, notes: notes });
+        }
       }
       call.then(function (res) {
-        if (res && res.ok === false) { showToast(res.error || 'Could not save the password'); return; }
+        if (res && res.ok === false) { showToast(res.error || 'Could not save the item'); return; }
+        var wasEdit = !!editingId;
         closeEditor();
-        showToast(wasEdit ? 'Password updated' : 'Password saved');
+        showToast(wasEdit ? 'Item updated' : 'Item saved');
         load();
       });
     }
 
-    document.getElementById('addBtn').addEventListener('click', function () { openEditor(null); });
+    // ---- generator popover (inside the editor) ----
+    var genPop = document.getElementById('genPop');
+    function closeGenPop() { if (genPop) genPop.style.display = 'none'; }
+    function syncGenPopControls() {
+      if (!genPop) return;
+      var len = document.getElementById('genLen');
+      if (len) { len.value = String(genOpts.length); document.getElementById('genLenVal').textContent = String(genOpts.length); }
+      var up = document.getElementById('genUpper'); if (up) up.checked = !!genOpts.upper;
+      var dg = document.getElementById('genDigits'); if (dg) dg.checked = !!genOpts.digits;
+      var sy = document.getElementById('genSyms'); if (sy) sy.checked = !!genOpts.symbols;
+    }
+    function openGenPop() {
+      if (!genPop) return;
+      var btn = document.getElementById('genBtn');
+      var r = btn.getBoundingClientRect();
+      genPop.style.display = 'block';
+      var pr = genPop.getBoundingClientRect();
+      genPop.style.left = Math.max(10, Math.min(r.left, window.innerWidth - pr.width - 10)) + 'px';
+      genPop.style.top = Math.max(10, Math.min(r.bottom + 6, window.innerHeight - pr.height - 10)) + 'px';
+      syncGenPopControls();
+      if (!genPassword) regen();
+    }
+    document.getElementById('genBtn').addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (genPop.style.display === 'block') closeGenPop(); else openGenPop();
+    });
+    document.getElementById('genLen').addEventListener('input', function () {
+      genOpts.length = Number(this.value) || 20;
+      document.getElementById('genLenVal').textContent = String(genOpts.length);
+      var ctl = document.getElementById('genLenCtl');
+      if (ctl) ctl.value = String(genOpts.length);
+      regen();
+    });
+    [['genUpper', 'upper'], ['genDigits', 'digits'], ['genSyms', 'symbols']].forEach(function (pair) {
+      document.getElementById(pair[0]).addEventListener('change', function () {
+        genOpts[pair[1]] = !!this.checked;
+        syncGenPopControls();
+        regen();
+      });
+    });
+    document.getElementById('genRegen').addEventListener('click', function () { regen(); });
+    document.getElementById('genUse').addEventListener('click', function () {
+      document.getElementById('editPass').value = genPassword || '';
+      updateEdStrength();
+      closeGenPop();
+    });
+    document.addEventListener('mousedown', function (e) {
+      if (!genPop || genPop.style.display !== 'block') return;
+      if (genPop.contains(e.target) || e.target === document.getElementById('genBtn')) return;
+      closeGenPop();
+    });
+
+    // ---- data load + top-level wiring ----
+    function load() {
+      return api.getPasswords().then(function (d) {
+        data = d || data;
+        if (selectedId && !(data.items || []).some(function (x) { return x.id === selectedId; })) selectedId = null;
+        render();
+      });
+    }
+
+    document.getElementById('newItemBtn').addEventListener('click', function () { openEditor(null); });
+    document.getElementById('emptyTrashBtn').addEventListener('click', function () {
+      if (!window.confirm('Permanently delete everything in the trash? This cannot be undone.')) return;
+      api.emptyTrash().then(function () {
+        showToast('Trash emptied');
+        selectedId = null;
+        load();
+      });
+    });
+    document.getElementById('clearBtn').addEventListener('click', function () {
+      if (!(data.items || []).length) return;
+      if (!window.confirm('Delete every saved item — logins, secure notes, 2FA seeds and the trash? This cannot be undone.')) return;
+      selectedId = null;
+      api.clearPasswords().then(function () {
+        showToast('All saved items deleted');
+        load();
+      });
+    });
     document.getElementById('exportBtn').addEventListener('click', function () {
-      if (!data.items.length) { showToast('No saved passwords to export'); return; }
+      if (!(data.items || []).length) { showToast('No saved items to export'); return; }
       // The one export that leaves the app with readable secrets — always
       // behind this explicit warning, and the file carries the same note.
-      if (!window.confirm('Export ' + data.items.length + ' password' + (data.items.length === 1 ? '' : 's') + '?\\n\\nThe file is written UNENCRYPTED — anyone who can read it can read your passwords. Keep it somewhere safe and delete it after importing.')) return;
-      window.internalAPI.exportData('passwords').then(function (res) {
-        if (res && res.ok) showToast('Exported ' + res.count + ' password' + (res.count === 1 ? '' : 's') + ' to ' + basename(res.path));
+      if (!window.confirm('Export ' + data.items.length + ' item' + (data.items.length === 1 ? '' : 's') + '?\\n\\nThe file is written UNENCRYPTED — anyone who can read it can read your passwords, 2FA seeds and secure notes. Keep it somewhere safe and delete it after importing.')) return;
+      api.exportData('passwords').then(function (res) {
+        if (res && res.ok) showToast('Exported ' + res.count + ' item' + (res.count === 1 ? '' : 's') + ' to ' + basename(res.path));
         else if (res && !res.canceled) showToast(res.error || 'Export failed');
       });
     });
     document.getElementById('importBtn').addEventListener('click', function () {
-      window.internalAPI.importData('passwords').then(function (res) {
+      api.importData('passwords').then(function (res) {
         if (res && res.ok) {
-          showToast('Imported ' + res.imported + ' password' + (res.imported === 1 ? '' : 's') + (res.skipped ? ' (' + res.skipped + ' skipped)' : ''));
+          showToast('Imported ' + res.imported + ' item' + (res.imported === 1 ? '' : 's') + (res.skipped ? ' (' + res.skipped + ' skipped)' : ''));
           load();
         } else if (res && !res.canceled) showToast(res.error || 'Import failed');
       });
     });
-    document.getElementById('clearBtn').addEventListener('click', function () {
-      if (!data.items.length) return;
-      if (!window.confirm('Delete every saved password? This cannot be undone.')) return;
-      revealed = {};
-      window.internalAPI.clearPasswords().then(function () {
-        showToast('All saved passwords deleted');
-        load();
+
+    document.getElementById('edKindLogin').addEventListener('click', function () { editingKind = 'login'; syncKindRow(); });
+    document.getElementById('edKindNote').addEventListener('click', function () { editingKind = 'note'; syncKindRow(); });
+    document.getElementById('editPass').addEventListener('input', updateEdStrength);
+    // Picture upload / removal: the page only names the entry — the file
+    // dialog, the reading and the downscale all happen in the main process,
+    // which hands back a small data URL to show here.
+    document.getElementById('iconChoose').addEventListener('click', function () {
+      if (!editingId) return;
+      api.uploadPasswordIcon(editingId).then(function (res) {
+        if (!res) return;
+        if (res.ok === false) { if (!res.canceled) showToast(res.error || 'Could not set the picture'); return; }
+        var item = (data.items || []).find(function (x) { return x.id === editingId; });
+        if (item && res.icon) item.icon = res.icon;
+        syncIconControls(item);
+        showToast('Picture updated');
+        render();
+      });
+    });
+    document.getElementById('iconRemove').addEventListener('click', function () {
+      if (!editingId) return;
+      api.removePasswordIcon(editingId).then(function () {
+        var item = (data.items || []).find(function (x) { return x.id === editingId; });
+        if (item) delete item.icon;
+        syncIconControls(item);
+        showToast('Picture removed');
+        render();
       });
     });
     document.getElementById('editCancel').addEventListener('click', closeEditor);
@@ -1941,7 +3011,7 @@ function passwordsPage() {
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' && backdrop.style.display === 'flex') { e.preventDefault(); closeEditor(); }
     });
-    ['editOrigin', 'editUser', 'editPass'].forEach(function (fid) {
+    ['editName', 'editOrigin', 'editUser', 'editPass', 'editTotp', 'editNoteName'].forEach(function (fid) {
       document.getElementById(fid).addEventListener('keydown', function (e) {
         if (e.key === 'Enter') { e.preventDefault(); saveEditor(); }
       });
@@ -1954,6 +3024,11 @@ function passwordsPage() {
     } catch (e) {
       render();
     }
+
+    // Auto-sync: a login saved from the save bar, edited in another window
+    // or imported elsewhere appears here without a manual reload. The
+    // revealed state survives the refresh (it lives outside the render).
+    onStoreSync('passwords', function () { load(); });
   `;
   return panelShell({ title: 'Passwords', active: 'passwords', search: 'Search passwords', body: body, script: script });
 }

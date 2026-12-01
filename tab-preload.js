@@ -273,13 +273,36 @@ window.addEventListener('mousedown', () => {
     }).catch(function () { /* never break the page */ });
   }
 
-  function rowEl(it) {
-    var r = document.createElement('div');
-    r.style.cssText = 'display:flex;align-items:center;gap:10px;padding:8px 14px;cursor:pointer;white-space:nowrap;';
+  function letterAvatar(username) {
     var av = document.createElement('div');
     av.style.cssText = 'width:22px;height:22px;border-radius:50%;background:#1a73e8;color:#fff;' +
       'font-size:11px;font-weight:600;display:flex;align-items:center;justify-content:center;flex-shrink:0;';
-    av.textContent = (String(it.username || '')[0] || '?').toUpperCase();
+    av.textContent = (String(username || '')[0] || '?').toUpperCase();
+    return av;
+  }
+
+  function rowEl(it, favicon) {
+    var r = document.createElement('div');
+    r.style.cssText = 'display:flex;align-items:center;gap:10px;padding:8px 14px;cursor:pointer;white-space:nowrap;';
+    // Avatar: the account's custom picture (chosen on the Passwords page)
+    // wins, then the SITE'S OWN FAVICON — the page being filled carries it
+    // in its <link rel="icon"> tags, so it costs no IPC and no network —
+    // and finally the initial letter. A broken image swaps back to the
+    // letter rather than showing a broken-image glyph.
+    var src = it.icon || favicon || '';
+    var av;
+    if (src) {
+      av = document.createElement('img');
+      av.alt = '';
+      av.style.cssText = 'width:22px;height:22px;border-radius:50%;object-fit:cover;flex-shrink:0;';
+      av.referrerPolicy = 'no-referrer';
+      av.addEventListener('error', function () {
+        if (av.parentNode) av.parentNode.replaceChild(letterAvatar(it.username), av);
+      });
+      av.src = src;
+    } else {
+      av = letterAvatar(it.username);
+    }
     var label = document.createElement('div');
     label.style.cssText = 'overflow:hidden;text-overflow:ellipsis;';
     label.textContent = it.username || '(no username)';
@@ -300,6 +323,22 @@ window.addEventListener('mousedown', () => {
     return r;
   }
 
+  // The site's own favicon, straight from the document's icon <link> tags
+  // (apple-touch variants first — usually the largest — then the classic
+  // ones). Resolved against the document's base URI, so relative hrefs on
+  // deep pages (href="icons/favicon.png" under /blog/) still point at the
+  // right URL. Empty string when the page declares none; the rows then fall
+  // back to the letter avatar.
+  function siteFavicon() {
+    try {
+      var probe = document.querySelector('link[rel="apple-touch-icon"], link[rel="apple-touch-icon-precomposed"]');
+      if (!probe || !probe.getAttribute('href')) probe = document.querySelector('link[rel~="icon"]');
+      var href = probe && probe.getAttribute('href');
+      if (!href) return '';
+      return new URL(href, document.baseURI || location.href).href;
+    } catch (err) { return ''; }
+  }
+
   function openWith(items, info) {
     closeBox();
     fieldCtx = info;
@@ -308,8 +347,9 @@ window.addEventListener('mousedown', () => {
     box.style.cssText = 'position:absolute;z-index:2147483647;background:#fff;border:1px solid #dadce0;' +
       'border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.22);color:#202124;padding:4px 0;' +
       'font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;max-width:340px;overflow:hidden;';
+    var fav = siteFavicon();
     rows = items.map(function (it) {
-      var r = rowEl(it);
+      var r = rowEl(it, fav);
       box.appendChild(r);
       return { id: it.id, username: it.username, el: r };
     });
@@ -514,6 +554,31 @@ if (window.location.protocol === 'daybreak:') {
     deletePassword: (id) => ipcRenderer.invoke('pw:delete', id),
     clearPasswords: () => ipcRenderer.invoke('pw:clear'),
     unblockSite: (host) => ipcRenderer.invoke('pw:unblock', host),
+    // Per-login pictures: upload runs the native file dialog inside the
+    // main process (the page never touches a file path) and stores a
+    // downscaled data URL on the entry; remove clears it again. Both are
+    // used by the Passwords page's edit dialog.
+    uploadPasswordIcon: (id) => ipcRenderer.invoke('pw:uploadIcon', id),
+    removePasswordIcon: (id) => ipcRenderer.invoke('pw:removeIcon', id),
+
+    // The decrypted note text and the current 2FA code, on the same
+    // one-at-a-time contract as revealPassword: the caller names one entry
+    // and gets that one secret. The 2FA SEED itself never leaves the main
+    // process — the page only ever receives the code for the current
+    // 30-second window plus the seconds left in it.
+    revealNotes: (id) => ipcRenderer.invoke('pw:notes', id),
+    totpCode: (id) => ipcRenderer.invoke('pw:totp', id),
+    // Crypto-grade password generator (options: length 8-64, upper,
+    // digits, symbols). Nothing is stored — the caller saves the result
+    // into an entry through the normal add/update path.
+    generatePassword: (opts) => ipcRenderer.invoke('pw:generate', opts),
+    // Soft deletion: trashing hides an entry everywhere (autofill, the
+    // fill menus, capture) without destroying it; restore brings it back
+    // exactly as it was; emptyTrash applies the irreversible delete in
+    // bulk to everything currently in the trash.
+    trashPassword: (id) => ipcRenderer.invoke('pw:trash', id),
+    restorePassword: (id) => ipcRenderer.invoke('pw:restore', id),
+    emptyTrash: () => ipcRenderer.invoke('pw:emptyTrash'),
 
     // Error pages (daybreak://error): retry the failed URL, or — only after
     // the user explicitly clicked through the certificate warning — accept
@@ -521,6 +586,20 @@ if (window.location.protocol === 'daybreak:') {
     // resolves the tab from the sender; the page itself never learns its
     // tab id, and both sends are validated there before anything happens.
     errorRetry: (url) => ipcRenderer.send('error:retry', url),
-    errorAcceptCert: (url) => ipcRenderer.send('error:accept-cert', url)
+    errorAcceptCert: (url) => ipcRenderer.send('error:accept-cert', url),
+
+    // Store-change push from main.js: every persistence funnel announces
+    // the changed data kind ('bookmarks', 'passwords', 'history',
+    // 'downloads', 'settings'), and the internal pages re-fetch and
+    // re-render themselves in place — no manual reload after a change made
+    // somewhere else. Regular websites never get this bridge, so they can
+    // neither subscribe nor be affected by the message.
+    onStoreChanged: (callback) => {
+      const listener = (_event, kind) => {
+        try { callback(kind); } catch (err) { /* a broken page must not kill the push */ }
+      };
+      ipcRenderer.on('store:changed', listener);
+      return () => ipcRenderer.removeListener('store:changed', listener);
+    }
   });
 }

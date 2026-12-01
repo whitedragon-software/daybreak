@@ -78,6 +78,14 @@ contextBridge.exposeInMainWorld('api', {
   // bookmark chip right-click: rename / re-URL, and drag-to-reorder
   updateBookmark: (id, patch) => ipcRenderer.invoke('bookmarks:update', { id, patch }),
   reorderBookmarks: (orderedIds) => ipcRenderer.send('bookmarks:reorder', orderedIds),
+  // Bookmark folders for the bar's folder chips: right-click a folder chip
+  // offers rename and delete, both resolved in main.js (a delete there only
+  // unfiles the members — it never deletes bookmarks). Shapes match the
+  // daybreak:// bridge in tab-preload.js so both UIs behave identically.
+  listFolders: () => ipcRenderer.invoke('folders:list'),
+  createFolder: (name) => ipcRenderer.invoke('folders:create', name),
+  renameFolder: (id, name) => ipcRenderer.invoke('folders:rename', { id, name }),
+  deleteFolder: (id) => ipcRenderer.invoke('folders:delete', id),
 
   // settings (adBlockEnabled lives in here too — see settings:get/set in main.js)
   getSettings: () => ipcRenderer.invoke('settings:get'),
