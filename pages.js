@@ -1503,6 +1503,7 @@ function settingsPage() {
           <div class="st-nav-label">Advanced</div>
           <button class="st-nav-item" data-goto="downloads">Downloads</button>
           <button class="st-nav-item" data-goto="privacy">Privacy and security</button>
+          <button class="st-nav-item" data-goto="sitesettings">Site settings</button>
           <button class="st-nav-item" data-goto="performance">Performance</button>
           <div class="st-nav-sep"></div>
           <button class="st-nav-item" data-goto="about">About Daybreak</button>
@@ -1644,6 +1645,31 @@ function settingsPage() {
               </div>
             </div>
           </section>
+          <section id="sec-sitesettings" data-section="sitesettings">
+            <div class="card">
+              <h2>Site settings</h2>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Permissions websites ask for</div>
+                  <div class="s-desc">Choose what any site gets by default. "Ask" raises a prompt under the toolbar the moment a site needs something; answering Allow or Block there can remember that site — every remembered choice is listed below.</div>
+                </div>
+              </div>
+              <div id="permDefaults"></div>
+              <div id="permSites"></div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Add a site rule</div>
+                  <div class="s-desc">Allow or block one permission for one site — a site rule always wins over the default above</div>
+                  <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+                    <input type="text" id="permOrigin" placeholder="https://example.com" spellcheck="false" aria-label="Site" style="flex:1;min-width:170px;padding:6px 9px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font-size:12.5px;outline:none">
+                    <select id="permAddKind" aria-label="Permission"></select>
+                    <select id="permAddValue" aria-label="Setting"><option value="allow">Allow</option><option value="block">Block</option></select>
+                    <button class="secondary" id="permAddBtn">Add</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
           <section id="sec-about" data-section="about">
             <div class="card">
               <h2>About Daybreak</h2>
@@ -1736,6 +1762,88 @@ function settingsPage() {
     document.getElementById('clearHistory').addEventListener('click', function () {
       if (!window.confirm('Delete all browsing history? This cannot be undone.')) return;
       API.clearHistory().then(function () { showToast('Browsing history deleted'); });
+    });
+
+    // ---------- Site settings: permission defaults + site exceptions ----------
+    // One row per permission kind (the Ask/Allow/Block default), then every
+    // remembered site rule, then the add form. All values live in the main
+    // process's permissions.json; the bridge calls validate everything
+    // there, so a bad origin or an unknown kind simply returns not-ok and
+    // the toast says so instead of silently keeping stale UI.
+    var permLabels = {};
+    function permSettingLabel(v) { return v === 'allow' ? 'Allowed' : v === 'block' ? 'Blocked' : 'Ask'; }
+    function renderPermRules(rules) {
+      var d = document.getElementById('permDefaults');
+      var s = document.getElementById('permSites');
+      if (!d) return;
+      var html = '';
+      (rules.kinds || []).forEach(function (k) {
+        var label = (rules.labels && rules.labels[k]) || k;
+        var cur = (rules.defaults && rules.defaults[k]) || 'ask';
+        html += '<div class="srow"><div class="s-main"><div class="s-title">' + escapeHtml(label) + '</div></div>' +
+          '<div class="s-ctl"><select data-pkind="' + escapeHtml(k) + '" aria-label="' + escapeHtml(label) + '">' +
+          '<option value="ask"' + (cur === 'ask' ? ' selected' : '') + '>Ask (default)</option>' +
+          '<option value="allow"' + (cur === 'allow' ? ' selected' : '') + '>Allow</option>' +
+          '<option value="block"' + (cur === 'block' ? ' selected' : '') + '>Block</option>' +
+          '</select></div></div>';
+      });
+      d.innerHTML = html;
+      d.querySelectorAll('select[data-pkind]').forEach(function (sel) {
+        sel.addEventListener('change', function () {
+          API.setPermissionDefault(sel.getAttribute('data-pkind'), sel.value).then(function (res) {
+            if (res && res.ok === false) showToast('Could not save the setting');
+          }).catch(function () { showToast('Could not save the setting'); });
+        });
+      });
+      var sites = rules.sites || [];
+      var sHtml;
+      if (!sites.length) {
+        sHtml = '<div class="srow"><div class="s-main"><div class="s-desc">No site rules yet — every site follows the defaults above until a prompt is answered with Allow or Block, or a rule is added below.</div></div></div>';
+      } else {
+        sHtml = sites.map(function (r) {
+          var kl = (rules.labels && rules.labels[r.kind]) || r.kind;
+          return '<div class="srow"><div class="s-main"><div class="s-title">' + escapeHtml(r.origin) + '</div>' +
+            '<div class="s-desc">' + escapeHtml(kl) + ' — ' + permSettingLabel(r.setting) + '</div></div>' +
+            '<div class="s-ctl"><button class="icon-btn" data-porigin="' + escapeHtml(r.origin) + '" data-pkind="' + escapeHtml(r.kind) + '">Remove</button></div></div>';
+        }).join('');
+      }
+      s.innerHTML = sHtml;
+      s.querySelectorAll('button[data-porigin]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          API.removePermissionSiteRule(btn.getAttribute('data-porigin'), btn.getAttribute('data-pkind')).then(loadPermRules);
+        });
+      });
+    }
+    function loadPermRules() {
+      if (!API || typeof API.getPermissionRules !== 'function') return;
+      API.getPermissionRules().then(function (rules) {
+        if (!rules) return;
+        permLabels = rules.labels || {};
+        renderPermRules(rules);
+        var ak = document.getElementById('permAddKind');
+        if (ak) {
+          ak.innerHTML = (rules.kinds || []).map(function (k) {
+            return '<option value="' + escapeHtml(k) + '">' + escapeHtml(permLabels[k] || k) + '</option>';
+          }).join('');
+        }
+      }).catch(function () { /* page opened outside Daybreak — nothing to fill */ });
+    }
+    loadPermRules();
+    document.getElementById('permAddBtn').addEventListener('click', function () {
+      var origin = document.getElementById('permOrigin').value.trim();
+      if (!origin) { showToast('Type a site first, e.g. https://example.com'); return; }
+      if (!/^https?:\\/\\//i.test(origin)) origin = 'https://' + origin;
+      API.setPermissionSiteRule(origin, document.getElementById('permAddKind').value, document.getElementById('permAddValue').value)
+        .then(function (res) {
+          if (res && res.ok === false) { showToast('That site is not a valid URL'); return; }
+          document.getElementById('permOrigin').value = '';
+          showToast('Site rule saved');
+          loadPermRules();
+        })
+        .catch(function () { showToast('Could not save the rule'); });
+    });
+    document.getElementById('permOrigin').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); document.getElementById('permAddBtn').click(); }
     });
 
     // ---------- sidebar: click-to-jump + highlight while scrolling ----------
@@ -1858,6 +1966,11 @@ function settingsPage() {
         }
         document.body.classList.toggle('dark', s.theme === 'dark');
       }).catch(function () {});
+      // Permission rules ride the same broadcast (main.js announces them
+      // through the settings kind): defaults and site rules changed in
+      // another window re-render here, and a dropdown the user is NOT
+      // holding follows along.
+      loadPermRules();
     });
   `;
   return shell('Settings', body, script);
@@ -1984,6 +2097,25 @@ function passwordsPage() {
       .pcat svg .f { fill: currentColor; stroke: none; }
       .pcat-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .pcat-count { font-size: 10.5px; color: var(--text-dim); flex-shrink: 0; }
+      /* Folder rail rows: hover Rename/Delete actions (same pattern as the
+         bookmarks manager's rail) and the drop highlight while a dragged
+         row is aimed at the folder. */
+      .pcat-act { display: none; gap: 2px; flex-shrink: 0; }
+      .pcat:hover .pcat-act { display: inline-flex; }
+      .pcat-act button {
+        border: none; background: transparent; color: var(--text-dim);
+        font-size: 10px; cursor: pointer; padding: 2px 4px; border-radius: 4px;
+      }
+      .pcat-act button:hover { background: var(--border); color: var(--text); }
+      .pcat-act button.danger-text { color: var(--danger); }
+      .pcat.rail-drop-target { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+      .pcat-new {
+        display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+        border-radius: 8px; font-size: 12px; color: var(--text-dim);
+        cursor: pointer; border: none; background: transparent; text-align: left; width: 100%;
+      }
+      .pcat-new:hover { background: var(--hover); color: var(--text); }
+      .pcat-new svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; flex-shrink: 0; }
       .pcat-sep { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); padding: 8px 10px 2px; flex-shrink: 0; }
       .pwpro-side-foot { border-top: 1px solid var(--border); padding-top: 10px; display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
       .pwpro-footbtn {
@@ -2067,6 +2199,16 @@ function passwordsPage() {
       .pw-field.pw-field-top { align-items: flex-start; }
       .pw-field-label { width: 86px; font-size: 11px; color: var(--text-dim); flex-shrink: 0; padding-top: 1px; }
       .pw-field-value { flex: 1; min-width: 0; font-size: 13px; word-break: break-all; }
+      .pw-folder-tag {
+        display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 9px;
+        font-size: 10px; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
+        vertical-align: 1px;
+      }
+      .pw-editor select {
+        width: 100%; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px;
+        background: var(--bg); color: var(--text); font-size: 12.5px; outline: none;
+      }
+      .pw-editor select:focus { border-color: var(--accent); }
       .pw-field-value.mono { font-family: ui-monospace, Consolas, Menlo, monospace; letter-spacing: .05em; }
       .pw-strength-inline { font-size: 10.5px; margin-top: 2px; }
       .pw-totp-bar { width: 42px; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; flex-shrink: 0; }
@@ -2190,6 +2332,8 @@ function passwordsPage() {
           <div class="pw-ed-label">Name</div>
           <input type="text" id="editNoteName" spellcheck="false" style="width:100%;margin-bottom:10px">
         </div>
+        <div class="pw-ed-label">Folder</div>
+        <select id="editFolder" aria-label="Folder" style="margin-bottom:10px"></select>
         <div class="pw-ed-label">Note</div>
         <textarea id="editNotes" placeholder="Anything you want to keep with this item &mdash; encrypted like the passwords"></textarea>
         <div id="iconRow" style="display:none">
@@ -2203,6 +2347,17 @@ function passwordsPage() {
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
           <button class="secondary" id="editCancel">Cancel</button>
           <button class="action" id="editSave">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="pwFolderBackdrop" style="position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;z-index:55">
+      <div class="pw-editor" style="width:360px">
+        <div id="pwFolderTitle" style="font-size:13.5px;font-weight:600;margin-bottom:12px">New folder</div>
+        <input type="text" id="pwFolderName" placeholder="Folder name" spellcheck="false" style="width:100%;margin-bottom:14px">
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button class="secondary" id="pwFolderCancel">Cancel</button>
+          <button class="action" id="pwFolderSave">Save</button>
         </div>
       </div>
     </div>
@@ -2221,8 +2376,8 @@ function passwordsPage() {
     </div>
   `;
   const script = `
-    var data = { available: true, items: [], neverSave: [], health: { weakIds: [], reusedIds: [], oldIds: [] } };
-    var view = 'all';          // all | favorites | logins | notes | security | generator | never | trash
+    var data = { available: true, items: [], folders: [], neverSave: [], health: { weakIds: [], reusedIds: [], oldIds: [] } };
+    var view = 'all';          // all | favorites | logins | notes | folder:<id> | security | generator | never | trash
     var monGroup = 'weak';     // active monitor group while view === 'security'
     var searchQ = '';          // lowercase text of the list-pane search box
     var selectedId = null;
@@ -2235,6 +2390,9 @@ function passwordsPage() {
     var genPassword = '';
     var genStrength = 3;
     var api = window.internalAPI;
+    var dragEl = null;         // row being dragged (move-to-folder / reorder)
+    var railDropId = null;     // folder rail entry currently aimed at during a row drag
+    var folderDialogId = null; // folder dialog: null = create, otherwise rename this id
 
     var STRENGTH_LABELS = ['Very weak', 'Weak', 'Fair', 'Strong', 'Very strong'];
     var STRENGTH_COLORS = ['#d93025', '#e8710a', '#f9ab00', '#188038', '#188038'];
@@ -2249,10 +2407,18 @@ function passwordsPage() {
         shield: '<path d="M12 2.5l7.5 3v6c0 5-3.2 8.5-7.5 10-4.3-1.5-7.5-5-7.5-10v-6z"></path><path d="M9 12l2 2 4-4.5"></path>',
         dice: '<rect x="3.5" y="3.5" width="17" height="17" rx="3"></rect><circle cx="8.3" cy="8.3" r="1.5" class="f"></circle><circle cx="15.7" cy="8.3" r="1.5" class="f"></circle><circle cx="8.3" cy="15.7" r="1.5" class="f"></circle><circle cx="15.7" cy="15.7" r="1.5" class="f"></circle>',
         nosave: '<circle cx="12" cy="12" r="8.5"></circle><path d="M6 6l12 12"></path>',
+        folder: '<path d="M3 7c0-1.1.9-2 2-2h4.5l2 2.5H19c1.1 0 2 .9 2 2v8c0 1.1-.9 2-2 2H5c-1.1 0-2-.9-2-2z"></path>',
         trash: '<path d="M4 6.5h16M9 6.5V4h6v2.5M6.5 6.5l1 14h9l1-14M10 10.5v6M14 10.5v6"></path>'
       };
       return '<svg viewBox="0 0 24 24" aria-hidden="true">' + (paths[name] || '') + '</svg>';
     }
+    var PLUS_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>';
+
+    // ---- folder helpers ----
+    function foldersList() { return data.folders || []; }
+    function folderById(id) { return foldersList().find(function (f) { return f.id === id; }) || null; }
+    function folderNameOf(it) { var f = it && it.folderId ? folderById(it.folderId) : null; return f ? f.name : ''; }
+    function viewFolderId() { return view.indexOf('folder:') === 0 ? view.slice(7) : null; }
 
     // ---- avatar chain: uploaded picture, then the site's own favicon,
     // then a colored initial — the same rule the login dropdown uses.
@@ -2332,6 +2498,7 @@ function passwordsPage() {
         if (view === 'favorites') rows = live.filter(function (it) { return it.favorite; });
         else if (view === 'logins') rows = live.filter(function (it) { return it.kind !== 'note'; });
         else if (view === 'notes') rows = live.filter(function (it) { return it.kind === 'note'; });
+        else if (viewFolderId()) rows = live.filter(function (it) { return it.folderId === viewFolderId(); });
         else rows = live;
       }
       if (searchQ) rows = rows.filter(matchesQuery);
@@ -2371,15 +2538,13 @@ function passwordsPage() {
       var el = document.getElementById('pwCats');
       if (!el) return;
       el.innerHTML = '';
-      CATS.forEach(function (c) {
-        if (c.sep !== undefined) {
-          if (!c.sep) return;
-          var s = document.createElement('div');
-          s.className = 'pcat-sep';
-          s.textContent = c.sep;
-          el.appendChild(s);
-          return;
-        }
+      function sep(label) {
+        var s = document.createElement('div');
+        s.className = 'pcat-sep';
+        s.textContent = label;
+        el.appendChild(s);
+      }
+      function catButton(c) {
         var b = document.createElement('button');
         b.type = 'button';
         b.className = 'pcat' + (view === c.key ? ' active' : '') + (c.danger ? ' danger' : '');
@@ -2389,6 +2554,84 @@ function passwordsPage() {
           (n !== null ? '<span class="pcat-count">' + n + '</span>' : '');
         b.addEventListener('click', function () { switchView(c.key); });
         el.appendChild(b);
+        return b;
+      }
+      CATS.forEach(function (c) {
+        if (c.sep !== undefined) {
+          if (c.sep === 'Tools') {
+            // The folder section (its separator, one row per folder with
+            // hover Rename/Delete, and the New folder button) slots in
+            // between the item categories and the tools.
+            var folders = foldersList();
+            if (folders.length) sep('Folders');
+            folders.forEach(function (f) {
+              var n = liveItems().filter(function (it) { return it.folderId === f.id; }).length;
+              // A row is a DIV, not a <button>: real <button> children inside
+              // a <button> are invalid HTML and the parser hoists them out of
+              // their hover-actions span (Rename/Delete then leak onto the
+              // row and the count lands outside). A div keeps the row,
+              // the hover actions and the count exactly where the CSS puts
+              // them; keyboard users get Enter/Space on the row itself.
+              var b = document.createElement('div');
+              b.className = 'pcat' + (view === 'folder:' + f.id ? ' active' : '');
+              b.setAttribute('role', 'button');
+              b.setAttribute('tabindex', '0');
+              b.setAttribute('data-folder-id', f.id);
+              b.innerHTML = svgIcon('folder') +
+                '<span class="pcat-label">' + escapeHtml(f.name) + '</span>' +
+                '<span class="pcat-act">' +
+                '<button type="button" data-frename="' + escapeHtml(f.id) + '" title="Rename folder">Rename</button>' +
+                '<button type="button" class="danger-text" data-fdelete="' + escapeHtml(f.id) + '" title="Delete folder">Delete</button>' +
+                '</span>' +
+                '<span class="pcat-count">' + n + '</span>';
+              b.addEventListener('click', function () { switchView('folder:' + f.id); });
+              b.addEventListener('keydown', function (e) {
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); switchView('folder:' + f.id); }
+              });
+              el.appendChild(b);
+            });
+            var nb = document.createElement('button');
+            nb.type = 'button';
+            nb.className = 'pcat-new';
+            nb.innerHTML = PLUS_SVG + '<span>New folder</span>';
+            nb.addEventListener('click', function () { openFolderDialog(null); });
+            el.appendChild(nb);
+            sep('Tools');
+            return;
+          }
+          if (!c.sep) return;
+          sep(c.sep);
+          return;
+        }
+        catButton(c);
+      });
+      wireRailFolderActions(el);
+    }
+    // Hover Rename / Delete on the folder rows (same contract as the
+    // bookmarks manager's rail: a delete only unfles its members).
+    function wireRailFolderActions(el) {
+      el.querySelectorAll('button[data-frename]').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          openFolderDialog(btn.getAttribute('data-frename'));
+        });
+      });
+      el.querySelectorAll('button[data-fdelete]').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          var id = btn.getAttribute('data-fdelete');
+          var f = folderById(id);
+          if (!f) return;
+          var n = liveItems().filter(function (it) { return it.folderId === id; }).length;
+          if (!window.confirm('Delete folder "' + f.name + '"?' + (n ? '\\n\\nIts ' + n + ' item' + (n === 1 ? '' : 's') + ' move back to the top level — nothing is deleted.' : ''))) return;
+          try {
+            api.deletePasswordFolder(id).then(function () {
+              if (view === 'folder:' + id) view = 'all';
+              showToast('Folder deleted');
+              load();
+            }).catch(vaultFail);
+          } catch (err) { vaultFail(); }
+        });
       });
     }
     function switchView(key) {
@@ -2448,11 +2691,14 @@ function passwordsPage() {
       logins: 'No logins saved yet. Sign in on a website, or use "New item" on the left.',
       notes: 'No secure notes yet. Use "New item" and pick "Secure note".',
       security: 'Nothing to fix here — every login looks strong and unique.',
-      trash: 'The trash is empty.'
+      trash: 'The trash is empty.',
+      folder: 'No items in this folder yet. Drag rows onto it in the rail, or pick it in the editor\\'s Folder dropdown.'
     };
     function renderList() {
       var titleEl = document.getElementById('listTitle');
-      if (titleEl) titleEl.textContent = LIST_TITLES[view] || 'All items';
+      var vf = viewFolderId();
+      var vFolder = vf ? folderById(vf) : null;
+      if (titleEl) titleEl.textContent = vFolder ? vFolder.name : (LIST_TITLES[view] || 'All items');
       var countEl = document.getElementById('listCount');
       var emptyBtn = document.getElementById('emptyTrashBtn');
       var chips = document.getElementById('monChips');
@@ -2482,7 +2728,7 @@ function passwordsPage() {
         else chips.classList.add('pw-hide');
       }
       if (!rows.length) {
-        var t = searchQ ? ('No items match "' + searchQ + '".') : (EMPTY_TEXTS[view] || 'Nothing here.');
+        var t = searchQ ? ('No items match "' + searchQ + '".') : (EMPTY_TEXTS[vFolder ? 'folder' : view] || 'Nothing here.');
         el.innerHTML = '<div class="empty">' + escapeHtml(t) + '</div>';
         return;
       }
@@ -2493,6 +2739,11 @@ function passwordsPage() {
     function rowHtml(it) {
       var title = displayTitle(it);
       var sub = it.kind === 'note' ? 'Secure note' : (it.username || '(no username)');
+      // In the mixed "All items" view a row shows which folder it sits in —
+      // the same tag the bookmarks manager's mixed view uses.
+      var folderTag = (view === 'all' && it.folderId && folderNameOf(it))
+        ? '<span class="pw-folder-tag">' + escapeHtml(folderNameOf(it)) + '</span>'
+        : '';
       var strength = (it.strength != null) ? it.strength : 0;
       var dot = (it.kind !== 'note' && !it.trashedAt)
         ? '<span class="pw-dot" title="' + escapeHtml(STRENGTH_LABELS[strength]) + ' password" style="background:' + STRENGTH_COLORS[strength] + '"></span>'
@@ -2502,7 +2753,7 @@ function passwordsPage() {
       return '<div class="pwrow' + (it.id === selectedId ? ' sel' : '') + '" data-id="' + escapeHtml(it.id) + '">' +
         avatarHtml(it) +
         '<div class="pwrow-main"><div class="pwrow-title">' + escapeHtml(title) + '</div>' +
-        '<div class="pwrow-sub">' + escapeHtml(sub) + '</div></div>' +
+        '<div class="pwrow-sub">' + folderTag + escapeHtml(sub) + '</div></div>' +
         star + dot + meta +
         '</div>';
     }
@@ -2510,14 +2761,17 @@ function passwordsPage() {
       el.querySelectorAll('.pwrow').forEach(function (row) {
         row.addEventListener('click', function () { selectItem(row.getAttribute('data-id')); });
       });
-      // Drag-to-reorder only in the plain "All items" view with no search
-      // text: a filtered or category view shows a subset, and committing a
-      // subset order would push every hidden item to the end of the stored
-      // order (the same rule the bookmarks manager uses).
-      if (view !== 'all' || searchActive()) return;
-      var dragEl = null;
+      // Rows are draggable in every item view. What a drop does depends on
+      // where it lands: aiming at a rail folder MOVES the row into that
+      // folder (from any view, search included), while dropping between
+      // rows reorders — which stays limited to the plain "All items" view
+      // with no search text (a partial order over a filtered view would
+      // push hidden rows to the end; the same rule as before).
       el.querySelectorAll('.pwrow').forEach(function (row) {
         row.draggable = true;
+        // data-daybreak-nodrag keeps the page's link-drag relay out of the
+        // way: dragging a row files/reorders it, it never opens the site.
+        row.setAttribute('data-daybreak-nodrag', '1');
         row.addEventListener('dragstart', function (e) {
           dragEl = row;
           row.classList.add('row-dragging');
@@ -2527,17 +2781,11 @@ function passwordsPage() {
             try { e.dataTransfer.setData('application/x-daybreak-reorder', '1'); } catch (err2) { /* optional marker */ }
           }
         });
-        row.addEventListener('dragend', function () {
-          if (!dragEl) return;
-          dragEl.classList.remove('row-dragging');
-          dragEl = null;
-          if (!reorderableList(el)) { load(); return; }
-          var ids = [];
-          el.querySelectorAll('.pwrow').forEach(function (r) { ids.push(r.getAttribute('data-id')); });
-          api.reorderPasswords(ids).then(load);
-        });
+        row.addEventListener('dragend', finishRowDrag);
         row.addEventListener('dragover', function (e) {
-          if (!dragEl || dragEl === row) return;
+          // The between-rows reorder preview only exists where a reorder
+          // can actually be committed; folder aiming is tracked separately.
+          if (!dragEl || dragEl === row || view !== 'all' || searchActive() || railDropId !== null) return;
           e.preventDefault();
           if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
           var r = row.getBoundingClientRect();
@@ -2547,12 +2795,58 @@ function passwordsPage() {
         });
       });
     }
+    function clearRailDropHighlight() {
+      var el = document.getElementById('pwCats');
+      if (el) el.querySelectorAll('.pcat.rail-drop-target').forEach(function (n) { n.classList.remove('rail-drop-target'); });
+    }
+    function finishRowDrag() {
+      if (!dragEl) return;
+      dragEl.classList.remove('row-dragging');
+      var droppedId = dragEl.getAttribute('data-id');
+      var target = railDropId;
+      dragEl = null;
+      clearRailDropHighlight();
+      railDropId = null;
+      if (target) {
+        // Dropped ON a rail folder: file the item there, from any view.
+        // Dropping on the folder the row already lives in is a no-op.
+        var dropped = (data.items || []).find(function (x) { return x.id === droppedId; });
+        if (dropped && dropped.folderId !== target) {
+          var f = folderById(target);
+          api.updatePassword(droppedId, { folderId: target }).then(function () {
+            showToast(f ? 'Moved to "' + f.name + '"' : 'Item moved');
+            load();
+          }).catch(function () { load(); });
+          return;
+        }
+      }
+      // No folder target: a drop in the reorderable view commits the shown
+      // order, anywhere else just snaps the preview back.
+      if (view !== 'all' || searchActive() || !reorderableList(document.getElementById('pwList'))) { load(); return; }
+      var ids = [];
+      document.getElementById('pwList').querySelectorAll('.pwrow').forEach(function (r) { ids.push(r.getAttribute('data-id')); });
+      api.reorderPasswords(ids).then(load);
+    }
     function reorderableList(el) {
       // The list the drag started in must still be the full, unfiltered
       // "All items" set — a store sync mid-drag may have switched views.
       return view === 'all' && !searchActive() &&
-        el.querySelectorAll('.pwrow').length === liveItems().length;
+        el && el.querySelectorAll('.pwrow').length === liveItems().length;
     }
+    // Rail drop targeting during a row drag: the folder entry under the
+    // cursor lights up and becomes the drop destination (mirrors the
+    // bookmarks manager). The actual move happens on dragend.
+    document.addEventListener('dragover', function (e) {
+      if (!dragEl) return;
+      var t = e.target;
+      var item = t && t.closest ? t.closest('.pcat[data-folder-id]') : null;
+      var wanted = item ? item.getAttribute('data-folder-id') : null;
+      if (wanted !== railDropId) {
+        clearRailDropHighlight();
+        railDropId = wanted;
+        if (wanted && item) item.classList.add('rail-drop-target');
+      }
+    }, true);
     function renderMonChips() {
       var el = document.getElementById('monChips');
       if (!el) return;
@@ -2608,6 +2902,14 @@ function passwordsPage() {
         '<div class="pw-detail-sub">' + escapeHtml(sub) + '</div>' +
         '</div></div>';
     }
+    // The Folder row (only when the item sits in one): "Change" opens the
+    // editor, where the Folder dropdown covers moves in both directions.
+    function folderFieldHtml(it) {
+      if (!folderNameOf(it)) return '';
+      return '<div class="pw-field"><div class="pw-field-label">Folder</div>' +
+        '<div class="pw-field-value">' + escapeHtml(folderNameOf(it)) + '</div>' +
+        '<button class="icon-btn" data-act="edit">Change</button></div>';
+    }
     function metaLineHtml(it) {
       var parts = ['Saved ' + fmtDate(it.createdAt), 'Updated ' + fmtDate(it.updatedAt)];
       if (it.trashedAt) parts.push('In trash since ' + fmtDate(it.trashedAt));
@@ -2644,6 +2946,7 @@ function passwordsPage() {
           '<div class="pw-field-value">' + escapeHtml(it.host || it.origin) + '</div>' +
           '<button class="icon-btn" data-act="open-site">Open</button></div>';
       }
+      html += folderFieldHtml(it);
       if (it.hasTotp) {
         html += '<div class="pw-field"><div class="pw-field-label">2FA code</div>' +
           '<div class="pw-field-value mono" id="totpValue">&#8230;</div>' +
@@ -2664,6 +2967,7 @@ function passwordsPage() {
     }
     function renderNoteDetail(el, it) {
       var html = detailHeadHtml(it);
+      html += folderFieldHtml(it);
       html += '<div class="pw-note-pre" id="noteVal">Loading&#8230;</div>';
       html += metaLineHtml(it) + actionsHtml(it);
       el.innerHTML = html;
@@ -2918,6 +3222,54 @@ function passwordsPage() {
       else if (item.favicon) { prev.src = item.favicon; removeBtn.style.display = 'none'; }
       else { prev.removeAttribute('src'); removeBtn.style.display = 'none'; }
     }
+    // The editor's Folder dropdown: No folder + every folder, plus a
+    // "New folder…" entry that opens the folder dialog right from the
+    // editor and files the item into the folder it creates. Opening from
+    // inside a folder view preselects that folder for NEW items; editing
+    // shows the item's current membership.
+    function syncFolderSelect(item) {
+      var sel = document.getElementById('editFolder');
+      if (!sel) return;
+      var vf = viewFolderId();
+      var current = item ? (item.folderId || '') : (vf || '');
+      var html = '<option value="">No folder</option>';
+      foldersList().forEach(function (f) {
+        html += '<option value="' + escapeHtml(f.id) + '">' + escapeHtml(f.name) + '</option>';
+      });
+      html += '<option value="__new__">New folder&#8230;</option>';
+      sel.innerHTML = html;
+      sel.value = current && folderById(current) ? current : '';
+      if (sel.value !== current) sel.value = '';
+    }
+    // Picking "New folder…" flips back to the previous choice (nothing is
+    // chosen yet), opens the folder dialog and — on success — selects the
+    // freshly created folder in this dropdown, so Save files the item
+    // straight into it. The option itself is inserted here: the dropdown's
+    // options were built when the editor opened, so the new folder has none
+    // yet and a bare sel.value assignment would silently do nothing.
+    document.getElementById('editFolder').addEventListener('change', function () {
+      if (this.value !== '__new__') return;
+      var sel = this;
+      var prev = sel.getAttribute('data-prev') || '';
+      sel.value = prev;
+      openFolderDialog(null, function (newId) {
+        if (!newId) return;
+        var opt = sel.querySelector('option[value="' + newId.replace(/"/g, '\\"') + '"]');
+        if (!opt) {
+          opt = document.createElement('option');
+          opt.value = newId;
+          var f = folderById(newId);
+          opt.textContent = f ? f.name : 'Folder';
+          var marker = sel.querySelector('option[value="__new__"]');
+          if (marker) sel.insertBefore(opt, marker); else sel.appendChild(opt);
+        }
+        sel.value = newId;
+        sel.setAttribute('data-prev', newId);
+      });
+    });
+    document.getElementById('editFolder').addEventListener('focus', function () {
+      this.setAttribute('data-prev', this.value || '');
+    });
     function openEditor(item, presetPassword) {
       editingId = item ? item.id : null;
       editingKind = item ? (item.kind === 'note' ? 'note' : 'login') : (view === 'notes' ? 'note' : 'login');
@@ -2934,6 +3286,7 @@ function passwordsPage() {
       totpEl.value = '';
       totpEl.placeholder = item ? 'Leave empty to keep the stored seed' : 'e.g. JBSWY3DPEHPK3PXP or an otpauth:// URI';
       document.getElementById('editNoteName').value = item ? (item.name || '') : '';
+      syncFolderSelect(item);
       var notesEl = document.getElementById('editNotes');
       notesEl.value = '';
       notesEl.placeholder = item ? 'Loading the stored note\\u2026' : 'Anything you want to keep with this item — encrypted like the passwords';
@@ -2949,6 +3302,8 @@ function passwordsPage() {
     }
     function saveEditor() {
       var notes = document.getElementById('editNotes').value;
+      var folderSel = document.getElementById('editFolder');
+      var folderId = folderSel && folderSel.value ? folderSel.value : null;
       var call;
       if (editingKind === 'login') {
         var name = document.getElementById('editName').value.trim();
@@ -2958,21 +3313,21 @@ function passwordsPage() {
         var totp = document.getElementById('editTotp').value;
         if (!editingId && !origin) { showToast('The site is required'); return; }
         if (editingId) {
-          var patch = { name: name, username: username, notes: notes };
+          var patch = { name: name, username: username, notes: notes, folderId: folderId };
           if (password) patch.password = password;
           if (totp.trim()) patch.totp = totp;
           if (origin) patch.origin = origin;
           call = api.updatePassword(editingId, patch);
         } else {
-          call = api.addPassword({ kind: 'login', name: name, origin: origin, username: username, password: password, notes: notes, totp: totp });
+          call = api.addPassword({ kind: 'login', name: name, origin: origin, username: username, password: password, notes: notes, totp: totp, folderId: folderId });
         }
       } else {
         var noteName = document.getElementById('editNoteName').value.trim();
         if (!editingId && !noteName) { showToast('Give the note a name'); return; }
         if (editingId) {
-          call = api.updatePassword(editingId, { name: noteName, notes: notes });
+          call = api.updatePassword(editingId, { name: noteName, notes: notes, folderId: folderId });
         } else {
-          call = api.addPassword({ kind: 'note', name: noteName, notes: notes });
+          call = api.addPassword({ kind: 'note', name: noteName, notes: notes, folderId: folderId });
         }
       }
       call.then(function (res) {
@@ -3064,6 +3419,10 @@ function passwordsPage() {
       return api.getPasswords().then(function (d) {
         data = d || data;
         if (selectedId && !(data.items || []).some(function (x) { return x.id === selectedId; })) selectedId = null;
+        // The folder behind the current view can vanish (deleted in another
+        // window) — fall back to All items rather than an empty selection.
+        var vf = viewFolderId();
+        if (vf && !folderById(vf)) view = 'all';
         render();
       });
     }
@@ -3078,8 +3437,8 @@ function passwordsPage() {
       });
     });
     document.getElementById('clearBtn').addEventListener('click', function () {
-      if (!(data.items || []).length) return;
-      if (!window.confirm('Delete every saved item — logins, secure notes, 2FA seeds and the trash? This cannot be undone.')) return;
+      if (!(data.items || []).length && !foldersList().length) return;
+      if (!window.confirm('Delete every saved item — logins, secure notes, 2FA seeds, the trash and the folders? This cannot be undone.')) return;
       selectedId = null;
       api.clearPasswords().then(function () {
         showToast('All saved items deleted');
@@ -3143,6 +3502,65 @@ function passwordsPage() {
       document.getElementById(fid).addEventListener('keydown', function (e) {
         if (e.key === 'Enter') { e.preventDefault(); saveEditor(); }
       });
+    });
+
+    // ---- folder dialog (rail New folder / Rename) ----
+    var folderBackdrop = document.getElementById('pwFolderBackdrop');
+    var folderDialogDone = null; // optional callback(id) after a successful create
+    function openFolderDialog(id, onDone) {
+      folderDialogId = id || null;
+      folderDialogDone = onDone || null;
+      var f = id ? folderById(id) : null;
+      document.getElementById('pwFolderTitle').textContent = f ? 'Rename folder' : 'New folder';
+      document.getElementById('pwFolderName').value = f ? f.name : '';
+      folderBackdrop.style.display = 'flex';
+      document.getElementById('pwFolderName').focus();
+      if (f) document.getElementById('pwFolderName').select();
+    }
+    function closeFolderDialog() {
+      folderBackdrop.style.display = 'none';
+      folderDialogId = null;
+      folderDialogDone = null;
+    }
+    // Vault IPC failures must never be silent: a missing or stale
+    // tab-preload.js (files updated one by one instead of together) makes
+    // every api.* call throw or reject — the toast below turns that into a
+    // visible message instead of a dead button.
+    function vaultFail() {
+      showToast('Could not reach the password vault. Make sure ALL Daybreak files are from the same update.');
+    }
+    function saveFolderDialog() {
+      var name = document.getElementById('pwFolderName').value.trim();
+      if (folderDialogId) {
+        if (!name) { showToast('The folder needs a name'); return; }
+        try {
+          api.renamePasswordFolder(folderDialogId, name).then(function () {
+            closeFolderDialog();
+            showToast('Folder renamed');
+            load();
+          }).catch(vaultFail);
+        } catch (err) { vaultFail(); }
+      } else {
+        try {
+          api.createPasswordFolder(name || 'New folder').then(function (res) {
+            var done = folderDialogDone; // captured first: closeFolderDialog clears it
+            closeFolderDialog();
+            if (res && res.ok) showToast('Folder created');
+            // The callback wants to select the new folder id — run it once
+            // load() has refreshed the in-memory list, not before.
+            load().then(function () {
+              if (done) done(res && res.id);
+            }).catch(function () { /* selection is best-effort */ });
+          }).catch(vaultFail);
+        } catch (err) { vaultFail(); }
+      }
+    }
+    document.getElementById('pwFolderSave').addEventListener('click', saveFolderDialog);
+    document.getElementById('pwFolderCancel').addEventListener('click', closeFolderDialog);
+    folderBackdrop.addEventListener('mousedown', function (e) { if (e.target === folderBackdrop) closeFolderDialog(); });
+    document.getElementById('pwFolderName').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); saveFolderDialog(); }
+      if (e.key === 'Escape') { e.preventDefault(); closeFolderDialog(); }
     });
 
     // No bridge at all (page viewed outside Daybreak) throws synchronously —

@@ -143,6 +143,11 @@ function createBrowserState(priv) {
     // The password itself lives ONLY here in the main process — the overlay
     // is told the host and username, nothing else.
     pwPrompt: null,
+    // Site-permission prompt queue (see the site permissions section): one
+    // bubble at a time, requests raised by a background tab park until that
+    // tab is active. `permActive` is the record currently shown.
+    permQueue: [],
+    permActive: null,
     // Tab groups are per-window, per-run state: id → { id, name, color,
     // collapsed, createdAt }. Members are tracked on the tabs themselves
     // (tab.group); a group with no members is pruned immediately, so what
@@ -359,6 +364,20 @@ function saveSettings() {
 let passwordStore = { items: [], neverSave: [] };
 let passwordStoreLoaded = false;
 
+// Folders group saved items the way a dedicated password manager's vaults
+// do: one flat level of named groups, an item carries a folderId, and
+// deleting a folder only unfles its members back to the top level — folder
+// management can never delete an entry. Both logins and secure notes can
+// live in folders. Persisted inside passwords.json next to the items.
+let passwordFolders = [];
+
+// A folderId only counts while the folder exists; everything else means
+// "no folder". Callers pass renderer data through here.
+function validPwFolderId(folderId) {
+  if (typeof folderId !== 'string' || !folderId) return null;
+  return passwordFolders.some((f) => f.id === folderId) ? folderId : null;
+}
+
 // Availability is checked once at startup with the current async API and
 // cached: the OS credential store does not appear or vanish mid-run, and
 // the synchronous menu/prompt code paths that consult this flag cannot
@@ -408,6 +427,18 @@ async function encryptSecretText(plain) {
 // helper above.
 function usablePassword(pw) {
   return typeof pw === 'string' && pw.length > 0 && pw !== '[object Object]';
+}
+
+// The username typed into a site's form. A stored username that is itself
+// a URL is capture corruption from an older build (a hidden redirect/
+// came-from field picked up as the login field) — typing it into a login
+// form is exactly the "autofill puts the website address in" bug, so it is
+// never handed to any fill path. The load-time repair drops same-site URL
+// usernames from the store outright; this guard also covers anything that
+// still slips through (a cross-site URL, a hand-edited file).
+function fillUsernameFor(entry) {
+  const u = entry && typeof entry.username === 'string' ? entry.username : '';
+  return /^https?:\/\//i.test(u) ? '' : u;
 }
 
 function hostnameOf(originOrUrl) {
@@ -505,6 +536,10 @@ async function loadPasswordStore() {
         notes: notes.slice(0, 10000),
         totp: normalizeTotpSecret(totp),
         favorite: !!it.favorite,
+        // Folder membership (null = no folder). Dangling ids are healed
+        // after the whole list is built, so a folder deleted by a
+        // hand-edited file cannot strand its members.
+        folderId: validPwFolderId(typeof it.folderId === 'string' ? it.folderId : null),
         // Soft deletion: a timestamp when the row sits in the trash, 0
         // while it is live. Trash rows are invisible to autofill, the
         // fill menus and capture until restored.
@@ -518,11 +553,34 @@ async function loadPasswordStore() {
         createdAt: Number(it.createdAt) || Date.now(),
         updatedAt: Number(it.updatedAt) || Date.now()
       };
+      // Repair logins an older capture could save wrong: a username that is
+      // a URL of the login's OWN site is a hidden redirect/came-from field
+      // that was picked up as the login field (the capture heuristic never
+      // used to look at what it grabbed). Keeping it meant every autofill
+      // typed the site's address into the username box while the real
+      // password went into the password field — exactly the "it fills the
+      // website URL" report. The junk username is dropped once here; the
+      // password and everything else stay untouched, and the field can be
+      // filled in again on the Passwords page.
+      if (item.kind === 'login' && item.username && /^https?:\/\//i.test(item.username)
+        && hostnameOf(item.username) === hostnameOf(item.origin)) {
+        item.username = '';
+      }
       // A row with no content at all is dead weight — drop it instead of
       // rendering an untouchable ghost.
       if (!item.password && !item.username && !item.notes && !item.totp && !item.origin && !item.name) continue;
       items.push(item);
     }
+  }
+  // Folders load with the same hygiene as the items: junk records dropped,
+  // names clamped, then any folderId an item still carries that does not
+  // point at a loaded folder is cleared.
+  passwordFolders = (raw && Array.isArray(raw.folders) ? raw.folders : [])
+    .filter((f) => f && typeof f === 'object' && typeof f.id === 'string' && f.id)
+    .map((f) => ({ id: f.id, name: String(f.name || 'Folder').trim().slice(0, 100) || 'Folder', createdAt: Number(f.createdAt) || Date.now() }));
+  {
+    const ids = new Set(passwordFolders.map((f) => f.id));
+    items.forEach((it) => { if (it.folderId && !ids.has(it.folderId)) it.folderId = null; });
   }
   passwordStore = {
     items,
@@ -555,6 +613,7 @@ async function savePasswordStore() {
     version: 2,
     savedAt: new Date().toISOString(),
     neverSave: passwordStore.neverSave,
+    folders: passwordFolders,
     items: await Promise.all(passwordStore.items.map(async (it) => {
       const row = {
         id: it.id,
@@ -565,14 +624,15 @@ async function savePasswordStore() {
         createdAt: it.createdAt,
         updatedAt: it.updatedAt
       };
-      // The name, favorite flag and trash timestamp are not secret — they
-      // ride unencrypted, omitted entirely when unset so the file stays
-      // lean. The note text and the 2FA seed ARE secret: they are
-      // encrypted exactly like the password.
+      // The name, favorite flag, folder membership and trash timestamp are
+      // not secret — they ride unencrypted, omitted entirely when unset so
+      // the file stays lean. The note text and the 2FA seed ARE secret:
+      // they are encrypted exactly like the password.
       if (it.name) row.name = it.name;
       if (it.notes) row.notes = await encryptSecretText(it.notes);
       if (it.totp) row.totp = await encryptSecretText(it.totp);
       if (it.favorite) row.favorite = true;
+      if (it.folderId) row.folderId = it.folderId;
       if (it.trashedAt) row.trashedAt = it.trashedAt;
       // The icon is not secret — it rides unencrypted like the username.
       // The site's favicon is stored the same way, for the same reason.
@@ -1254,6 +1314,9 @@ function attachTabListeners(st, id, tab) {
       st.pwPrompt = null;
       syncPwPrompt(st);
     }
+    // Same contract for permission prompts: leaving the origin the request
+    // was raised on denies them (same-origin hops keep waiting).
+    retirePermissionPrompts(st, id, navUrl);
     pushState(st);
   });
 
@@ -1264,6 +1327,11 @@ function attachTabListeners(st, id, tab) {
     // one — it's an equally valid Go-back target for a later crash page.
     tab.lastGoodUrl = navUrl;
     tab.statsDirty = true;
+    // SPA route hops stay within the origin, so pending prompts survive
+    // this (retirePermissionPrompts keeps same-origin ones) — but a
+    // formless SPA that swaps its whole document through the history API
+    // still counts as "the page moved on" if the origin really changed.
+    retirePermissionPrompts(st, id, navUrl);
     pushState(st);
   });
 
@@ -1533,6 +1601,7 @@ function discardTab(st, id) {
   tab.view = null;
   tab.loading = false;
   if (st.pwPrompt && st.pwPrompt.tabId === id) { st.pwPrompt = null; syncPwPrompt(st); }
+  retirePermissionPrompts(st, id, null);
   pushState(st);
 }
 
@@ -1569,6 +1638,7 @@ function setActiveTab(st, id) {
   st.activeId = id;
   layout(st);
   syncPwPrompt(st); // the save bar belongs to the active tab — hide/show it on switches
+  showNextPermissionPrompt(st); // so does the permission bubble (background requests stay parked)
   pushState(st);
 }
 
@@ -1625,6 +1695,8 @@ function closeTab(st, id) {
   st.tabs.delete(id);
   if (tab.group) pruneGroupIfEmpty(st, tab.group);
   if (st.pwPrompt && st.pwPrompt.tabId === id) { st.pwPrompt = null; syncPwPrompt(st); }
+  // The tab is gone — every permission request it still waited on is denied.
+  retirePermissionPrompts(st, id, null);
 
   if (st.activeId === id) {
     const remaining = [...st.tabs.keys()];
@@ -1679,6 +1751,7 @@ function removeDetachedTab(st, id) {
   st.tabs.delete(id);
   if (tab.group) pruneGroupIfEmpty(st, tab.group);
   if (st.pwPrompt && st.pwPrompt.tabId === id) { st.pwPrompt = null; syncPwPrompt(st); }
+  retirePermissionPrompts(st, id, null);
   if (!winAlive(st)) return;
   if (st.tabs.size === 0) { st.win.close(); return; }
   if (st.activeId === id) {
@@ -2003,6 +2076,11 @@ function createBrowserWindow(priv, firstUrl, atPoint) {
     const i = windows.indexOf(st);
     if (i !== -1) windows.splice(i, 1);
     st.tabs.clear();
+    // Every permission request this window still waited on is denied — the
+    // callbacks must never dangle past the window that hosted them.
+    (st.permQueue || []).forEach((p) => { try { p.callback(false); } catch (err) { /* ignore */ } });
+    st.permQueue = [];
+    if (st.permActive) { try { st.permActive.callback(false); } catch (err) { /* ignore */ } st.permActive = null; }
     // If this was the last private window, its in-memory data dies now —
     // see maybeWipePrivateSession.
     maybeWipePrivateSession();
@@ -2179,6 +2257,8 @@ app.whenReady().then(async () => {
   await refreshEncryptionAvailable();
   await loadPasswordStore();
   setAdBlockerActive(settings.adBlockEnabled);
+  installPermissionHandlers(session.defaultSession, false);
+  installPermissionHandlers(getPrivateSes(), true);
   setupDownloadsFor(session.defaultSession, false);
   setupDownloadsFor(getPrivateSes(), true);
   createBrowserWindow(false);
@@ -2830,7 +2910,10 @@ ipcMain.handle('data:export', async (e, kind) => {
     // passwords export. The file also carries the warning in writing. Both
     // kinds ride along — logins with their 2FA seeds and favorite flags,
     // secure notes with their text (the one plaintext copy of those).
+    // Folders go out as plain names (rows carry `folder`), so imports into
+    // a fresh install recreate them the way bookmark imports do.
     items = passwordStore.items.map((r) => {
+      const f = r.folderId ? passwordFolders.find((x) => x.id === r.folderId) : null;
       const row = {
         kind: r.kind === 'note' ? 'note' : 'login',
         name: r.name || '',
@@ -2841,6 +2924,7 @@ ipcMain.handle('data:export', async (e, kind) => {
         totp: r.totp || '',
         favorite: !!r.favorite
       };
+      if (f) row.folder = f.name;
       return row;
     });
   }
@@ -2856,6 +2940,9 @@ ipcMain.handle('data:export', async (e, kind) => {
     const payload = { app: 'daybreak', kind, version: EXPORT_VERSION, exportedAt: new Date().toISOString(), count: items.length, items };
     if (kind === 'bookmarks' && bookmarkFolders.length) {
       payload.folders = bookmarkFolders.map((f) => ({ name: f.name, createdAt: f.createdAt }));
+    }
+    if (kind === 'passwords' && passwordFolders.length) {
+      payload.folders = passwordFolders.map((f) => ({ name: f.name, createdAt: f.createdAt }));
     }
     if (kind === 'passwords') {
       payload.warning = 'This file contains UNENCRYPTED passwords. Anyone who can read this file can read your passwords. Store it safely and delete it after importing.';
@@ -2899,7 +2986,8 @@ function normalizePasswordImport(raw) {
       password: '',
       notes,
       totp,
-      favorite
+      favorite,
+      folder: typeof raw.folder === 'string' ? raw.folder.trim().slice(0, 100) : ''
     };
   }
   const rawOrigin = typeof raw.origin === 'string' && raw.origin.trim() ? raw.origin
@@ -2921,6 +3009,8 @@ function normalizePasswordImport(raw) {
   // A login row must carry SOMETHING to keep: a password, a 2FA seed or a
   // note (a username alone would be an empty shell).
   if (!password && !totp && !notes) return null;
+  // The folder rides as a plain NAME (Daybreak's own exports carry one);
+  // the import pass turns it into a real folder, creating it if needed.
   return {
     kind: 'login',
     name,
@@ -2929,7 +3019,8 @@ function normalizePasswordImport(raw) {
     password: password.slice(0, 1024),
     notes,
     totp,
-    favorite
+    favorite,
+    folder: typeof raw.folder === 'string' ? raw.folder.trim().slice(0, 100) : ''
   };
 }
 
@@ -3003,7 +3094,23 @@ ipcMain.handle('data:import', async (e, kind) => {
     // already exists likewise; new rows are appended and encrypted into
     // the store like manually added ones. There is no replacement or
     // deletion path in imports — nothing already saved can be lost by
-    // importing a file.
+    // importing a file. Folders in the file are matched by NAME and
+    // created on the fly (same contract as the bookmark importer).
+    const folderByName = new Map(passwordFolders.map((f) => [f.name, f]));
+    const ensureFolder = (name) => {
+      const n = String(name == null ? '' : name).trim().slice(0, 100);
+      if (!n) return null;
+      let f = folderByName.get(n);
+      if (!f) {
+        f = { id: randomUUID(), name: n, createdAt: Date.now() };
+        passwordFolders.push(f);
+        folderByName.set(n, f);
+      }
+      return f;
+    };
+    if (Array.isArray(parsed.folders)) {
+      parsed.folders.forEach((f) => { if (f && typeof f === 'object' && typeof f.name === 'string') ensureFolder(f.name); });
+    }
     const keyOf = (it) => (it.kind === 'note' ? 'n|' + (it.name || '') : hostnameOf(it.origin) + '|' + it.username);
     const seen = new Set(passwordStore.items.map(keyOf));
     const additions = [];
@@ -3013,10 +3120,11 @@ ipcMain.handle('data:import', async (e, kind) => {
       const key = item ? keyOf(item) : null;
       if (!item || seen.has(key)) { skipped++; continue; }
       seen.add(key);
+      const fid = ensureFolder(item.folder);
       additions.push({
         id: randomUUID(), kind: item.kind, name: item.name || '', origin: item.origin || '',
         username: item.username || '', password: item.password || '', notes: item.notes || '',
-        totp: item.totp || '', favorite: !!item.favorite, trashedAt: 0,
+        totp: item.totp || '', favorite: !!item.favorite, folderId: fid || null, trashedAt: 0,
         createdAt: Date.now(), updatedAt: Date.now()
       });
       imported++;
@@ -3125,6 +3233,9 @@ ipcMain.on('pw:prompt-respond', async (e, action) => {
 // build its security view without seeing any secret.
 ipcMain.handle('pw:list', () => ({
   available: encryptionAvailable(),
+  // Folder list rides along with the items so the vault rail, the editor's
+  // Folder dropdown and the auto-sync all read one consistent snapshot.
+  folders: passwordFolders.slice(),
   items: passwordStore.items.map((it) => ({
     id: it.id,
     kind: it.kind === 'note' ? 'note' : 'login',
@@ -3138,6 +3249,7 @@ ipcMain.handle('pw:list', () => ({
     // Passwords page falls back to it before the colored initial.
     favicon: it.kind === 'note' ? null : (it.favicon || faviconCache.get(hostnameOf(it.origin)) || null),
     favorite: !!it.favorite,
+    folderId: it.folderId || null,
     trashedAt: it.trashedAt || 0,
     hasPassword: usablePassword(it.password),
     hasNotes: typeof it.notes === 'string' && !!it.notes,
@@ -3236,7 +3348,7 @@ ipcMain.handle('pw:fillById', (e, id) => {
   try { pageUrl = hit.tab.view.webContents.getURL(); } catch (err) { return { ok: false }; }
   if (!/^https?:/i.test(pageUrl) || hostnameOf(pageUrl) !== hostnameOf(it.origin)) return { ok: false };
   if (!usablePassword(it.password)) return { ok: false };
-  return { ok: true, username: it.username, password: it.password };
+  return { ok: true, username: fillUsernameFor(it), password: it.password };
 });
 // Manual add from the Passwords page's editor. Two kinds: a LOGIN (site +
 // optional username / password / 2FA seed / note) and a SECURE NOTE (name +
@@ -3251,12 +3363,16 @@ ipcMain.handle('pw:save', async (_e, payload) => {
   const notes = typeof payload.notes === 'string' ? payload.notes.slice(0, 10000) : '';
   const totp = normalizeTotpSecret(payload.totp);
   const favorite = !!payload.favorite;
+  // Folder membership chosen in the editor's Folder dropdown. Only a
+  // non-null id moves an EXISTING match — re-saving a login must never
+  // yank it out of its folder just because the form did not mention one.
+  const folderId = validPwFolderId(typeof payload.folderId === 'string' ? payload.folderId : null);
   if (payload.kind === 'note') {
     if (!name) return { ok: false, error: 'Give the note a name.' };
     if (!notes && !password && !totp && !username) return { ok: false, error: 'The note is empty.' };
     const item = {
       id: randomUUID(), kind: 'note', name, origin: '', username, password,
-      notes, totp, favorite, trashedAt: 0, createdAt: Date.now(), updatedAt: Date.now()
+      notes, totp, favorite, folderId, trashedAt: 0, createdAt: Date.now(), updatedAt: Date.now()
     };
     passwordStore.items.push(item);
     await savePasswordStore();
@@ -3279,13 +3395,14 @@ ipcMain.handle('pw:save', async (_e, payload) => {
     if (notes) existing.notes = notes;
     if (totp) existing.totp = totp;
     if (name) existing.name = name;
+    if (folderId) existing.folderId = folderId;
     existing.updatedAt = Date.now();
     await savePasswordStore();
     return { ok: true, id: existing.id };
   }
   const item = {
     id: randomUUID(), kind: 'login', name, origin: parsed.origin, username,
-    password, notes, totp, favorite, trashedAt: 0, createdAt: Date.now(), updatedAt: Date.now()
+    password, notes, totp, favorite, folderId, trashedAt: 0, createdAt: Date.now(), updatedAt: Date.now()
   };
   passwordStore.items.push(item);
   await savePasswordStore();
@@ -3302,6 +3419,11 @@ ipcMain.handle('pw:update', async (_e, payload) => {
   if (typeof patch.notes === 'string') it.notes = patch.notes.slice(0, 10000);
   if (typeof patch.totp === 'string' && patch.totp.trim()) it.totp = normalizeTotpSecret(patch.totp);
   if (typeof patch.favorite === 'boolean') it.favorite = patch.favorite;
+  // Folder moves: null unfles the item back to the top level, a valid id
+  // files it into that folder — anything else leaves the membership alone.
+  if (patch.folderId === null || typeof patch.folderId === 'string') {
+    it.folderId = validPwFolderId(patch.folderId);
+  }
   if (typeof patch.origin === 'string' && patch.origin.trim()) {
     let origin = patch.origin.trim();
     if (!/^https?:\/\//i.test(origin) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(origin)) origin = 'https://' + origin;
@@ -3345,6 +3467,7 @@ ipcMain.handle('pw:delete', async (_e, id) => {
 });
 ipcMain.handle('pw:clear', async () => {
   passwordStore.items = [];
+  passwordFolders = [];
   await savePasswordStore();
   return { ok: true };
 });
@@ -3355,6 +3478,42 @@ ipcMain.handle('pw:unblock', async (_e, host) => {
     await savePasswordStore();
   }
   return { ok: true };
+});
+
+// ---- vault folders (daybreak://passwords) ----
+// One flat level of named groups over logins AND notes, mirroring the
+// bookmark folders: create / rename / delete, where a delete only unfles
+// its members (nothing an entry holds is ever destroyed by folder
+// management). Moving an entry is pw:update with a folderId patch.
+ipcMain.handle('pw:folderCreate', async (_e, name) => {
+  const n = String(name == null ? '' : name).trim().slice(0, 100) || 'New folder';
+  const folder = { id: randomUUID(), name: n, createdAt: Date.now() };
+  passwordFolders.push(folder);
+  await savePasswordStore();
+  return { ok: true, id: folder.id };
+});
+ipcMain.handle('pw:folderRename', async (_e, payload) => {
+  const id = payload && typeof payload === 'object' ? payload.id : null;
+  const folder = passwordFolders.find((f) => f.id === id);
+  if (!folder) return { ok: false };
+  const n = payload && typeof payload.name === 'string' ? payload.name.trim().slice(0, 100) : '';
+  if (!n) return { ok: false, error: 'The folder needs a name.' };
+  folder.name = n;
+  await savePasswordStore();
+  return { ok: true };
+});
+ipcMain.handle('pw:folderDelete', async (_e, id) => {
+  const before = passwordFolders.length;
+  passwordFolders = passwordFolders.filter((f) => f.id !== id);
+  if (passwordFolders.length === before) return { ok: false };
+  // Unfile, never destroy: every member keeps all of its data and just
+  // becomes a top-level item again.
+  let changed = false;
+  passwordStore.items.forEach((it) => {
+    if (it.folderId === id) { it.folderId = null; changed = true; }
+  });
+  await savePasswordStore();
+  return { ok: true, moved: changed };
 });
 
 // ---- login picture upload (Passwords page) ----
@@ -3415,20 +3574,52 @@ ipcMain.handle('pw:removeIcon', async (_e, id) => {
 // script as JSON string literals (JSON is a subset of JS string syntax, so
 // this is injection-safe), and the native-setter + input/change events make
 // framework-managed inputs notice the fill.
-const PW_FILL_BODY =
+//
+// Username targeting (shared with the auto-fill body below): the username
+// goes to a real login field, not to whatever text box happens to come
+// first. Candidate fields are scored — an explicit autocomplete=
+// "username"/"email" wins, then a bare email input, then a field whose
+// name/id says user/email/login/account/phone — while junk fields (site
+// search boxes, url/redirect/came-from/otp inputs, anything invisible or
+// URL-valued) are never considered. That is the fill-side half of the
+// "it fills the website URL" fix: the other half is the capture heuristic
+// in tab-preload.js and the fillUsernameFor guard on the values themselves.
+const PW_FILL_HELPERS =
+  'function visible(el) { return !!(el.offsetParent || el.getClientRects().length); }' +
+  'function junkField(el) {' +
+  'var m = (el.name || "") + " " + (el.id || "") + " " + (el.autocomplete || "") + " " + (el.placeholder || "");' +
+  'return /search|url|site|redirect|return|came[_-]?from|captcha|otp|one[_-]?time|two[_-]?factor|code/i.test(m);' +
+  '}' +
+  'function pickUserField(scope, pw) {' +
+  'var inputs = scope.querySelectorAll("input");' +
+  'var best = null;' +
+  'for (var i = 0; i < inputs.length; i++) {' +
+  'var el = inputs[i];' +
+  'if (el === pw) continue;' +
+  'var t = el.type;' +
+  'if (t !== "text" && t !== "email") continue;' +
+  'if (el.disabled || el.readOnly || !visible(el) || junkField(el)) continue;' +
+  'var ac = (el.autocomplete || "").toLowerCase();' +
+  'var score = (ac === "username" || ac === "email") ? 3 : (t === "email" ? 2 : (/user|email|login|account|phone|handle/i.test((el.name || "") + " " + (el.id || "")) ? 1 : 0));' +
+  'if (!best || score > best.score) best = { el: el, score: score };' +
+  '}' +
+  'return best ? best.el : null;' +
+  '}' +
   'function setVal(el, v) {' +
   'var proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;' +
   'var d = Object.getOwnPropertyDescriptor(proto, "value");' +
   'if (d && d.set) d.set.call(el, v); else el.value = v;' +
   'el.dispatchEvent(new Event("input", { bubbles: true }));' +
   'el.dispatchEvent(new Event("change", { bubbles: true }));' +
-  '}' +
+  '}';
+
+const PW_FILL_BODY =
+  PW_FILL_HELPERS +
   'var pw = document.querySelector(\'input[type="password"]:not([disabled]):not([readonly])\');' +
   'if (!pw) return false;' +
   'if (u) {' +
-  'var scope = pw.closest("form") || document;' +
-  'var uf = scope.querySelector(\'input[autocomplete="username"], input[type="email"], input[type="text"]\');' +
-  'if (uf && uf !== pw && !uf.value) setVal(uf, u);' +
+  'var uf = pickUserField(pw.closest("form") || document, pw);' +
+  'if (uf && !uf.value) setVal(uf, u);' +
   '}' +
   'setVal(pw, p);' +
   'pw.focus();' +
@@ -3438,7 +3629,7 @@ function fillPasswordInTab(st, id, entry) {
   if (!usablePassword(entry && entry.password)) return;
   const tab = st.tabs.get(id);
   if (!tab || !tab.view || tab.view.webContents.isDestroyed()) return;
-  const script = 'try{(function(){var u=' + JSON.stringify(entry.username) + ',p=' + JSON.stringify(entry.password) + ';' + PW_FILL_BODY + '})()}catch(e){}';
+  const script = 'try{(function(){var u=' + JSON.stringify(fillUsernameFor(entry)) + ',p=' + JSON.stringify(entry.password) + ';' + PW_FILL_BODY + '})()}catch(e){}';
   tab.view.webContents.executeJavaScript(script).catch(() => {});
 }
 
@@ -3450,22 +3641,14 @@ function fillPasswordInTab(st, id, entry) {
 // means "no visible password field yet", which is the caller's cue to retry
 // for script-built forms.
 const PW_AUTOFILL_BODY =
-  'function visible(el) { return !!(el.offsetParent || el.getClientRects().length); }' +
-  'function setVal(el, v) {' +
-  'var proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;' +
-  'var d = Object.getOwnPropertyDescriptor(proto, "value");' +
-  'if (d && d.set) d.set.call(el, v); else el.value = v;' +
-  'el.dispatchEvent(new Event("input", { bubbles: true }));' +
-  'el.dispatchEvent(new Event("change", { bubbles: true }));' +
-  '}' +
+  PW_FILL_HELPERS +
   'var fields = Array.prototype.filter.call(document.querySelectorAll(\'input[type="password"]:not([disabled]):not([readonly])\'), visible);' +
   'if (!fields.length) return false;' +
   'var pw = fields[0];' +
   'if (!pw.value) setVal(pw, p);' +
   'if (u) {' +
-  'var scope = pw.closest("form") || document;' +
-  'var uf = scope.querySelector(\'input[autocomplete="username"], input[type="email"], input[type="text"]\');' +
-  'if (uf && uf !== pw && !uf.value && !uf.disabled && !uf.readOnly) setVal(uf, u);' +
+  'var uf = pickUserField(pw.closest("form") || document, pw);' +
+  'if (uf && !uf.value && !uf.disabled && !uf.readOnly) setVal(uf, u);' +
   '}' +
   'return true;';
 
@@ -3493,9 +3676,11 @@ function autoFillForTab(st, id, attempt) {
   if (!matches.length) return;
   const best = matches.reduce((a, b) => ((b.updatedAt || 0) > (a.updatedAt || 0) ? b : a));
   // An entry whose password cannot be read is never typed into a site's
-  // form — a half-dead row autofills nothing rather than the artifact.
+  // form — a half-dead row autofills nothing rather than the artifact. The
+  // username goes through the URL guard so a corrupted "username" can never
+  // be typed as one.
   if (!usablePassword(best.password)) return;
-  const script = 'try{(function(){var u=' + JSON.stringify(best.username) + ',p=' + JSON.stringify(best.password) + ';' + PW_AUTOFILL_BODY + '})()}catch(e){}';
+  const script = 'try{(function(){var u=' + JSON.stringify(fillUsernameFor(best)) + ',p=' + JSON.stringify(best.password) + ';' + PW_AUTOFILL_BODY + '})()}catch(e){}';
   tab.view.webContents.executeJavaScript(script).then((found) => {
     if (found !== false || attempt >= AUTOFILL_RETRY_DELAYS.length) return;
     setTimeout(() => {
@@ -3508,6 +3693,294 @@ function autoFillForTab(st, id, attempt) {
     }, AUTOFILL_RETRY_DELAYS[attempt]);
   }).catch(() => {});
 }
+
+// ---------------- site permissions ----------------
+
+// The permission system websites hit the moment they want the camera, the
+// microphone, the location and the like: every requestable permission is
+// checked against per-site exceptions and a per-permission default, and an
+// "Ask" default raises a small prompt bubble under the toolbar — the same
+// shape the mainstream browsers use. Decisions made on the bubble can be
+// remembered per site; Settings → Privacy and security → Site settings
+// edits both the defaults and every exception later.
+//
+// Rules live in permissions.json:
+//   defaults: { [kind]: 'ask' | 'allow' | 'block' }   — missing kind = ask
+//   sites:    { [originKey]: { [kind]: 'allow' | 'block' } }
+// An originKey is the URL's origin with a leading "www." stripped off the
+// host, so a site and its www twin share one set of rules.
+
+// The managed set — every kind the Settings page lists. Anything a page
+// asks for that is NOT here keeps the pre-permission behavior (granted),
+// which keeps internal helper permissions (fullscreen, pointer lock,
+// sanitized clipboard writes, …) from growing prompts nobody asked for.
+const PERMISSION_KINDS = {
+  camera: 'Camera',
+  microphone: 'Microphone',
+  geolocation: 'Location',
+  notifications: 'Notifications',
+  'clipboard-read': 'Clipboard',
+  midi: 'MIDI devices',
+  'background-sync': 'Background sync',
+  'display-capture': 'Screen sharing',
+  openExternal: 'External applications',
+  'window-management': 'Window management'
+};
+
+// Bubble wording per kind (joined with "and" when a request covers several).
+const PERMISSION_ASK = {
+  camera: 'use your camera',
+  microphone: 'use your microphone',
+  geolocation: 'see your location',
+  notifications: 'show notifications',
+  'clipboard-read': 'see text and images copied to the clipboard',
+  midi: 'access MIDI devices',
+  'background-sync': 'run background sync',
+  'display-capture': 'share your screen',
+  openExternal: 'open an external application',
+  'window-management': 'manage windows'
+};
+
+let permissionRules = (() => {
+  const raw = loadJSON('permissions.json', null);
+  const rules = { defaults: {}, sites: {} };
+  if (raw && typeof raw === 'object') {
+    if (raw.defaults && typeof raw.defaults === 'object') {
+      for (const [k, v] of Object.entries(raw.defaults)) {
+        if (PERMISSION_KINDS[k] && (v === 'ask' || v === 'allow' || v === 'block')) rules.defaults[k] = v;
+      }
+    }
+    if (raw.sites && typeof raw.sites === 'object') {
+      for (const [origin, kinds] of Object.entries(raw.sites)) {
+        if (!kinds || typeof kinds !== 'object') continue;
+        const clean = {};
+        for (const [k, v] of Object.entries(kinds)) {
+          if (PERMISSION_KINDS[k] && (v === 'allow' || v === 'block')) clean[k] = v;
+        }
+        if (Object.keys(clean).length) rules.sites[origin] = clean;
+      }
+    }
+  }
+  return rules;
+})();
+
+function savePermissions() {
+  saveJSON('permissions.json', permissionRules);
+  // The Settings page's Site settings section re-fetches on this push, so
+  // defaults or site rules changed in one window appear in every other one
+  // without a manual reload — the same auto-sync contract as every other
+  // store. The kind is 'settings' because the section lives on that page.
+  broadcastStore('settings');
+}
+
+function permOriginKey(url) {
+  try {
+    const u = new URL(String(url || ''));
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    return u.origin.replace(/^(https?:\/\/)www\./i, '$1');
+  } catch (e) { return ''; }
+}
+
+// What applies to one kind at one origin: the site exception wins, then the
+// per-kind default, then Ask.
+function permissionSettingFor(kind, originKey) {
+  const site = originKey ? permissionRules.sites[originKey] : null;
+  if (site && (site[kind] === 'allow' || site[kind] === 'block')) return site[kind];
+  return permissionRules.defaults[kind] || 'ask';
+}
+
+// Map one incoming permission request to the managed kind(s) it involves.
+// Electron delivers device media as 'media' with mediaTypes; newer builds
+// name camera and microphone directly. midiSysex is MIDI with full
+// message support — one Settings row and one prompt for both.
+function permissionKindsFor(permission, details) {
+  if (permission === 'media') {
+    const types = details && Array.isArray(details.mediaTypes) ? details.mediaTypes : [];
+    const kinds = [];
+    if (types.includes('video')) kinds.push('camera');
+    if (types.includes('audio')) kinds.push('microphone');
+    return kinds.length ? kinds : ['camera']; // a media request with no type info reads as camera
+  }
+  if (permission === 'midiSysex') return ['midi'];
+  if (permission === 'camera' || permission === 'microphone') return [permission];
+  if (PERMISSION_KINDS[permission]) return [permission];
+  return null; // unmanaged — granted silently by the caller
+}
+
+// Prompt queue state, per window. One bubble at a time; a request raised by
+// a background tab parks until that tab is active again (a bubble about a
+// site the user is not looking at is exactly the "who is asking?" confusion
+// the permission prompt exists to avoid).
+function enqueuePermissionPrompt(st, tabId, originKey, kinds, callback, priv) {
+  st.permQueue = st.permQueue || [];
+  st.permQueue.push({ id: randomUUID(), tabId, originKey, kinds, callback, priv });
+  showNextPermissionPrompt(st);
+}
+
+// Resolve + drop every queued/active prompt that belongs to one tab and one
+// origin — navigation away, tab close and tab discard all funnel here, so a
+// page can never leave a promise behind that answers after it is gone.
+// A prompt STAYS when the tab merely hops within the same origin (a login
+// POST, a SPA route) — that page is still waiting for its answer.
+function retirePermissionPrompts(st, tabId, newUrl) {
+  if (!st || (!st.permQueue || !st.permQueue.length) && !st.permActive) return;
+  const key = newUrl ? permOriginKey(newUrl) : '';
+  const drop = (p) => {
+    if (!p || p.tabId !== tabId) return false;
+    if (key && p.originKey === key) return false; // same-origin hop — keep waiting
+    try { p.callback(false); } catch (err) { /* the answer path must never throw */ }
+    return true;
+  };
+  st.permQueue = (st.permQueue || []).filter((p) => !drop(p));
+  if (st.permActive && drop(st.permActive)) st.permActive = null;
+  syncPermissionPrompt(st);
+}
+
+// The bubble belongs to the ACTIVE tab only, exactly like the save-password
+// bar: switching tabs hides it, switching back brings it up.
+function showNextPermissionPrompt(st) {
+  if (!st.permActive && st.permQueue && st.permQueue.length) {
+    const hit = findTab(st.permQueue[0].tabId);
+    if (hit && hit.st === st && st.activeId === st.permQueue[0].tabId) {
+      st.permActive = st.permQueue.shift();
+    }
+  }
+  syncPermissionPrompt(st);
+}
+
+function syncPermissionPrompt(st) {
+  if (!overlayAlive(st)) return;
+  const active = st.permActive || null;
+  if (!active) {
+    st.overlay.webContents.send('perm:prompt', null);
+    return;
+  }
+  const tab = st.tabs.get(active.tabId);
+  const host = (() => { try { return new URL(active.originKey).hostname.replace(/^www\./, ''); } catch (e) { return active.originKey; } })();
+  st.overlay.webContents.send('perm:prompt', {
+    id: active.id,
+    host,
+    kinds: active.kinds,
+    label: active.kinds.map((k) => PERMISSION_ASK[k] || k).join(' and '),
+    favicon: tab && tab.favicon ? tab.favicon : null
+  });
+}
+
+function answerPermissionPrompt(st, id, action) {
+  let p = st.permActive && st.permActive.id === id ? st.permActive : null;
+  if (!p) p = (st.permQueue || []).find((q) => q.id === id) || null;
+  if (!p) return;
+  st.permQueue = (st.permQueue || []).filter((q) => q !== p);
+  if (st.permActive === p) st.permActive = null;
+  // Allow / Block are remembered for the site unless the answer came from a
+  // private window — private decisions never persist. Dismiss denies once.
+  if ((action === 'allow' || action === 'block') && !p.priv) {
+    const site = permissionRules.sites[p.originKey] || (permissionRules.sites[p.originKey] = {});
+    p.kinds.forEach((k) => { site[k] = action; });
+    savePermissions();
+  }
+  try { p.callback(action === 'allow'); } catch (err) { /* never let an answer crash the prompt loop */ }
+  showNextPermissionPrompt(st);
+}
+
+function handlePermissionRequest(priv, wc, permission, callback, details) {
+  const kinds = permissionKindsFor(permission, details);
+  if (!kinds) { callback(true); return; } // unmanaged kinds keep the always-granted behavior
+  let requestingUrl = (details && details.requestingUrl) || '';
+  if (!requestingUrl && wc && !wc.isDestroyed()) { try { requestingUrl = wc.getURL(); } catch (err) { /* below */ } }
+  // Internal pages are trusted: no prompts, no rules.
+  if (/^daybreak:/i.test(requestingUrl)) { callback(true); return; }
+  const originKey = permOriginKey(requestingUrl);
+  if (!originKey) { callback(false); return; }
+  // Resolve against the rules first. In a private window a stored Allow is
+  // downgraded to Ask (private browsing re-asks — nothing persists), while
+  // a stored Block still applies.
+  const effective = kinds.map((k) => ({ kind: k, setting: permissionSettingFor(k, originKey) }));
+  if (priv) effective.forEach((s) => { if (s.setting === 'allow') s.setting = 'ask'; });
+  if (effective.every((s) => s.setting === 'allow')) {
+    callback(true);
+    return;
+  }
+  if (effective.some((s) => s.setting === 'block')) {
+    // A request that needs a blocked device (camera AND microphone with the
+    // camera blocked) is denied whole — a half-granted media request would
+    // only confuse the site's own error handling.
+    callback(false);
+    return;
+  }
+  const askKinds = effective.filter((s) => s.setting === 'ask').map((s) => s.kind);
+  if (!askKinds.length) { callback(true); return; }
+  const hit = tabFromSender(wc);
+  if (!hit) { callback(false); return; } // a view outside any window (devtools) — nowhere to ask
+  enqueuePermissionPrompt(hit.st, hit.id, originKey, askKinds, callback, !!priv);
+}
+
+// Wired on both sessions: the persistent default session and the private
+// in-memory partition behave identically except for persistence (private
+// answers are never written to permissions.json).
+function installPermissionHandlers(ses, priv) {
+  ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+    try { handlePermissionRequest(priv, wc, permission, callback, details); }
+    catch (err) { try { callback(false); } catch (e2) { /* nothing else to do */ } }
+  });
+  // Advisory checks (navigator.permissions.query and friends): a stored
+  // Allow reads as granted, everything else as not granted. Real access
+  // still flows through the request handler above, so this only shapes
+  // what a site reports before asking.
+  ses.setPermissionCheckHandler((wc, permission, origin, details) => {
+    const kinds = permissionKindsFor(permission, details);
+    if (!kinds) return true;
+    const originKey = permOriginKey(origin || (details && details.requestingUrl) || '');
+    if (!originKey) return false;
+    return kinds.every((k) => permissionSettingFor(k, originKey) === 'allow');
+  });
+}
+
+ipcMain.handle('perm:getRules', () => ({
+  // Flattened for the Settings page: one row per site × kind.
+  kinds: Object.keys(PERMISSION_KINDS),
+  labels: PERMISSION_KINDS,
+  defaults: Object.assign({}, permissionRules.defaults),
+  sites: Object.entries(permissionRules.sites).flatMap(([origin, kinds]) =>
+    Object.entries(kinds).map(([kind, setting]) => ({ origin, kind, setting })))
+}));
+ipcMain.handle('perm:setDefault', (_e, payload) => {
+  const kind = payload && PERMISSION_KINDS[payload.kind] ? payload.kind : null;
+  const value = payload && payload.value;
+  if (!kind || (value !== 'ask' && value !== 'allow' && value !== 'block')) return { ok: false };
+  permissionRules.defaults[kind] = value;
+  savePermissions();
+  return { ok: true };
+});
+ipcMain.handle('perm:setSiteRule', (_e, payload) => {
+  const originKey = payload ? permOriginKey(payload.origin) : '';
+  const kind = payload && PERMISSION_KINDS[payload.kind] ? payload.kind : null;
+  const value = payload && payload.value;
+  if (!originKey || !kind || (value !== 'allow' && value !== 'block')) return { ok: false };
+  const site = permissionRules.sites[originKey] || (permissionRules.sites[originKey] = {});
+  site[kind] = value;
+  savePermissions();
+  return { ok: true };
+});
+ipcMain.handle('perm:removeSiteRule', (_e, payload) => {
+  const originKey = payload ? permOriginKey(payload.origin) : '';
+  const kind = payload && PERMISSION_KINDS[payload.kind] ? payload.kind : null;
+  if (!originKey || !kind) return { ok: false };
+  const site = permissionRules.sites[originKey];
+  if (site) {
+    delete site[kind];
+    if (!Object.keys(site).length) delete permissionRules.sites[originKey];
+    savePermissions();
+  }
+  return { ok: true };
+});
+ipcMain.on('perm:respond', (e, payload) => {
+  const st = stateFromSender(e.sender);
+  if (!st || !payload || typeof payload !== 'object') return;
+  const action = payload.action;
+  if (action !== 'allow' && action !== 'block' && action !== 'dismiss') return;
+  answerPermissionPrompt(st, String(payload.id || ''), action);
+});
 
 // ---------------- IPC: new tab page tile preferences ----------------
 

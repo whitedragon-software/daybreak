@@ -490,9 +490,29 @@ nothing is written until you answer it.
   the Trash category restores entries or deletes them forever, and
   "Empty trash" applies the irreversible delete in bulk behind a
   confirmation.
+- **Folders** — the vault organizes its items into named folders, the way
+  a dedicated password manager does. "New folder" in the rail creates one
+  and every folder is a rail entry with its own live count, hover Rename
+  and Delete (deleting a folder only unfles its members back to the top
+  level — nothing an entry holds is ever destroyed). Clicking a folder
+  scopes the list to its members, and rows carry a folder tag in the mixed
+  "All items" view. Items are filed two ways: drag a row onto a rail
+  folder (it highlights while you aim, from any view — search results
+  included) or pick it in the editor's Folder dropdown, which covers moves
+  in both directions and preselects the current folder for new items. The
+  editor's dropdown also carries a "New folder…" entry that opens the
+  folder dialog right there and files the item into the folder it creates,
+  so a brand-new folder needs no detour through the rail. Both
+  logins and secure notes can live in folders; the folder list rides in
+  the encrypted store's file (`passwords.json` also stores `folders`, with
+  dangling memberships healed on load), exports and imports carry folder
+  names, and the rail is an auto-sync surface — a folder created, renamed
+  or emptied in another window updates without a reload.
 - **The editor dialog** — one dialog for both kinds: a Login (label,
   site, username, password with generator and a live strength meter, 2FA
-  secret, note) or a Secure note (name, text). The site is resolved with
+  secret, note) or a Secure note (name, text) — and a **Folder** dropdown
+  in both, listing "No folder", every folder and "New folder…" (a new item
+  opened from inside a folder view starts filed there). The site is resolved with
   the address-bar rules, the Edit dialog carries the **Picture** section
   ("Choose image…" opens a native file dialog, the picture is
   center-cropped square and downscaled to a small PNG by the main
@@ -523,10 +543,11 @@ next to a single scrolling column of section cards.
   opened at launch and for every new tab), Downloads (open the downloads
   page, clear the list), Privacy and security (ad & tracker blocking,
   delete browsing history, offer to save passwords, auto-fill passwords,
-  a link to the Passwords page), Performance (Memory Saver) and About
-  Daybreak (version, engine versions, and the developer / organization /
-  source-code links — sized to match the surrounding text; the source-code
-  link is labeled Daybreak).
+  a link to the Passwords page), Site settings (the permissions websites
+  ask for — see below), Performance (Memory Saver) and About Daybreak
+  (version, engine versions, and the developer / organization /
+  source-code links — sized to match the surrounding text; the
+  source-code link is labeled Daybreak).
 - **Search filters as you type** — rows that don't match are hidden and
   sections with no matches collapse; clearing the box restores everything.
   `Escape` clears the search.
@@ -537,6 +558,40 @@ next to a single scrolling column of section cards.
   bookmarks bar and the ad blocker apply immediately, everywhere.
 - **Destructive actions confirm first** — deleting history or clearing
   the download list from Settings asks before it acts.
+
+#### Site settings
+
+`daybreak://settings` has its own Site settings section (sidebar entry
+under Privacy and security) — the permissions websites ask for, managed
+the way a desktop browser manages them:
+
+- **One row per permission** — Camera, Microphone, Location,
+  Notifications, Clipboard, MIDI devices, Background sync, Screen
+  sharing, External applications and Window management, each with an
+  Ask (default) / Allow / Block dropdown that applies at once.
+- **The prompt bubble** — with a permission left on Ask, the moment a
+  site needs it a slim bubble appears under the toolbar: "<site> wants to
+  use your camera" (or whatever was asked), with the site's favicon,
+  Allow, Block and a dismiss X. Allow and Block are remembered for that
+  site and become its rules; dismiss denies just this once. Private
+  windows answer for the session only — nothing persists. The bubble
+  belongs to the active tab only, a request from a background tab parks
+  until that tab is active again, navigating away or closing the tab
+  retires it, and one bubble shows at a time — stacked below the
+  save-password bar when both appear.
+- **Site rules** — every remembered site rule is listed with the site,
+  the permission and the choice, each with a Remove button (the site
+  falls back to the default). The add-rule form takes a site, a
+  permission and Allow/Block: a bare domain is normalized like the
+  address bar (`example.com` becomes `https://example.com`), and a site
+  rule always wins over the default. Rules and defaults persist in
+  `permissions.json`.
+- **What stays outside** — internal `daybreak://` pages are never asked
+  about, unlisted low-level permissions keep their always-granted
+  behavior (fullscreen, pointer lock and the like — no prompts nobody
+  asked for), and a request that needs two devices (camera AND
+  microphone) is denied whole when one of them is blocked, instead of
+  being half-granted.
 
 ### Apps
 
@@ -739,7 +794,7 @@ used for the installer or executable icon.
   engine, so ads served from a page's own first-party domain can still get
   through.
 - Bookmark folders are one level deep — a folder cannot contain another
-  folder.
+  folder. Password vault folders are one level deep for the same reason.
 - Find in page on PDF documents has a known counting quirk when searching
   backward and wrapping past the first match (it can display "1 of N");
   forward search and counts are accurate.
@@ -837,6 +892,10 @@ targets a specific layer, so a failure narrows down where to look.
 | 74 | Right-click the bookmarks bar → New folder…; then drag an existing chip onto that folder chip | Bar folder creation + drop-on-folder | New folder… opens a name editor at the menu position and the chip appears on the bar at once; dragging a chip onto the folder highlights it, and dropping files the bookmark into the folder (it joins the folder's menu; dropping elsewhere still reorders). |
 | 75 | Bookmark a page, then revisit it after the site has renamed itself (or edit the page's `<title>` on a test server) | Self-updating bookmarks | The bar chip, the manager row and the New Tab tile all show the site's CURRENT title and favicon after the visit — the ones from the day it was bookmarked are replaced. |
 | 76 | Right-click a tab → Add to group → New group | Group editor flow | The group's name + color editor opens right under the new chip with the name preselected; typing renames it, picking a swatch recolors the chip and underlines live, Save/Enter commits; the chip menu's Rename… reopens the same editor. |
+| 77 | On `daybreak://passwords`, click New folder in the rail, name it, then drag a row onto the folder in the rail; also Edit an entry and pick the folder in its Folder dropdown | Vault folders | The folder appears in the rail with its count; the dragged row lands in it (a toast names the destination) and the folder view lists exactly its members; the editor dropdown files a second item in; rows show a folder tag in the All items view. |
+| 78 | Rename the vault folder on hover, then delete it and confirm; open a folder view in one window and delete the folder in another | Vault folder rename/delete + auto-sync | Rename updates the rail, the list title and the editor dropdown at once; deleting the folder moves its items back to the top level (nothing is deleted) and drops a folder view back to All items; the whole rail updates in the other window without a reload. |
+| 79 | Open `daybreak://settings` → Site settings; set Camera to Block and Screen sharing to Allow; then visit a site that requests the camera | Site settings defaults | The Site settings section lists every permission with its dropdown; the camera request is denied silently (no bubble), while a screen-share request is granted — and the changed defaults survive **restart**. |
+| 80 | With Camera back on Ask, visit a site that asks for it; answer Allow; then answer Block on another site; dismiss on a third | Permission prompt bubble | A bubble appears under the toolbar naming the site and what it wants; Allow lets the site use it and adds a remembered rule (listed under Site settings with a Remove button); Block denies and remembers; the X denies once only and remembers nothing; switching tabs hides the bubble, switching back shows it. |
 
 ---
 
@@ -845,8 +904,11 @@ targets a specific layer, so a failure narrows down where to look.
 ```
 main.js
 ├─ persisted data          → bookmarks.json (folders + items), history.json,
-│                             downloads.json, settings.json, passwords.json,
-│                             favicon-cache.json (host → favicon URL, capped)
+│                             downloads.json, settings.json, passwords.json
+│                             (folders + encrypted items),
+│                             permissions.json (site permission defaults
+│                             and per-site rules), favicon-cache.json
+│                             (host → favicon URL, capped)
 │                             in Electron's userData folder (the passwords
 │                             inside it are encrypted with the OS credential
 │                             store, and each entry may carry an optional
@@ -885,6 +947,11 @@ main.js
 ├─ buildPageContextMenu()  → native right-click menu for page content
 ├─ protocol.handle()       → serves the daybreak:// internal pages
 │                             (default session and private session)
+├─ site permissions        → per-permission defaults + per-site rules on
+│                             permission request/check handlers (default
+│                             session and private session alike), the
+│                             active-tab-only prompt bubble queue, and
+│                             the Settings → Site settings API
 └─ ipcMain handlers        → tabs, tab groups, navigation, window controls,
                               drag, bookmarks (add/update/remove/scoped
                               reorder), bookmark folders (create/rename/
@@ -896,7 +963,9 @@ main.js
                               preferences, error pages (retry, certificate
                               exceptions), saved logins (encrypted store,
                               capture, prompt, fill, reorder, field
-                              suggestions, per-login picture upload)
+                              suggestions, per-login picture upload, vault
+                              folders), site permission rules (get, set
+                              default, add/remove site rule, prompt answer)
 
 preload.js                 → window.api bridge for the overlay UI (toolbar,
                              bookmarks bar, menus, find bar, tab groups)
@@ -913,7 +982,9 @@ tab-preload.js             → window.internalAPI for daybreak:// pages only;
                              listener behind the internal pages' auto-sync,
                              and the action bridge for error pages,
                              export/import, bookmark folders, saved logins
-                             and New Tab tile preferences
+                             and vault folders, New Tab tile preferences,
+                             and the site-permission rules the Settings
+                             section edits
 
 index.html                 → the overlay: tab strip (drag reorder, wheel
                              scroll, group headers/chips/collapse, group
@@ -926,11 +997,15 @@ index.html                 → the overlay: tab strip (drag reorder, wheel
                              filing, folder chips with dropdown menus and
                              their own right-click menu, bar background
                              menu), menus, find bar, save-password bar with
-                             the site's favicon
+                             the site's favicon, and the site-permission
+                             bubble (Allow / Block / dismiss, stacked below
+                             the save bar when both show)
 
 pages.js                   → generators for the daybreak:// pages (incl.
                              error pages, the bookmarks manager with its
-                             folder rail, and the passwords manager) + the
-                             store-sync wiring + APPS hub
+                             folder rail, the passwords manager with its
+                             vault folders, and Settings with its Site
+                             settings section) + the store-sync wiring +
+                             APPS hub
 2FA.html                   → self-contained TOTP authenticator app
 ```

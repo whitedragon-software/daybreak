@@ -398,6 +398,31 @@
   #pwDismiss { background: transparent; color: var(--text-dim); padding: 5px 8px; font-size: 13px; }
   #pwDismiss:hover { background: var(--hover); color: var(--text); }
 
+  /* =============== site-permission bubble =============== */
+  /* Same slim decision-bar shape as the save-password bar: a site asked for
+     the camera, the microphone or another permission and main.js is waiting
+     for the answer. It also survives page clicks (a decision, not a menu)
+     and stacks BELOW the save-password bar when both show at once. */
+  #permBar {
+    position: fixed; left: 0; right: 0; z-index: 9997;
+    display: none; align-items: center; gap: 10px;
+    padding: 8px 14px; background: var(--bg); border-bottom: 1px solid var(--border);
+    box-shadow: 0 4px 18px rgba(0,0,0,0.14);
+    font-size: 12px; color: var(--text);
+  }
+  #permBar.show { display: flex; }
+  #permBar > svg, #permBar > img { width: 15px; height: 15px; flex-shrink: 0; color: var(--text-dim); }
+  #permBar > img { border-radius: 3px; object-fit: cover; }
+  #permBarText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #permBarText b { font-weight: 600; }
+  #permBar button { border: none; border-radius: 6px; padding: 5px 12px; font-size: 12px; cursor: pointer; flex-shrink: 0; }
+  #permAllow { background: var(--accent); color: #fff; }
+  #permAllow:hover { filter: brightness(1.08); }
+  #permBlock { background: transparent; color: var(--text-dim); }
+  #permBlock:hover { background: var(--hover); color: var(--text); }
+  #permDismiss { background: transparent; color: var(--text-dim); padding: 5px 8px; font-size: 13px; }
+  #permDismiss:hover { background: var(--hover); color: var(--text); }
+
   /* =============== nested submenu ("Add to group") =============== */
   /* The submenu is position:FIXED and placed by JS from the parent item's
      rect — inside the parent menu it would be clipped by the menu's own
@@ -585,6 +610,15 @@
     <button id="pwSave">Save</button>
     <button id="pwNever">Never</button>
     <button id="pwDismiss" title="Dismiss">&#10005;</button>
+  </div>
+
+  <div id="permBar">
+    <svg id="permBarIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5l7.5 3v6c0 5-3.2 8.5-7.5 10-4.3-1.5-7.5-5-7.5-10v-6z"/><path d="M9 12l2 2 4-4.5"/></svg>
+    <img id="permBarFav" alt="" onerror="this.style.display='none';document.getElementById('permBarIcon').style.display='';">
+    <span id="permBarText"><b id="permBarHost"></b> <span id="permBarAsk"></span></span>
+    <button id="permAllow">Allow</button>
+    <button id="permBlock">Block</button>
+    <button id="permDismiss" title="Dismiss">&#10005;</button>
   </div>
 
 <script>
@@ -1568,7 +1602,7 @@
   // floating UI below that edge needs to temporarily grow the overlay's
   // bounds first, or it gets clipped.
   function shrinkOverlayIfIdle() {
-    if (!anyMenuOpen() && !findBar.classList.contains('show') && !pwBar.classList.contains('show')) window.api.setOverlayExtra(0);
+    if (!anyMenuOpen() && !findBar.classList.contains('show') && !pwBar.classList.contains('show') && !permBar.classList.contains('show')) window.api.setOverlayExtra(0);
   }
   function closeAllMenus() {
     menuDropdown.classList.remove('show');
@@ -2170,6 +2204,7 @@
   var chromeEl = document.getElementById('chrome');
   function hidePwBar() {
     pwBar.classList.remove('show');
+    placePromptBars();
     shrinkOverlayIfIdle();
   }
   window.api.onPwPrompt(function (p) {
@@ -2186,9 +2221,8 @@
     var active = activeTab();
     if (active && active.favicon) { fav.src = active.favicon; fav.style.display = ''; keyIcon.style.display = 'none'; }
     else { fav.removeAttribute('src'); fav.style.display = 'none'; keyIcon.style.display = ''; }
-    pwBar.style.top = Math.round(chromeEl.getBoundingClientRect().bottom) + 'px';
     pwBar.classList.add('show');
-    growToFit(pwBar);
+    placePromptBars();
   });
   document.getElementById('pwSave').addEventListener('click', function () {
     window.api.respondPasswordPrompt('save');
@@ -2202,6 +2236,62 @@
     window.api.respondPasswordPrompt('dismiss');
     hidePwBar();
   });
+
+  // ---- site-permission bubble ----
+  // main.js pushes a request while the asking tab is the ACTIVE one (one
+  // bubble at a time; a background tab's request parks until that tab is
+  // active again, and switching tabs pushes null). The payload carries the
+  // site, its favicon and a human-readable list of what was asked for —
+  // never a raw callback. Allow / Block are remembered for the site by the
+  // main process (private windows answer for the session only); the X just
+  // denies once. Same decision-bar contract as the save-password bar: page
+  // clicks don't close it, answering does.
+  // Both decision bars position themselves below the toolbar, stacked so
+  // they can never overlap (the save bar on top, the permission bubble
+  // under it), and the overlay grows to cover whichever sits lowest.
+  var permBar = document.getElementById('permBar');
+  var permPromptId = null; // the prompt the bubble currently shows
+  function placePromptBars() {
+    var base = Math.round(chromeEl.getBoundingClientRect().bottom);
+    var shown = [];
+    if (pwBar.classList.contains('show')) { pwBar.style.top = base + 'px'; shown.push(pwBar); }
+    if (permBar.classList.contains('show')) {
+      var top = base;
+      if (pwBar.classList.contains('show')) top += pwBar.offsetHeight + 8;
+      permBar.style.top = top + 'px';
+      shown.push(permBar);
+    }
+    if (shown.length) {
+      var deepest = shown[shown.length - 1];
+      var rect = deepest.getBoundingClientRect();
+      window.api.setOverlayExtra(Math.ceil(rect.bottom) + 12);
+    }
+  }
+  function hidePermBar() {
+    permPromptId = null;
+    permBar.classList.remove('show');
+    placePromptBars();
+    shrinkOverlayIfIdle();
+  }
+  window.api.onPermPrompt(function (p) {
+    if (!p) { hidePermBar(); return; }
+    permPromptId = p.id;
+    document.getElementById('permBarHost').textContent = p.host || '';
+    document.getElementById('permBarAsk').textContent = p.label ? ('wants to ' + p.label) : 'wants a permission';
+    var fav = document.getElementById('permBarFav');
+    var shield = document.getElementById('permBarIcon');
+    if (p.favicon) { fav.src = p.favicon; fav.style.display = ''; shield.style.display = 'none'; }
+    else { fav.removeAttribute('src'); fav.style.display = 'none'; shield.style.display = ''; }
+    permBar.classList.add('show');
+    placePromptBars();
+  });
+  function answerPerm(action) {
+    if (permPromptId) window.api.respondPermissionPrompt({ id: permPromptId, action: action });
+    hidePermBar();
+  }
+  document.getElementById('permAllow').addEventListener('click', function () { answerPerm('allow'); });
+  document.getElementById('permBlock').addEventListener('click', function () { answerPerm('block'); });
+  document.getElementById('permDismiss').addEventListener('click', function () { answerPerm('dismiss'); });
 
   // Clicking the PAGE (outside the overlay's toolbar area) never reaches
   // this document, so tab-preload.js relays every page mousedown through

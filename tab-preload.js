@@ -28,22 +28,47 @@ window.addEventListener('mousedown', () => {
 
   var lastSent = { user: '', pass: '', at: 0 };
 
+  // A field the username may never come from: site search boxes, url /
+  // redirect / came-from / otp inputs (the classic hidden helpers that
+  // carry the site's own address as their VALUE — grabbing one of those is
+  // exactly how "the autofill fills the website url" happened), captchas.
+  function junkField(el) {
+    var m = (el.name || '') + ' ' + (el.id || '') + ' ' + (el.autocomplete || '') + ' ' + (el.placeholder || '');
+    return /search|url|site|redirect|return|came[_-]?from|captcha|otp|one[_-]?time|two[_-]?factor|code/i.test(m);
+  }
+  function visible(el) {
+    return !!(el.offsetParent || el.getClientRects().length);
+  }
+  // A value that reads as an address is never a username.
+  function urlLike(v) {
+    return /^https?:\/\//i.test(v) || /^www\./i.test(v);
+  }
+
   // Best-effort username: an explicit autocomplete/email field wins, then
   // the nearest non-empty text-like input BEFORE the password field (the
-  // classic layout), then anything text-like after it. No match → ''.
+  // classic layout), then anything text-like after it. Every candidate is
+  // checked: visible, not a junk field, not URL-valued. No match → ''.
   function findUsername(form, pw) {
     var inputs = Array.prototype.slice.call(form.querySelectorAll('input'));
     var explicit = form.querySelector('input[autocomplete="username"], input[type="email"]');
-    if (explicit && explicit.value) return explicit.value;
+    if (explicit && explicit.value && visible(explicit) && !urlLike(explicit.value)) return explicit.value;
     var idx = inputs.indexOf(pw);
     var i;
     for (i = idx - 1; i >= 0; i--) {
-      var t = inputs[i].type;
-      if ((t === 'text' || t === 'email' || t === '') && inputs[i].value) return inputs[i].value;
+      var el = inputs[i];
+      var t = el.type;
+      if (el === pw || !el.value) continue;
+      if (t !== 'text' && t !== 'email') continue;
+      if (!visible(el) || junkField(el) || urlLike(el.value)) continue;
+      return el.value;
     }
     for (i = idx + 1; i < inputs.length; i++) {
-      var t2 = inputs[i].type;
-      if ((t2 === 'text' || t2 === 'email' || t2 === '') && inputs[i].value) return inputs[i].value;
+      var el2 = inputs[i];
+      var t2 = el2.type;
+      if (el2 === pw || !el2.value) continue;
+      if (t2 !== 'text' && t2 !== 'email') continue;
+      if (!visible(el2) || junkField(el2) || urlLike(el2.value)) continue;
+      return el2.value;
     }
     return '';
   }
@@ -266,7 +291,11 @@ window.addEventListener('mousedown', () => {
       var pw = ctx.isPassword ? ctx.field : pwFieldFor(ctx.field);
       if (!pw) return;
       var uf = userFieldFor(pw);
-      if (uf) setVal(uf, String(res.username || ''));
+      // An entry whose stored username is empty (or a URL the main process
+      // refused to hand out) leaves the field alone — never written over
+      // with an empty string.
+      var uname = String(res.username || '');
+      if (uf && uname) setVal(uf, uname);
       setVal(pw, res.password);
       pw.focus(); // fires the one focusin pickFocusPending swallows — the
                   // freshly filled password field must not re-offer the list
@@ -579,6 +608,25 @@ if (window.location.protocol === 'daybreak:') {
     trashPassword: (id) => ipcRenderer.invoke('pw:trash', id),
     restorePassword: (id) => ipcRenderer.invoke('pw:restore', id),
     emptyTrash: () => ipcRenderer.invoke('pw:emptyTrash'),
+
+    // Vault folders (one flat level of named groups over logins and notes
+    // alike). The folder LIST rides inside the pw:list payload (so the
+    // rail, the editor dropdown and the auto-sync all read one snapshot);
+    // these three manage it. Deleting a folder only unfles its members —
+    // nothing an entry holds is ever destroyed. Moves are pw:update
+    // patches with a folderId (null = top level).
+    createPasswordFolder: (name) => ipcRenderer.invoke('pw:folderCreate', name),
+    renamePasswordFolder: (id, name) => ipcRenderer.invoke('pw:folderRename', { id, name }),
+    deletePasswordFolder: (id) => ipcRenderer.invoke('pw:folderDelete', id),
+
+    // Site permissions (Settings → Site settings): read the defaults and
+    // every site exception, set a per-kind default (ask/allow/block), add
+    // or remove a per-site rule. The on-page prompt bubble answers through
+    // the toolbar overlay's own bridge instead.
+    getPermissionRules: () => ipcRenderer.invoke('perm:getRules'),
+    setPermissionDefault: (kind, value) => ipcRenderer.invoke('perm:setDefault', { kind, value }),
+    setPermissionSiteRule: (origin, kind, value) => ipcRenderer.invoke('perm:setSiteRule', { origin, kind, value }),
+    removePermissionSiteRule: (origin, kind) => ipcRenderer.invoke('perm:removeSiteRule', { origin, kind }),
 
     // Error pages (daybreak://error): retry the failed URL, or — only after
     // the user explicitly clicked through the certificate warning — accept

@@ -132,5 +132,17 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('pw:prompt', listener);
     return () => ipcRenderer.removeListener('pw:prompt', listener);
   },
-  respondPasswordPrompt: (action) => ipcRenderer.send('pw:prompt-respond', action)
+  respondPasswordPrompt: (action) => ipcRenderer.send('pw:prompt-respond', action),
+
+  // site-permission bubble: main.js pushes a request while the asking tab is
+  // active (one at a time; background tabs park theirs). The payload names
+  // the site, the favicon, and the human-readable permission list — never a
+  // raw callback. Allow / Block are remembered for the site in the main
+  // process; dismiss just denies this once.
+  onPermPrompt: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('perm:prompt', listener);
+    return () => ipcRenderer.removeListener('perm:prompt', listener);
+  },
+  respondPermissionPrompt: (payload) => ipcRenderer.send('perm:respond', payload)
 });
