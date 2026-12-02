@@ -370,6 +370,46 @@ async function refreshEncryptionAvailable() {
 }
 function encryptionAvailable() { return encryptionReady; }
 
+// The async safeStorage API does not resolve like the deprecated sync one it
+// replaced: decryptStringAsync resolves with an OBJECT — { shouldReEncrypt,
+// result } — whose `result` carries the plaintext, while encryptStringAsync
+// still resolves with the ciphertext Buffer. Every read and write of a
+// secret funnels through the two helpers below so that shape can never leak
+// into the store. Used as-is, the decrypt result was stringified by the
+// store assignment into the literal "[object Object]": every password loaded
+// from the encrypted file became that artifact in memory — entries showed
+// dots with a "Very strong" meter, revealed nothing on Show, pasted
+// "[object Object]" from Copy, auto-filled it into site login forms, and any
+// later edit re-encrypted the artifact over the real password. A plain
+// string resolution is also accepted, so either Electron shape decrypts
+// correctly.
+let secretsNeedReEncrypt = false;
+async function decryptSecretText(buf) {
+  const res = await safeStorage.decryptStringAsync(buf);
+  if (typeof res === 'string') return res;
+  if (res && typeof res === 'object' && typeof res.result === 'string') {
+    // The key provider reported a rotation (or a better key became
+    // available): the store is rewritten with the current key once this
+    // load finishes, so the encrypted file follows the OS credential
+    // store instead of waiting for the next unrelated change.
+    if (res.shouldReEncrypt) secretsNeedReEncrypt = true;
+    return res.result;
+  }
+  return null;
+}
+async function encryptSecretText(plain) {
+  const buf = await safeStorage.encryptStringAsync(plain);
+  if (!Buffer.isBuffer(buf) || !buf.length) throw new Error('safeStorage returned no ciphertext');
+  return buf.toString('base64');
+}
+// A stored password is only offered to reveal / copy / fill when it is a
+// real, non-empty string that is not the "[object Object]" artifact older
+// builds could persist — the last line of defense behind the decrypt
+// helper above.
+function usablePassword(pw) {
+  return typeof pw === 'string' && pw.length > 0 && pw !== '[object Object]';
+}
+
 function hostnameOf(originOrUrl) {
   try { return new URL(originOrUrl).hostname.replace(/^www\./, '').toLowerCase(); } catch (e) { return ''; }
 }
@@ -434,24 +474,24 @@ async function loadPasswordStore() {
       let password = '';
       if (it.pass) {
         try {
-          password = await safeStorage.decryptStringAsync(Buffer.from(String(it.pass), 'base64'));
+          password = await decryptSecretText(Buffer.from(String(it.pass), 'base64'));
         } catch (err) { continue; }
-        if (!password) continue;
-        // "[object Object]" is the fingerprint of a bug in an older build
-        // (a non-string was stored where the password belongs). Such a row
-        // has no usable password — drop it instead of showing the artifact
-        // again.
-        if (password === '[object Object]') continue;
+        // Unusable or artifact passwords drop the row wholesale — showing a
+        // login whose password cannot be read would be worse than not
+        // showing it.
+        if (!usablePassword(password)) continue;
       }
       let notes = '';
       if (it.notes) {
-        try { notes = await safeStorage.decryptStringAsync(Buffer.from(String(it.notes), 'base64')); }
+        try { notes = await decryptSecretText(Buffer.from(String(it.notes), 'base64')); }
         catch (err) { continue; }
+        if (typeof notes !== 'string' || notes === '[object Object]') notes = '';
       }
       let totp = '';
       if (it.totp) {
-        try { totp = await safeStorage.decryptStringAsync(Buffer.from(String(it.totp), 'base64')); }
+        try { totp = await decryptSecretText(Buffer.from(String(it.totp), 'base64')); }
         catch (err) { continue; }
+        if (typeof totp !== 'string') totp = '';
       }
       const item = {
         id: typeof it.id === 'string' && it.id ? it.id : randomUUID(),
@@ -461,8 +501,8 @@ async function loadPasswordStore() {
         name: typeof it.name === 'string' ? it.name.slice(0, 256) : '',
         origin: typeof it.origin === 'string' ? it.origin : '',
         username: typeof it.username === 'string' ? it.username.slice(0, 256) : '',
-        password: String(password).slice(0, 1024),
-        notes: String(notes).slice(0, 10000),
+        password: password.slice(0, 1024),
+        notes: notes.slice(0, 10000),
         totp: normalizeTotpSecret(totp),
         favorite: !!it.favorite,
         // Soft deletion: a timestamp when the row sits in the trash, 0
@@ -490,6 +530,15 @@ async function loadPasswordStore() {
       ? raw.neverSave.filter((h) => typeof h === 'string' && h).map((h) => hostnameOf(h)).filter(Boolean)
       : []
   };
+  // A decrypt reported key rotation: rewrite the whole store with the
+  // current key now, fire-and-forget — the file must never wait for the
+  // next unrelated change to follow the OS credential store's rotation.
+  // (passwordStoreLoaded is already true, so this save never re-enters the
+  // load; a failure simply leaves the next regular save to retry.)
+  if (secretsNeedReEncrypt && items.length) {
+    secretsNeedReEncrypt = false;
+    savePasswordStore().catch(() => { /* best effort */ });
+  }
 }
 
 // A login row actually eligible for capture / fill / suggest: notes and
@@ -512,7 +561,7 @@ async function savePasswordStore() {
         kind: it.kind === 'note' ? 'note' : 'login',
         origin: it.origin || '',
         username: it.username || '',
-        pass: it.password ? (await safeStorage.encryptStringAsync(it.password)).toString('base64') : '',
+        pass: it.password ? await encryptSecretText(it.password) : '',
         createdAt: it.createdAt,
         updatedAt: it.updatedAt
       };
@@ -521,8 +570,8 @@ async function savePasswordStore() {
       // lean. The note text and the 2FA seed ARE secret: they are
       // encrypted exactly like the password.
       if (it.name) row.name = it.name;
-      if (it.notes) row.notes = (await safeStorage.encryptStringAsync(it.notes)).toString('base64');
-      if (it.totp) row.totp = (await safeStorage.encryptStringAsync(it.totp)).toString('base64');
+      if (it.notes) row.notes = await encryptSecretText(it.notes);
+      if (it.totp) row.totp = await encryptSecretText(it.totp);
       if (it.favorite) row.favorite = true;
       if (it.trashedAt) row.trashedAt = it.trashedAt;
       // The icon is not secret — it rides unencrypted like the username.
@@ -3090,10 +3139,10 @@ ipcMain.handle('pw:list', () => ({
     favicon: it.kind === 'note' ? null : (it.favicon || faviconCache.get(hostnameOf(it.origin)) || null),
     favorite: !!it.favorite,
     trashedAt: it.trashedAt || 0,
-    hasPassword: !!it.password,
-    hasNotes: !!it.notes,
-    hasTotp: !!it.totp,
-    strength: passwordStrength(it.password),
+    hasPassword: usablePassword(it.password),
+    hasNotes: typeof it.notes === 'string' && !!it.notes,
+    hasTotp: typeof it.totp === 'string' && !!it.totp,
+    strength: usablePassword(it.password) ? passwordStrength(it.password) : 0,
     createdAt: it.createdAt,
     updatedAt: it.updatedAt
   })),
@@ -3120,7 +3169,7 @@ ipcMain.handle('pw:reorder', async (_e, orderedIds) => {
 });
 ipcMain.handle('pw:reveal', (_e, id) => {
   const it = passwordStore.items.find((x) => x.id === id);
-  return it ? it.password : '';
+  return it && usablePassword(it.password) ? it.password : '';
 });
 // The decrypted note text, one entry at a time — same on-demand contract
 // as pw:reveal, for the notes a login or a secure note carries.
@@ -3145,7 +3194,9 @@ ipcMain.handle('pw:generate', (_e, opts) => {
 });
 ipcMain.handle('pw:copy', (_e, id) => {
   const it = passwordStore.items.find((x) => x.id === id);
-  if (!it) return { ok: false };
+  if (!it || !usablePassword(it.password)) {
+    return { ok: false, error: 'There is no readable password stored for this entry.' };
+  }
   clipboard.writeText(it.password);
   return { ok: true };
 });
@@ -3184,6 +3235,7 @@ ipcMain.handle('pw:fillById', (e, id) => {
   let pageUrl = '';
   try { pageUrl = hit.tab.view.webContents.getURL(); } catch (err) { return { ok: false }; }
   if (!/^https?:/i.test(pageUrl) || hostnameOf(pageUrl) !== hostnameOf(it.origin)) return { ok: false };
+  if (!usablePassword(it.password)) return { ok: false };
   return { ok: true, username: it.username, password: it.password };
 });
 // Manual add from the Passwords page's editor. Two kinds: a LOGIN (site +
@@ -3383,6 +3435,7 @@ const PW_FILL_BODY =
   'return true;';
 
 function fillPasswordInTab(st, id, entry) {
+  if (!usablePassword(entry && entry.password)) return;
   const tab = st.tabs.get(id);
   if (!tab || !tab.view || tab.view.webContents.isDestroyed()) return;
   const script = 'try{(function(){var u=' + JSON.stringify(entry.username) + ',p=' + JSON.stringify(entry.password) + ';' + PW_FILL_BODY + '})()}catch(e){}';
@@ -3439,6 +3492,9 @@ function autoFillForTab(st, id, attempt) {
   const matches = passwordStore.items.filter((it) => isLiveLogin(it) && hostnameOf(it.origin) === host);
   if (!matches.length) return;
   const best = matches.reduce((a, b) => ((b.updatedAt || 0) > (a.updatedAt || 0) ? b : a));
+  // An entry whose password cannot be read is never typed into a site's
+  // form — a half-dead row autofills nothing rather than the artifact.
+  if (!usablePassword(best.password)) return;
   const script = 'try{(function(){var u=' + JSON.stringify(best.username) + ',p=' + JSON.stringify(best.password) + ';' + PW_AUTOFILL_BODY + '})()}catch(e){}';
   tab.view.webContents.executeJavaScript(script).then((found) => {
     if (found !== false || attempt >= AUTOFILL_RETRY_DELAYS.length) return;

@@ -275,11 +275,12 @@ internal pages work inside private windows too. Each tab's
 ordinary website loaded in a tab never gets access to bookmarks, history,
 passwords, or settings, regardless of what it tries to call.
 
-Except for the New Tab page and the bundled 2FA app, every internal page
-shares one structure: a fixed left navigation — the Daybreak mark, a
-search box on top, one link per page with the current page highlighted —
-next to a scrolling column of section cards that use the available width
-(up to a generous ceiling) instead of a narrow middle strip. On the
+Except for the New Tab page, the bundled 2FA app and the Passwords vault,
+every internal page shares one structure: a fixed left navigation — the
+Daybreak mark, a search box on top, one link per page with the current
+page highlighted — next to a scrolling column of section cards that use
+the available width (up to a generous ceiling) instead of a narrow middle
+strip. On the
 Settings page
 the sidebar links jump between the settings sections; on every other page
 it links between the pages themselves (Settings, Bookmarks, History,
@@ -288,7 +289,9 @@ box filters that page's own list: rows that don't match are hidden, cards
 left with no matching rows collapse, a "no results" line appears when
 nothing matches, and `Escape` clears the search. Pages without a list to
 filter (view source, error pages) omit the search box and keep the
-sidebar.
+sidebar. The Passwords page is the deliberate exception: it is a
+full-screen manager with its own layout (see below), so it carries no
+Daybreak sidebar column at all.
 
 ### Error pages
 
@@ -432,22 +435,30 @@ nothing is written until you answer it.
   username only if it is still empty) through real input events.
 - **Managing — a full password manager page** — `daybreak://passwords`
   (the Passwords entry in the main menu and in the sidebar) is built like
-  a dedicated password manager, in three panes: a category sidebar, the
-  item list, and a detail card. The categories are All items, Favorites,
-  Logins, Secure notes, Pass monitor, Generator and Trash, each with a
-  live count. Item rows show the account's picture, or the site's own
-  favicon (captured when the login was saved, or looked up from the
-  favicon cache from any visit to the site), or a colored initial — in
-  that order, and a favicon that fails to load swaps to the initial
-  rather than a broken image — plus a colored strength dot and a star for
-  favorites. The detail card shows every field with per-field actions:
-  copy the username, show/copy the password, open the site, a live 2FA
-  code, and the note text; Edit, Add to favorites and Move to trash sit
-  underneath. Rows are drag-to-reorder in the plain All items view (the
-  page's order is the order used everywhere, including the fill menu),
-  and the whole page is another auto-sync surface: a login saved from the
-  save bar, edited in another window or imported elsewhere appears
-  without a manual reload.
+  a dedicated password manager, and it runs full screen: the page fills
+  the whole window edge to edge with three panes separated by hairline
+  borders — the category rail, the item list, and the detail card — with
+  no Daybreak sidebar column, no centered card and no outer margins; each
+  pane scrolls on its own, and below ~980px of width the panes stack and
+  the page scrolls again. The rail carries the categories — All items,
+  Favorites, Logins, Secure notes, Pass monitor, Generator, Never save
+  and Trash, each with a live count — plus "New item" on top and the
+  utilities at the bottom (Import JSON, Export JSON, Delete all data and
+  a Settings link back to the rest of Daybreak). The list pane has the
+  search box on top: typing filters the active category live (items match
+  on title, username and site) and `Escape` clears it. Item rows show the
+  account's picture, or the site's own favicon (captured when the login
+  was saved, or looked up from the favicon cache from any visit to the
+  site), or a colored initial — in that order, and a favicon that fails
+  to load swaps to the initial rather than a broken image — plus a
+  colored strength dot and a star for favorites. The detail card shows
+  every field with per-field actions: copy the username, show/copy the
+  password, open the site, a live 2FA code, and the note text; Edit, Add
+  to favorites and Move to trash sit underneath. Rows are drag-to-reorder
+  in the plain All items view (the page's order is the order used
+  everywhere, including the fill menu), and the whole page is another
+  auto-sync surface: a login saved from the save bar, edited in another
+  window or imported elsewhere appears without a manual reload.
 - **Secure notes** — alongside logins, the store keeps free-form notes
   (name + text), encrypted with the same OS-keyed credential store as the
   passwords. A note's detail view shows the decrypted text directly;
@@ -469,10 +480,11 @@ nothing is written until you answer it.
   The result can be copied or sent straight into a new login via "Use in
   new login"; the editor's password field carries the same generator in a
   small popover.
-- **Never save** — a card below the manager lists the sites you answered
+- **Never save** — a category of the vault lists the sites you answered
   "Never" on, with "Allow again" to undo; a site on that list never
   raises the save bar, and it is excluded from capture only — a login you
-  add manually for it still works.
+  add manually for it still works. The category's detail pane explains
+  what the list does.
 - **Trash** — Move to trash hides an entry from every list, from
   autofill, from the fill menus and from capture without destroying it;
   the Trash category restores entries or deletes them forever, and

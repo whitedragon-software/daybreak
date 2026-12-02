@@ -1937,29 +1937,42 @@ function downloadsPage() {
 function passwordsPage() {
   const body = `
     <style>
-      /* ---- Pass-style three-pane manager ----
-         Left: categories (All / Favorites / Logins / Secure notes / Pass
-         monitor / Generator / Trash). Middle: the item list for the active
-         category. Right: the full detail card for the selected item — the
-         same shape the major password managers use, built from the shared
-         panel tokens so theme and typography stay one system. */
+      /* ---- Full-screen Pass-style vault ----
+         The one internal page that runs without the shared shell: it
+         fills the window edge to edge with its own three panes — the
+         category rail, the item list and the detail card — the shape a
+         dedicated password manager uses. No Daybreak sidebar column, no
+         centered column cap, no card margins; the panes are separated by
+         hairline borders and each scrolls on its own. */
+      html, body { height: 100%; }
+      body { overflow: hidden; }
+      .pwpro-root { height: 100vh; display: flex; flex-direction: column; }
+      .pw-warn {
+        padding: 9px 16px; font-size: 12px; color: var(--text); flex-shrink: 0;
+        background: color-mix(in srgb, var(--danger) 12%, transparent);
+        border-bottom: 1px solid var(--border);
+      }
       .pwpro {
-        display: grid;
-        grid-template-columns: 210px minmax(240px, 330px) minmax(0, 1fr);
-        gap: 14px;
-        align-items: stretch;
+        flex: 1; min-height: 0;
+        display: grid; grid-template-columns: 236px minmax(300px, 400px) minmax(0, 1fr);
       }
-      .pwpro-side, .pwpro-listpane, .pwpro-detail {
-        background: var(--card); border-radius: 12px; min-height: 430px;
+      .pwpro-side {
+        border-right: 1px solid var(--border); padding: 14px 10px 12px;
+        display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: hidden;
       }
-      .pwpro-side { padding: 12px 10px; display: flex; flex-direction: column; gap: 10px; }
-      .pwpro-new { width: 100%; text-align: center; }
-      .pwpro-cats { display: flex; flex-direction: column; gap: 2px; }
+      .pwpro-brand { display: flex; align-items: center; gap: 9px; padding: 0 10px; font-size: 14px; font-weight: 600; color: var(--text); flex-shrink: 0; }
+      .pwpro-mark {
+        width: 16px; height: 16px; border-radius: 50%; flex-shrink: 0;
+        border: 2px solid var(--accent); border-bottom-color: transparent;
+        transform: rotate(-45deg);
+      }
+      .pwpro-new { width: 100%; text-align: center; flex-shrink: 0; }
+      .pwpro-cats { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
       .pcat {
         display: flex; align-items: center; gap: 9px;
         padding: 7px 10px; border-radius: 8px; font-size: 12.5px;
         color: var(--text); cursor: pointer; border: none;
-        background: transparent; text-align: left; width: 100%;
+        background: transparent; text-align: left; width: 100%; flex-shrink: 0;
       }
       .pcat:hover { background: var(--hover); }
       .pcat.active {
@@ -1971,12 +1984,53 @@ function passwordsPage() {
       .pcat svg .f { fill: currentColor; stroke: none; }
       .pcat-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .pcat-count { font-size: 10.5px; color: var(--text-dim); flex-shrink: 0; }
-      .pcat-sep { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); padding: 8px 10px 2px; }
-      .pwpro-side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 4px; }
-      .pwpro-side-foot button { text-align: center; }
-      .pwpro-listhead { display: flex; align-items: center; gap: 8px; padding: 14px 14px 8px; }
-      .pwpro-listtitle { font-size: 14px; font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .pwpro-items { padding: 0 8px 10px; overflow-y: auto; }
+      .pcat-sep { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); padding: 8px 10px 2px; flex-shrink: 0; }
+      .pwpro-side-foot { border-top: 1px solid var(--border); padding-top: 10px; display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
+      .pwpro-footbtn {
+        border: none; background: transparent; cursor: pointer;
+        font-size: 12px; color: var(--text); text-align: left;
+        padding: 7px 10px; border-radius: 6px;
+      }
+      .pwpro-footbtn:hover { background: var(--hover); }
+      .pwpro-footbtn.danger-text { color: var(--danger); }
+      a.pwpro-navlink {
+        font-size: 12px; color: var(--text-dim); text-decoration: none;
+        padding: 7px 10px; border-radius: 6px; margin-top: 4px;
+      }
+      a.pwpro-navlink:hover { background: var(--hover); color: var(--text); }
+      .pwpro-listpane {
+        display: flex; flex-direction: column; min-width: 0; min-height: 0;
+        border-right: 1px solid var(--border);
+      }
+      .pwpro-listhead { display: flex; align-items: center; gap: 8px; padding: 14px 16px 10px; flex-shrink: 0; }
+      .pwpro-listtitlewrap { flex: 1; min-width: 0; }
+      .pwpro-listtitle { font-size: 15px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .pwpro-listcount { font-size: 11px; color: var(--text-dim); margin-top: 1px; }
+      .pwpro-searchrow { padding: 0 12px 10px; flex-shrink: 0; }
+      .pwpro-search { position: relative; }
+      .pwpro-search input {
+        width: 100%; padding: 8px 12px 8px 32px; border: 1px solid var(--border);
+        border-radius: 8px; background: var(--bg); color: var(--text);
+        font-size: 12.5px; outline: none;
+      }
+      .pwpro-search input:focus { border-color: var(--accent); }
+      .pwpro-search svg {
+        position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
+        width: 13px; height: 13px; fill: none; stroke: var(--text-dim); stroke-width: 2;
+        stroke-linecap: round;
+      }
+      .pwmon-chips { display: flex; gap: 8px; padding: 0 14px 8px; flex-wrap: wrap; flex-shrink: 0; }
+      .pwmon-chip {
+        border: 1px solid var(--border); background: transparent; color: var(--text);
+        border-radius: 16px; padding: 4px 12px; font-size: 12px; cursor: pointer;
+      }
+      .pwmon-chip:hover { background: var(--hover); }
+      .pwmon-chip.active {
+        border-color: var(--accent); color: var(--accent);
+        background: color-mix(in srgb, var(--accent) 12%, transparent);
+      }
+      .pwmon-chip b { font-weight: 600; }
+      .pwpro-items { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 12px; }
       .pwrow {
         display: flex; align-items: center; gap: 10px;
         padding: 9px 10px; border-radius: 8px; cursor: pointer;
@@ -2001,23 +2055,14 @@ function passwordsPage() {
       .pw-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
       .pw-star { width: 13px; height: 13px; flex-shrink: 0; fill: var(--accent); stroke: none; }
       .pw-meta { font-size: 10.5px; color: var(--text-dim); flex-shrink: 0; }
-      .pwmon-chips { display: flex; gap: 8px; padding: 0 14px 8px; flex-wrap: wrap; }
-      .pwmon-chip {
-        border: 1px solid var(--border); background: transparent; color: var(--text);
-        border-radius: 16px; padding: 4px 12px; font-size: 12px; cursor: pointer;
-      }
-      .pwmon-chip:hover { background: var(--hover); }
-      .pwmon-chip.active {
-        border-color: var(--accent); color: var(--accent);
-        background: color-mix(in srgb, var(--accent) 12%, transparent);
-      }
-      .pwmon-chip b { font-weight: 600; }
-      .pwpro-detail { padding: 18px; overflow-y: auto; }
-      .pw-empty-detail { color: var(--text-dim); font-size: 12.5px; text-align: center; padding: 150px 10px; }
+      .pwpro-detail { min-width: 0; min-height: 0; overflow-y: auto; padding: 24px 30px 30px; }
+      #pwDetail > * { max-width: 640px; }
+      .pw-empty-detail { color: var(--text-dim); font-size: 12.5px; text-align: center; padding: 34vh 10px 0; margin: 0 auto; }
       .pw-detail-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
       .pw-detail-headtext { min-width: 0; }
-      .pw-detail-title { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .pw-detail-sub { font-size: 11.5px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+      .pw-detail-title { font-size: 17px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .pw-detail-sub { font-size: 12px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+      .pw-lede { font-size: 12.5px; color: var(--text-dim); line-height: 1.6; margin: 10px 0 0; }
       .pw-field { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border); }
       .pw-field.pw-field-top { align-items: flex-start; }
       .pw-field-label { width: 86px; font-size: 11px; color: var(--text-dim); flex-shrink: 0; padding-top: 1px; }
@@ -2029,7 +2074,7 @@ function passwordsPage() {
       .pw-note-pre {
         white-space: pre-wrap; word-break: break-word;
         font: 12px/1.55 ui-monospace, Consolas, Menlo, monospace;
-        background: var(--hover); border-radius: 8px; padding: 12px; margin: 0;
+        background: var(--hover); border-radius: 8px; padding: 12px; margin: 10px 0 0;
       }
       .pw-meta-line { font-size: 11px; color: var(--text-dim); margin-top: 12px; }
       .pw-detail-actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
@@ -2041,7 +2086,7 @@ function passwordsPage() {
         font-family: ui-monospace, Consolas, Menlo, monospace;
         font-size: 16px; line-height: 1.5; background: var(--hover);
         padding: 16px 14px; border-radius: 10px; word-break: break-all;
-        text-align: center; letter-spacing: .04em;
+        text-align: center; letter-spacing: .04em; margin-top: 10px;
       }
       input[type="range"] { accent-color: var(--accent); flex: 1.4; }
       input[type="checkbox"] { accent-color: var(--accent); }
@@ -2059,57 +2104,64 @@ function passwordsPage() {
       }
       textarea:focus { border-color: var(--accent); }
       .pw-gen-pop {
-        position: fixed; z-index: 60; background: var(--card); border: 1px solid var(--border);
+        position: fixed; z-index: 60; background: var(--card, var(--bg)); border: 1px solid var(--border);
         border-radius: 10px; padding: 14px; width: 300px; box-shadow: 0 10px 34px rgba(0,0,0,.22);
       }
       .pw-gen-pop-title { font-size: 12px; font-weight: 600; margin-bottom: 10px; }
-      .pw-gen-pop .pw-gen-out { font-size: 13px; padding: 10px; }
+      .pw-gen-pop .pw-gen-out { font-size: 13px; padding: 10px; margin-top: 0; }
+      .pw-hide { display: none !important; }
       @media (max-width: 980px) {
-        .pwpro { grid-template-columns: 1fr; }
-        .pwpro-side { flex-direction: row; flex-wrap: wrap; align-items: flex-start; }
-        .pwpro-cats { flex-direction: row; flex-wrap: wrap; flex: 1; }
+        body { overflow: auto; }
+        .pwpro-root { height: auto; min-height: 100vh; }
+        .pwpro { display: block; }
+        .pwpro-side { border-right: none; border-bottom: 1px solid var(--border); }
+        .pwpro-cats { flex-direction: row; flex-wrap: wrap; overflow: visible; }
         .pcat { width: auto; }
         .pcat-sep { width: 100%; padding-top: 2px; }
-        .pwpro-side-foot { margin-top: 0; flex-direction: row; }
-        .pwpro-detail { min-height: 300px; }
+        .pwpro-side-foot { flex-direction: row; flex-wrap: wrap; }
+        a.pwpro-navlink { margin-top: 0; }
+        .pwpro-listpane { border-right: none; border-bottom: 1px solid var(--border); }
+        .pwpro-items { max-height: 46vh; }
+        .pwpro-detail { padding: 16px; min-height: 300px; }
+        .pw-empty-detail { padding: 60px 10px 0; }
       }
     </style>
-    <section class="p-card" data-filtergroup>
-      <div class="p-head">
-        <h2>Passwords</h2>
-        <div class="p-actions">
-          <button class="secondary" id="exportBtn">Export JSON</button>
-          <button class="secondary" id="importBtn">Import JSON</button>
-        </div>
-      </div>
-      <div class="p-lede pn-hide" id="warnBox">Password saving is unavailable because this system offers no encrypted credential storage. Existing entries still show, but new ones cannot be saved.</div>
+    <div class="pwpro-root">
+      <div class="pw-warn pw-hide" id="warnBox">Password saving is unavailable because this system offers no encrypted credential storage. Existing entries still show, but new ones cannot be saved.</div>
       <div class="pwpro">
         <aside class="pwpro-side">
+          <div class="pwpro-brand"><span class="pwpro-mark" aria-hidden="true"></span>Passwords</div>
           <button class="action pwpro-new" id="newItemBtn">+ New item</button>
           <nav class="pwpro-cats" id="pwCats" aria-label="Password categories"></nav>
           <div class="pwpro-side-foot">
-            <button class="secondary danger-text" id="clearBtn">Delete all data</button>
+            <button class="pwpro-footbtn" id="importBtn" type="button">Import JSON</button>
+            <button class="pwpro-footbtn" id="exportBtn" type="button">Export JSON</button>
+            <button class="pwpro-footbtn danger-text" id="clearBtn" type="button">Delete all data</button>
+            <a class="pwpro-navlink" href="daybreak://settings">Settings</a>
           </div>
         </aside>
-        <div class="pwpro-listpane">
+        <section class="pwpro-listpane">
           <div class="pwpro-listhead">
-            <div class="pwpro-listtitle" id="listTitle">All items</div>
-            <button class="secondary danger-text pn-hide" id="emptyTrashBtn">Empty trash</button>
+            <div class="pwpro-listtitlewrap">
+              <div class="pwpro-listtitle" id="listTitle">All items</div>
+              <div class="pwpro-listcount" id="listCount"></div>
+            </div>
+            <button class="secondary danger-text pw-hide" id="emptyTrashBtn" type="button">Empty trash</button>
           </div>
-          <div class="pwmon-chips pn-hide" id="monChips"></div>
+          <div class="pwpro-searchrow">
+            <div class="pwpro-search">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="16.5" y1="16.5" x2="21" y2="21"></line></svg>
+              <input type="search" id="pwSearch" placeholder="Search passwords" autocomplete="off" aria-label="Search passwords">
+            </div>
+          </div>
+          <div class="pwmon-chips pw-hide" id="monChips"></div>
           <div class="pwpro-items" id="pwList"><div class="empty">Loading&hellip;</div></div>
-        </div>
-        <div class="pwpro-detail" id="pwDetail">
+        </section>
+        <section class="pwpro-detail" id="pwDetail">
           <div class="pw-empty-detail">Select an item to see its details</div>
-        </div>
+        </section>
       </div>
-    </section>
-    <section class="p-card" data-filtergroup>
-      <div class="p-head"><h2>Never save</h2></div>
-      <div class="p-lede">Sites you told Daybreak to stop asking about. "Allow again" starts offering to save on them once more.</div>
-      <div id="blockedList"></div>
-    </section>
-    <div class="empty pn-hide" id="pnNoResults">No matching rows</div>
+    </div>
 
     <div id="pwBackdrop" style="position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;z-index:50">
       <div class="pw-editor">
@@ -2170,8 +2222,9 @@ function passwordsPage() {
   `;
   const script = `
     var data = { available: true, items: [], neverSave: [], health: { weakIds: [], reusedIds: [], oldIds: [] } };
-    var view = 'all';          // all | favorites | logins | notes | security | generator | trash
+    var view = 'all';          // all | favorites | logins | notes | security | generator | never | trash
     var monGroup = 'weak';     // active monitor group while view === 'security'
+    var searchQ = '';          // lowercase text of the list-pane search box
     var selectedId = null;
     var revealed = {};         // id -> true while the password is revealed
     var noteShown = {};        // id -> true while the note text is revealed
@@ -2186,7 +2239,7 @@ function passwordsPage() {
     var STRENGTH_LABELS = ['Very weak', 'Weak', 'Fair', 'Strong', 'Very strong'];
     var STRENGTH_COLORS = ['#d93025', '#e8710a', '#f9ab00', '#188038', '#188038'];
 
-    // ---- category icons (static markup, same stroke language as the sidebar) ----
+    // ---- category icons (static markup, same stroke language as the shell) ----
     function svgIcon(name) {
       var paths = {
         all: '<rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect>',
@@ -2195,6 +2248,7 @@ function passwordsPage() {
         note: '<path d="M6 2.5h9l4 4v15H6z"></path><path d="M15 2.5v4h4M9 12.5h6M9 16.5h6"></path>',
         shield: '<path d="M12 2.5l7.5 3v6c0 5-3.2 8.5-7.5 10-4.3-1.5-7.5-5-7.5-10v-6z"></path><path d="M9 12l2 2 4-4.5"></path>',
         dice: '<rect x="3.5" y="3.5" width="17" height="17" rx="3"></rect><circle cx="8.3" cy="8.3" r="1.5" class="f"></circle><circle cx="15.7" cy="8.3" r="1.5" class="f"></circle><circle cx="8.3" cy="15.7" r="1.5" class="f"></circle><circle cx="15.7" cy="15.7" r="1.5" class="f"></circle>',
+        nosave: '<circle cx="12" cy="12" r="8.5"></circle><path d="M6 6l12 12"></path>',
         trash: '<path d="M4 6.5h16M9 6.5V4h6v2.5M6.5 6.5l1 14h9l1-14M10 10.5v6M14 10.5v6"></path>'
       };
       return '<svg viewBox="0 0 24 24" aria-hidden="true">' + (paths[name] || '') + '</svg>';
@@ -2239,7 +2293,7 @@ function passwordsPage() {
       return d ? new Date(d).toLocaleDateString() : '';
     }
     function searchActive() {
-      var b = document.getElementById('pnSearch');
+      var b = document.getElementById('pwSearch');
       return !!(b && b.value.trim());
     }
     function liveItems() {
@@ -2257,17 +2311,36 @@ function passwordsPage() {
       ['weakIds', 'reusedIds', 'oldIds'].forEach(function (k) { (h[k] || []).forEach(function (id) { all[id] = true; }); });
       return Object.keys(all).length;
     }
+    // The search box filters the CURRENT category's items in place — a
+    // data-driven filter (rows that do not match are simply not rendered),
+    // so there is no DOM hiding to redo after every render pass.
+    function matchesQuery(it) {
+      if (!searchQ) return true;
+      var hay = [displayTitle(it), it.username, it.host, it.origin]
+        .map(function (x) { return String(x == null ? '' : x); }).join(' ').toLowerCase();
+      return hay.indexOf(searchQ) >= 0;
+    }
     function itemsInView() {
-      if (view === 'trash') return (data.items || []).filter(function (it) { return !!it.trashedAt; });
-      if (view === 'security') {
+      var rows;
+      if (view === 'trash') {
+        rows = (data.items || []).filter(function (it) { return !!it.trashedAt; });
+      } else if (view === 'security') {
         var ids = monitorIds();
-        return liveItems().filter(function (it) { return it.kind !== 'note' && ids[it.id]; });
+        rows = liveItems().filter(function (it) { return it.kind !== 'note' && ids[it.id]; });
+      } else {
+        var live = liveItems();
+        if (view === 'favorites') rows = live.filter(function (it) { return it.favorite; });
+        else if (view === 'logins') rows = live.filter(function (it) { return it.kind !== 'note'; });
+        else if (view === 'notes') rows = live.filter(function (it) { return it.kind === 'note'; });
+        else rows = live;
       }
-      var live = liveItems();
-      if (view === 'favorites') return live.filter(function (it) { return it.favorite; });
-      if (view === 'logins') return live.filter(function (it) { return it.kind !== 'note'; });
-      if (view === 'notes') return live.filter(function (it) { return it.kind === 'note'; });
-      return live;
+      if (searchQ) rows = rows.filter(matchesQuery);
+      return rows;
+    }
+    function neverHostsInView() {
+      return (data.neverSave || []).filter(function (h) {
+        return !searchQ || String(h).toLowerCase().indexOf(searchQ) >= 0;
+      });
     }
 
     var CATS = [
@@ -2279,12 +2352,14 @@ function passwordsPage() {
       { sep: 'Tools' },
       { key: 'security', label: 'Pass monitor', icon: 'shield' },
       { key: 'generator', label: 'Generator', icon: 'dice' },
+      { key: 'never', label: 'Never save', icon: 'nosave' },
       { sep: '' },
       { key: 'trash', label: 'Trash', icon: 'trash', danger: true }
     ];
     function countFor(key) {
       if (key === 'generator') return null;
       if (key === 'security') return monitorCount();
+      if (key === 'never') return (data.neverSave || []).length;
       if (key === 'all') return liveItems().length;
       if (key === 'favorites') return liveItems().filter(function (it) { return it.favorite; }).length;
       if (key === 'logins') return liveItems().filter(function (it) { return it.kind !== 'note'; }).length;
@@ -2324,28 +2399,36 @@ function passwordsPage() {
 
     function render() {
       var warn = document.getElementById('warnBox');
-      if (warn) warn.classList.toggle('pn-hide', !!data.available);
+      if (warn) warn.classList.toggle('pw-hide', !!data.available);
       renderCats();
       renderList();
       renderDetail();
-      renderNeverSave();
     }
 
-    // The never-save blocklist: a site on this list never raises the
-    // "Save password?" bar again; "Allow again" removes it from the list.
+    // The never-save blocklist, rendered as a category: rows live in the
+    // list pane, the explainer sits in the detail pane. A site on this
+    // list never raises the "Save password?" bar again; "Allow again"
+    // removes it from the list and the prompts return.
     function renderNeverSave() {
-      var el = document.getElementById('blockedList');
+      var el = document.getElementById('pwList');
       if (!el) return;
-      if (!(data.neverSave || []).length) {
-        el.innerHTML = '<div class="empty">Nothing is on the never-save list</div>';
+      var hosts = neverHostsInView();
+      if (!hosts.length) {
+        var t = searchQ ? ('No sites match "' + searchQ + '".') : 'No sites are on the never-save list.';
+        el.innerHTML = '<div class="empty">' + escapeHtml(t) + '</div>';
         return;
       }
-      el.innerHTML = data.neverSave.map(function (h) {
-        return '<div class="p-row" data-filter><div class="p-main"><div class="p-title">' + escapeHtml(h) + '</div></div>' +
+      el.innerHTML = hosts.map(function (h) {
+        var hue = hueFor(h);
+        return '<div class="pwrow">' +
+          '<span class="pw-avatar" style="background:hsl(' + hue + ',55%,45%)">' + escapeHtml((h[0] || '?').toUpperCase()) + '</span>' +
+          '<div class="pwrow-main"><div class="pwrow-title">' + escapeHtml(h) + '</div>' +
+          '<div class="pwrow-sub">Save prompts are turned off here</div></div>' +
           '<button class="icon-btn" data-host="' + escapeHtml(h) + '">Allow again</button></div>';
       }).join('');
       el.querySelectorAll('button[data-host]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
           api.unblockSite(btn.getAttribute('data-host')).then(function () {
             showToast('Saving will be offered again on this site');
             load();
@@ -2357,7 +2440,7 @@ function passwordsPage() {
     var LIST_TITLES = {
       all: 'All items', favorites: 'Favorites', logins: 'Logins',
       notes: 'Secure notes', security: 'Pass monitor',
-      generator: 'Generator', trash: 'Trash'
+      generator: 'Generator', never: 'Never save', trash: 'Trash'
     };
     var EMPTY_TEXTS = {
       all: 'No saved items yet. Sign in on a website and Daybreak will offer to save it, or use "New item" on the left.',
@@ -2370,31 +2453,42 @@ function passwordsPage() {
     function renderList() {
       var titleEl = document.getElementById('listTitle');
       if (titleEl) titleEl.textContent = LIST_TITLES[view] || 'All items';
+      var countEl = document.getElementById('listCount');
       var emptyBtn = document.getElementById('emptyTrashBtn');
-      if (emptyBtn) emptyBtn.classList.toggle('pn-hide', !(view === 'trash' && itemsInView().length));
       var chips = document.getElementById('monChips');
-      if (chips) {
-        if (view === 'security') { chips.classList.remove('pn-hide'); renderMonChips(); }
-        else chips.classList.add('pn-hide');
-      }
       var el = document.getElementById('pwList');
       if (!el) return;
       if (view === 'generator') {
+        if (countEl) countEl.textContent = '';
+        if (emptyBtn) emptyBtn.classList.add('pw-hide');
+        if (chips) chips.classList.add('pw-hide');
         el.innerHTML = generatorControlsHtml();
         wireGeneratorControls(el);
-        panelFilter();
+        return;
+      }
+      if (view === 'never') {
+        var hosts = neverHostsInView();
+        if (countEl) countEl.textContent = hosts.length + (hosts.length === 1 ? ' site' : ' sites');
+        if (emptyBtn) emptyBtn.classList.add('pw-hide');
+        if (chips) chips.classList.add('pw-hide');
+        renderNeverSave();
         return;
       }
       var rows = itemsInView();
+      if (countEl) countEl.textContent = rows.length + (rows.length === 1 ? ' item' : ' items');
+      if (emptyBtn) emptyBtn.classList.toggle('pw-hide', !(view === 'trash' && rows.length));
+      if (chips) {
+        if (view === 'security') { chips.classList.remove('pw-hide'); renderMonChips(); }
+        else chips.classList.add('pw-hide');
+      }
       if (!rows.length) {
-        el.innerHTML = '<div class="empty">' + escapeHtml(EMPTY_TEXTS[view] || 'Nothing here.') + '</div>';
-        panelFilter();
+        var t = searchQ ? ('No items match "' + searchQ + '".') : (EMPTY_TEXTS[view] || 'Nothing here.');
+        el.innerHTML = '<div class="empty">' + escapeHtml(t) + '</div>';
         return;
       }
       el.innerHTML = rows.map(rowHtml).join('');
       wireRows(el);
       wireAvatarFallbacks(el);
-      panelFilter();
     }
     function rowHtml(it) {
       var title = displayTitle(it);
@@ -2405,7 +2499,7 @@ function passwordsPage() {
         : '';
       var star = it.favorite ? '<svg class="pw-star" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"></path></svg>' : '';
       var meta = it.trashedAt ? '<span class="pw-meta">In trash</span>' : '';
-      return '<div class="pwrow' + (it.id === selectedId ? ' sel' : '') + '" data-id="' + escapeHtml(it.id) + '" data-filter>' +
+      return '<div class="pwrow' + (it.id === selectedId ? ' sel' : '') + '" data-id="' + escapeHtml(it.id) + '">' +
         avatarHtml(it) +
         '<div class="pwrow-main"><div class="pwrow-title">' + escapeHtml(title) + '</div>' +
         '<div class="pwrow-sub">' + escapeHtml(sub) + '</div></div>' +
@@ -2416,10 +2510,10 @@ function passwordsPage() {
       el.querySelectorAll('.pwrow').forEach(function (row) {
         row.addEventListener('click', function () { selectItem(row.getAttribute('data-id')); });
       });
-      // Drag-to-reorder only in the plain "All items" view with no sidebar
-      // search text: a filtered or category view shows a subset, and
-      // committing a subset order would push every hidden item to the end
-      // of the stored order (the same rule the bookmarks manager uses).
+      // Drag-to-reorder only in the plain "All items" view with no search
+      // text: a filtered or category view shows a subset, and committing a
+      // subset order would push every hidden item to the end of the stored
+      // order (the same rule the bookmarks manager uses).
       if (view !== 'all' || searchActive()) return;
       var dragEl = null;
       el.querySelectorAll('.pwrow').forEach(function (row) {
@@ -2488,6 +2582,7 @@ function passwordsPage() {
       stopTotp();
       var el = document.getElementById('pwDetail');
       if (!el) return;
+      if (view === 'never') { renderNeverDetail(el); return; }
       if (view === 'generator') { renderGeneratorDetail(el); return; }
       var it = (data.items || []).find(function (x) { return x.id === selectedId; });
       if (!it) {
@@ -2495,6 +2590,13 @@ function passwordsPage() {
         return;
       }
       if (it.kind === 'note') renderNoteDetail(el, it); else renderLoginDetail(el, it);
+    }
+    function renderNeverDetail(el) {
+      el.innerHTML =
+        '<div class="pw-detail-headtext"><div class="pw-detail-title">Never save</div>' +
+        '<div class="pw-detail-sub">Sites Daybreak no longer asks to save passwords on</div></div>' +
+        '<p class="pw-lede">When you sign in on a site and pick "Never save" on the prompt, the site lands on this list. Daybreak will not raise the save prompt for it again — handy for banks, shared computers and sites where saving is not allowed.</p>' +
+        '<p class="pw-lede">To start saving on a site once more, use "Allow again" next to it in the list on the left. The prompt returns the next time you sign in there.</p>';
     }
     function detailHeadHtml(it) {
       var sub = it.kind === 'note'
@@ -2588,7 +2690,10 @@ function passwordsPage() {
         if (revealed[id]) delete revealed[id]; else revealed[id] = true;
         renderDetail();
       } else if (act === 'copy-pass') {
-        api.copyPassword(id).then(function () { showToast('Password copied to the clipboard'); });
+        api.copyPassword(id).then(function (res) {
+          if (res && res.ok === false) showToast(res.error || 'There is no readable password stored for this entry.');
+          else showToast('Password copied to the clipboard');
+        }).catch(function () { showToast('Could not copy the password'); });
       } else if (act === 'copy-user') {
         copyText(it.username || '');
       } else if (act === 'copy-totp') {
@@ -2687,7 +2792,7 @@ function passwordsPage() {
         '<input type="checkbox" id="genDigitsCtl"' + (genOpts.digits ? ' checked' : '') + '></div>' +
         '<div class="pw-gen-row"><label for="genSymsCtl">Symbols</label>' +
         '<input type="checkbox" id="genSymsCtl"' + (genOpts.symbols ? ' checked' : '') + '></div>' +
-        '<div class="p-lede" style="padding:0">The generated password appears on the right. "Use in new login" opens the editor with it filled in.</div>' +
+        '<div class="pw-lede">The generated password appears on the right. "Use in new login" opens the editor with it filled in.</div>' +
         '</div>';
     }
     function wireGeneratorControls(el) {
@@ -2719,7 +2824,7 @@ function passwordsPage() {
         '<div class="pw-detail-head"><span class="pw-avatar pw-avatar-lg" style="background:var(--accent)">' + '&#10022;' + '</span>' +
         '<div class="pw-detail-headtext"><div class="pw-detail-title">Password generator</div>' +
         '<div class="pw-detail-sub">Random, generated on this device with crypto-grade randomness</div></div></div>' +
-        '<div class="pw-gen-out" id="genOut">' + escapeHtml(genPassword || '\u2026') + '</div>' +
+        '<div class="pw-gen-out" id="genOut">' + escapeHtml(genPassword || '\\u2026') + '</div>' +
         '<div class="pw-strength-inline" id="genStrength" style="color:' + STRENGTH_COLORS[strength] + ';margin-top:8px">' + escapeHtml(STRENGTH_LABELS[strength]) + '</div>' +
         '<div class="pw-detail-actions">' +
         '<button class="action" data-gact="regen">Generate</button>' +
@@ -2831,7 +2936,7 @@ function passwordsPage() {
       document.getElementById('editNoteName').value = item ? (item.name || '') : '';
       var notesEl = document.getElementById('editNotes');
       notesEl.value = '';
-      notesEl.placeholder = item ? 'Loading the stored note\u2026' : 'Anything you want to keep with this item — encrypted like the passwords';
+      notesEl.placeholder = item ? 'Loading the stored note\\u2026' : 'Anything you want to keep with this item — encrypted like the passwords';
       updateEdStrength();
       syncIconControls(item);
       backdrop.style.display = 'flex';
@@ -2876,6 +2981,11 @@ function passwordsPage() {
         closeEditor();
         showToast(wasEdit ? 'Item updated' : 'Item saved');
         load();
+      }).catch(function () {
+        // A rejected call means the encrypted store could not be written
+        // (for instance an unavailable OS credential store) — say so instead
+        // of leaving the dialog hanging with no feedback.
+        showToast('Could not save the item');
       });
     }
 
@@ -2930,6 +3040,24 @@ function passwordsPage() {
       if (genPop.contains(e.target) || e.target === document.getElementById('genBtn')) return;
       closeGenPop();
     });
+
+    // ---- list-pane search: filters the active category in place ----
+    var searchBox = document.getElementById('pwSearch');
+    if (searchBox) {
+      searchBox.addEventListener('input', function () {
+        searchQ = searchBox.value.trim().toLowerCase();
+        renderList();
+      });
+      searchBox.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          searchBox.value = '';
+          searchQ = '';
+          renderList();
+          searchBox.blur();
+        }
+      });
+    }
 
     // ---- data load + top-level wiring ----
     function load() {
@@ -3030,7 +3158,21 @@ function passwordsPage() {
     // revealed state survives the refresh (it lives outside the render).
     onStoreSync('passwords', function () { load(); });
   `;
-  return panelShell({ title: 'Passwords', active: 'passwords', search: 'Search passwords', body: body, script: script });
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Passwords — Daybreak</title>
+<style>${BASE_STYLE}</style>
+</head>
+<body>
+${body}
+<div id="toast"></div>
+<script>${SCRIPT_COMMON}
+${THEME_INIT}
+${script}</script>
+</body>
+</html>`;
 }
 
 function aboutPage() {
