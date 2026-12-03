@@ -348,6 +348,13 @@ const PANEL_STYLE = `
   }
   button.secondary.danger-text { color: var(--danger); }
   .pn-hide { display: none !important; }
+  /* Clipboard history rows: the copied text is the row's title, clamped to
+     three lines (copies can be long; the full text still lands on the
+     clipboard when the row is clicked). */
+  .clip-text {
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+    overflow: hidden; white-space: normal; word-break: break-word;
+  }
   @media (max-width: 760px) {
     .pn-nav { position: static; width: auto; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
     .pn-main { margin-left: 0; }
@@ -3716,6 +3723,13 @@ const APPS = [
     mark: '2F',
     description: 'Local two-factor authentication codes. Everything stays on this device.',
     url: 'daybreak://2FA'
+  },
+  {
+    id: 'clipboard',
+    name: 'Clipboard history',
+    mark: 'CB',
+    description: 'Everything you copy on this computer, kept one click away. The last 200 copies, searchable.',
+    url: 'daybreak://clipboard'
   }
 ];
 
@@ -3739,6 +3753,92 @@ function appsPage() {
     <div class="empty pn-hide" id="pnNoResults">No matching apps</div>
   `;
   return panelShell({ title: 'Apps', active: 'apps', search: 'Search apps', body: body, script: '' });
+}
+
+// ---------------- clipboard history (daybreak://clipboard) ----------------
+
+// The Apps hub's Clipboard history tool. The system clipboard is global, so
+// everything copied anywhere on the computer (while Daybreak is running)
+// lands in the main process's store; this page lists the recorded copies
+// newest first. Clicking a row — or its Copy button — puts that copy back on
+// the clipboard, so an earlier copy is one click away again. Rows are
+// searchable (the shared sidebar filter), removable one by one, and the
+// whole list is clearable behind a confirmation. The page refreshes itself
+// through the store auto-sync, so a copy made in another window appears at
+// once. Copies made from the Passwords page are never recorded (suppressed
+// in the main process), and the clipboard's current content is left alone
+// by Clear — only the recorded history is wiped.
+function clipboardPage() {
+  const body = `
+    <section class="p-card" data-filtergroup>
+      <div class="p-head">
+        <h2>Clipboard history</h2>
+        <div class="p-actions">
+          <button class="secondary danger-text" id="clearBtn">Clear all</button>
+        </div>
+      </div>
+      <div class="p-lede">Daybreak keeps the last 200 things you copy on this computer while it is running. Click a row to copy it again. Copies made from the Passwords page are never recorded.</div>
+      <div id="list"><div class="empty">Loading&#8230;</div></div>
+    </section>
+    <div class="empty pn-hide" id="pnNoResults">No matching copies</div>
+  `;
+  const script = `
+    var all = [];
+    function fmtTime(ts) {
+      var d = new Date(ts);
+      var today = new Date();
+      var sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+      return sameDay ? d.toLocaleTimeString() : d.toLocaleString();
+    }
+    function copyRow(id) {
+      window.internalAPI.copyClipboardItem(id).then(function (res) {
+        if (res && res.ok) showToast('Copied \u2014 paste it anywhere');
+        else showToast('That copy is gone');
+      });
+    }
+    function render(list) {
+      var el = document.getElementById('list');
+      if (!list.length) {
+        el.innerHTML = '<div class="empty">Copies you make anywhere will appear here</div>';
+      } else {
+        // Built with textContent-escaped strings only: the copied text is
+        // arbitrary content from any application, so it must never be
+        // parsed as markup.
+        el.innerHTML = list.map(function (it) {
+          var preview = String(it.text || '').replace(/\\r?\\n+/g, ' ');
+          return '<div class="p-row clip-row" data-filter data-id="' + escapeHtml(it.id) + '">' +
+            '<div class="p-main" style="min-width:0">' +
+            '<div class="p-title clip-text">' + escapeHtml(preview) + '</div>' +
+            '<div class="p-sub">' + escapeHtml(fmtTime(it.timestamp)) + ' \u00b7 ' + String(it.text || '').length + ' characters</div></div>' +
+            '<button class="icon-btn" data-copy="' + escapeHtml(it.id) + '">Copy</button>' +
+            '<button class="icon-btn" data-del="' + escapeHtml(it.id) + '">Remove</button>' +
+            '</div>';
+        }).join('');
+        el.querySelectorAll('.clip-row').forEach(function (row) {
+          row.addEventListener('click', function () { copyRow(row.getAttribute('data-id')); });
+        });
+        el.querySelectorAll('button[data-copy]').forEach(function (btn) {
+          btn.addEventListener('click', function (e) { e.stopPropagation(); copyRow(btn.getAttribute('data-copy')); });
+        });
+        el.querySelectorAll('button[data-del]').forEach(function (btn) {
+          btn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            window.internalAPI.removeClipboardItem(btn.getAttribute('data-del')).then(function (list) { all = list; render(all); });
+          });
+        });
+      }
+      panelFilter();
+    }
+    window.internalAPI.getClipboard().then(function (list) { all = list; render(all); });
+    document.getElementById('clearBtn').addEventListener('click', function () {
+      if (all.length && !window.confirm('Clear the whole clipboard history? The clipboard itself keeps its current content.')) return;
+      window.internalAPI.clearClipboard().then(function () { all = []; render(all); });
+    });
+    onStoreSync('clipboard', function () {
+      window.internalAPI.getClipboard().then(function (list) { all = list; render(all); });
+    });
+  `;
+  return panelShell({ title: 'Clipboard', active: '', search: 'Search copies', body: body, script: script });
 }
 
 // Live process metrics straight from Electron (app.getAppMetrics), matched
@@ -4019,4 +4119,4 @@ function errorPage(params) {
   return panelShell({ title: 'Error', active: '', body: body, script: script });
 }
 
-module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, passwordsPage, aboutPage, viewSourcePage, appsPage, performancePage, errorPage, APPS };
+module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, appsPage, performancePage, errorPage, APPS };

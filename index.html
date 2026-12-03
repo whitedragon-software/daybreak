@@ -136,6 +136,15 @@
   .tab.has-favicon.pinned:not(.loading) .tab-monogram { display: none; }
   .tab .tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; pointer-events: none; font-size: 12px; }
   .tab.pinned .tab-title, .tab.pinned .tab-close { display: none; }
+  /* Cross-window tab drop: the insertion line another window's dragged tab
+     parks at while it hovers over THIS window's strip band. A 2px accent
+     bar squeezed between the strip's children — inserting the element at
+     the hinted position is the layout. */
+  .tab-drop-hint {
+    width: 2px; height: 24px; flex-shrink: 0; border-radius: 1px;
+    background: var(--accent); align-self: flex-end; margin: 0 1px 3px;
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+  }
   .tab .tab-spinner {
     display: none;
     width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0;
@@ -511,6 +520,20 @@
     background: var(--bg); color: var(--text); outline: none; cursor: pointer;
   }
   .si-row select:focus { border-color: var(--accent); }
+  /* Website theme — the segmented Default / Dark / Light control in the
+     site-info popup. "Dark"/"Light" force how the WEBSITE renders (its own
+     dark styling when it has one, auto-darkening when it doesn't);
+     "Default" hands the site back to its natural look. Separate from the
+     browser's own theme. */
+  .si-theme { display: flex; gap: 6px; padding: 2px 6px 8px; }
+  .si-theme button {
+    flex: 1; padding: 6px 8px; font-size: 12px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--border); background: transparent; color: var(--text);
+    transition: background-color .1s ease, border-color .1s ease, color .1s ease;
+  }
+  .si-theme button:hover { background: var(--hover); }
+  .si-theme button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .si-theme button.on:hover { filter: brightness(1.06); background: var(--accent); }
   .si-note { padding: 10px 6px 12px; font-size: 12px; color: var(--text-dim); line-height: 1.5; }
   .si-foot { display: flex; gap: 8px; padding: 10px 12px 12px; border-top: 1px solid var(--border); }
   .si-foot.hidden { display: none; }
@@ -599,6 +622,7 @@
     <div class="menu-item" id="menuBookmarks"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><polygon points="12 3 14.9 9.3 21.8 10 16.5 14.6 18 21.4 12 17.8 6 21.4 7.5 14.6 2.2 10 9.1 9.3"/></svg></span><span class="mi-label">Bookmarks</span></div>
     <div class="menu-item" id="menuHistory"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><polyline points="12 7.5 12 12 15.5 14"/></svg></span><span class="mi-label">History</span></div>
     <div class="menu-item" id="menuDownloads"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><polyline points="7.5 10 12 14.5 16.5 10"/><path d="M5 19h14"/></svg></span><span class="mi-label">Downloads</span></div>
+    <div class="menu-item" id="menuClipboard"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4.5" width="14" height="16" rx="1.5"/><rect x="9" y="2.5" width="6" height="4" rx="1"/><line x1="8.5" y1="11" x2="15.5" y2="11"/><line x1="8.5" y1="14.5" x2="15.5" y2="14.5"/><line x1="8.5" y1="18" x2="12.5" y2="18"/></svg></span><span class="mi-label">Clipboard history</span></div>
     <div class="menu-item" id="menuPasswords"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15.5" r="4.5"/><path d="M11.3 12.2 20 3.5"/><path d="m16.5 7 2.6 2.6"/></svg></span><span class="mi-label">Passwords</span></div>
     <div class="menu-item" id="menuApps"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.2"/></svg></span><span class="mi-label">Apps</span></div>
     <div class="menu-divider"></div>
@@ -961,7 +985,17 @@
       if (e.target.closest('.tab-close')) return;
       var current = state.tabs.find(function (t) { return t.id === tab.id; });
       if (!current) return;
-      tabDrag = { id: tab.id, startX: e.clientX, startY: e.clientY, dragging: false, pinned: !!current.pinned, el: el };
+      tabDrag = {
+        id: tab.id, startX: e.clientX, startY: e.clientY, dragging: false,
+        pinned: !!current.pinned, el: el,
+        // The toolbar's own footprint (tab row + nav row + bookmarks bar):
+        // releases inside it stay in-window reorders; releases outside it
+        // are resolved by main.js (another window takes the tab, or a new
+        // window is torn off at the cursor).
+        chromeRect: document.getElementById('chrome').getBoundingClientRect(),
+        leaving: false, lastClientX: null, lastClientY: null,
+        screenX: null, screenY: null, lastHintAt: 0
+      };
     });
     el.addEventListener('contextmenu', function (e) {
       e.preventDefault();
@@ -1133,15 +1167,41 @@
       tabDrag.dragging = true;
       tabDrag.el.classList.add('tab-dragging');
     }
-    // Tab tear-off: dragging a tab clearly BELOW the toolbar arms the detach
-    // gesture — the overlay's viewport is the toolbar strip itself, so any
-    // point past its bottom edge is outside the tab row entirely. The flag
-    // dims the tab so releasing there visibly moves it to a new window;
-    // dragging back up into the strip disarms it and reordering resumes.
-    var detaching = e.clientY > document.documentElement.clientHeight + TAB_DETACH_DROP;
-    if (detaching !== tabDrag.detaching) {
-      tabDrag.detaching = detaching;
-      tabDrag.el.classList.toggle('tab-detaching', detaching);
+    tabDrag.lastClientX = e.clientX;
+    tabDrag.lastClientY = e.clientY;
+    tabDrag.screenX = e.screenX;
+    tabDrag.screenY = e.screenY;
+    // "Leaving" = the release point will not land back on this window's own
+    // toolbar UI: well below the toolbar (the classic tear-off zone), or
+    // outside the window entirely — which is how the tab is carried to
+    // ANOTHER window's strip or page, including a window sitting just above
+    // this one (its strip band maps to client coordinates ABOVE this
+    // toolbar's top, so the decision must be location-based, not a fixed
+    // below-the-toolbar threshold). The toolbar itself gets a small
+    // tolerance, and the strip just below it stays a neutral reorder zone.
+    // While leaving, the tab dims and the cursor's SCREEN position is
+    // reported to main.js (throttled): it resolves which OTHER window is
+    // under the cursor and tells that window's overlay to show its
+    // insertion line. Releasing over another window hands the tab over at
+    // the hinted position — the put-it-back gesture, the source window
+    // included; releasing over the desktop tears off a new window.
+    var cr = tabDrag.chromeRect;
+    var inToolbar = e.clientY >= cr.top - 6 && e.clientY <= cr.bottom + 8
+      && e.clientX >= -TAB_DETACH_DROP && e.clientX <= window.innerWidth + TAB_DETACH_DROP;
+    var inNeutral = !inToolbar
+      && e.clientY > cr.bottom && e.clientY <= cr.bottom + TAB_DETACH_DROP
+      && e.clientX >= 0 && e.clientX <= window.innerWidth;
+    var leaving = !inToolbar && !inNeutral;
+    if (leaving !== tabDrag.leaving) {
+      tabDrag.leaving = leaving;
+      tabDrag.el.classList.toggle('tab-detaching', leaving);
+    }
+    if (leaving) {
+      var now = Date.now();
+      if (!tabDrag.lastHintAt || now - tabDrag.lastHintAt > 90) {
+        tabDrag.lastHintAt = now;
+        window.api.dragTabHint(tabDrag.id, e.screenX, e.screenY);
+      }
     }
     var overEl = document.elementFromPoint(e.clientX, e.clientY);
     var overTab = overEl ? overEl.closest('.tab') : null;
@@ -1175,18 +1235,91 @@
       tabDrag.el.classList.remove('tab-dragging');
       tabDrag.el.classList.remove('tab-detaching');
       suppressNextTabClick = true;
-      if (tabDrag.detaching) {
-        // Released below the toolbar: the tab moves to its own new window.
-        // No reorder call — main.js removes the tab from this window and the
-        // next state push rebuilds the strip without it. A detached tab also
-        // leaves its group: it arrives ungrouped in the new window, and the
-        // source group is pruned there if this was its last member.
-        window.api.detachTab(tabDrag.id);
+      // Same location rule the move handler used while dragging: back over
+      // THIS window's toolbar (or the neutral strip just below it) the drag
+      // ends as an ordinary reorder — including the put-it-back-into-my-own-
+      // strip case. Anywhere else main.js resolves the drop: another
+      // Daybreak window (the one the tab came from included) takes the tab
+      // in at the hovered position, or a new window is torn off at the
+      // cursor. Either way the page never reloads.
+      var cr = tabDrag.chromeRect;
+      var inToolbar = tabDrag.lastClientY >= cr.top - 6 && tabDrag.lastClientY <= cr.bottom + 8
+        && tabDrag.lastClientX >= -TAB_DETACH_DROP && tabDrag.lastClientX <= window.innerWidth + TAB_DETACH_DROP;
+      var inNeutral = !inToolbar
+        && tabDrag.lastClientY > cr.bottom && tabDrag.lastClientY <= cr.bottom + TAB_DETACH_DROP
+        && tabDrag.lastClientX >= 0 && tabDrag.lastClientX <= window.innerWidth;
+      if (!inToolbar && !inNeutral) {
+        window.api.dropTabOutside(tabDrag.id, tabDrag.screenX || 0, tabDrag.screenY || 0);
       } else {
         window.api.reorderTabs(collectStripOrder());
       }
+      window.api.dragTabEnd(); // every window's insertion line goes away
     }
     tabDrag = null;
+  });
+
+  // ---- cross-window drop hint (this window is the TARGET of a tab being
+  // dragged in ANOTHER window) ----
+  // main.js sends { x } in this window's content coordinates while the
+  // cursor hovers this window's strip band, and null when the drag moves on
+  // or ends. The insertion line is a real strip child parked at the hinted
+  // position; the exact index it stands for is answered back so the drop
+  // lands exactly where the line shows.
+  var dropHintEl = null;
+  function removeDropHint() {
+    if (dropHintEl && dropHintEl.parentNode) dropHintEl.remove();
+    dropHintEl = null;
+  }
+  function stripKids() {
+    return Array.prototype.filter.call(tabstrip.children, function (c) {
+      return (c.dataset && c.dataset.tabId) || (c.classList && c.classList.contains('group-header'));
+    });
+  }
+  // Tab count ahead of the content-x insertion point, splicing collapsed
+  // groups' hidden members back in at their header's position — the same
+  // contract collectStripOrder uses for the in-window reorder.
+  function stripIndexAtContentX(cx) {
+    var kids = stripKids();
+    var stripRect = tabstrip.getBoundingClientRect();
+    var x = cx - stripRect.left;
+    var before = null;
+    for (var i = 0; i < kids.length; i++) {
+      var r = kids[i].getBoundingClientRect();
+      if (x < r.left + r.width / 2) { before = kids[i]; break; }
+    }
+    var count = 0;
+    for (var j = 0; j < kids.length; j++) {
+      if (before && kids[j] === before) break;
+      var c = kids[j];
+      if (c.dataset && c.dataset.tabId) count++;
+      else if (c.classList && c.classList.contains('group-header') && c.dataset.collapsed === '1') {
+        var gid = c.dataset.groupId;
+        state.tabs.forEach(function (t) { if (t.group === gid) count++; });
+      }
+    }
+    return count;
+  }
+  function showDropHint(cx) {
+    var kids = stripKids();
+    if (!kids.length) return;
+    if (!dropHintEl) {
+      dropHintEl = document.createElement('div');
+      dropHintEl.className = 'tab-drop-hint';
+    }
+    var stripRect = tabstrip.getBoundingClientRect();
+    var x = cx - stripRect.left;
+    var before = null;
+    for (var i = 0; i < kids.length; i++) {
+      var r = kids[i].getBoundingClientRect();
+      if (x < r.left + r.width / 2) { before = kids[i]; break; }
+    }
+    if (before) tabstrip.insertBefore(dropHintEl, before);
+    else tabstrip.appendChild(dropHintEl);
+    window.api.dragDropHintIndex(stripIndexAtContentX(cx));
+  }
+  window.api.onDropHint(function (payload) {
+    if (!payload) removeDropHint();
+    else showDropHint(payload.x);
   });
 
   function renderToolbarState() {
@@ -1912,6 +2045,7 @@
   document.getElementById('menuBookmarks').addEventListener('click', function () { window.api.createTab('daybreak://bookmarks'); closeAllMenus(); });
   document.getElementById('menuHistory').addEventListener('click', function () { window.api.createTab('daybreak://history'); closeAllMenus(); });
   document.getElementById('menuDownloads').addEventListener('click', function () { window.api.createTab('daybreak://downloads'); closeAllMenus(); });
+  document.getElementById('menuClipboard').addEventListener('click', function () { window.api.createTab('daybreak://clipboard'); closeAllMenus(); });
   document.getElementById('menuPasswords').addEventListener('click', function () { window.api.createTab('daybreak://passwords'); closeAllMenus(); });
   document.getElementById('menuApps').addEventListener('click', function () { window.api.createTab('daybreak://apps'); closeAllMenus(); });
   document.getElementById('menuPerformance').addEventListener('click', function () { window.api.createTab('daybreak://performance'); closeAllMenus(); });
@@ -2603,6 +2737,16 @@
         '<option value="block"' + (s.value === 'block' ? ' selected' : '') + '>Block</option>' +
         '</select></div>';
     });
+    // Website theme — force how THIS site renders: dark (its own dark
+    // styling when it has one, auto-darkening when it doesn't), light, or
+    // back to its own default. Per site, separate from the browser theme.
+    var themeMode = st.themeMode || 'default';
+    rowsHtml += '<div class="si-seclabel">Website theme</div>' +
+      '<div class="si-theme" id="siteInfoTheme" role="group" aria-label="Website theme">' +
+      '<button data-tmode="default"' + (themeMode === 'default' ? ' class="on"' : '') + '>Default</button>' +
+      '<button data-tmode="dark"' + (themeMode === 'dark' ? ' class="on"' : '') + '>Dark</button>' +
+      '<button data-tmode="light"' + (themeMode === 'light' ? ' class="on"' : '') + '>Light</button>' +
+      '</div>';
     body.innerHTML = rowsHtml;
     subEl.textContent = ruleCount
       ? ruleCount + ' custom permission' + (ruleCount === 1 ? '' : 's') + ' for this site'
@@ -2616,6 +2760,17 @@
           .catch(function () { refreshSiteInfoState(); }); // re-render restores the real value
       });
     });
+    var themeRow = document.getElementById('siteInfoTheme');
+    if (themeRow) {
+      themeRow.querySelectorAll('button[data-tmode]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          if (!siteInfoUrl) return;
+          window.api.setSiteTheme(siteInfoUrl, btn.getAttribute('data-tmode'))
+            .then(function () { refreshSiteInfoState(); })
+            .catch(function () { refreshSiteInfoState(); }); // re-render restores the real value
+        });
+      });
+    }
     var clearBtn = document.getElementById('siteInfoClear');
     if (clearBtn && siteInfoState) {
       clearBtn.addEventListener('click', function () {

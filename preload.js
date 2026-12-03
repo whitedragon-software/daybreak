@@ -18,9 +18,17 @@ contextBridge.exposeInMainWorld('api', {
   viewSource: (id) => ipcRenderer.invoke('tabs:viewSource', id),
   reopenClosedTab: () => ipcRenderer.invoke('tabs:reopenClosed'),
   reorderTabs: (orderedIds) => ipcRenderer.send('tabs:reorder', orderedIds),
-  // tab tear-off: drag a tab out of the strip and release it below the
-  // toolbar — it moves into a new window placed at the cursor's position
-  detachTab: (id) => ipcRenderer.invoke('tabs:detach', id),
+  // Tab tear-off / cross-window hand-off. While a tab drag is outside its
+  // own strip, the overlay reports the cursor's SCREEN position (throttled
+  // there) so main.js can point the other window's overlay at an insertion
+  // line; the target overlay answers with the exact strip index it computed.
+  // On release, main.js resolves the drop: another Daybreak window (the one
+  // the tab came from included) takes the tab in — at the hovered position
+  // — anywhere else it tears off into a new window at the cursor.
+  dragTabHint: (id, x, y) => ipcRenderer.send('tabs:dragHint', { id, x, y }),
+  dragTabEnd: () => ipcRenderer.send('tabs:dragEnd'),
+  dragDropHintIndex: (index) => ipcRenderer.send('tabs:dropHintIndex', index),
+  dropTabOutside: (id, x, y) => ipcRenderer.invoke('tabs:dropOutside', id, x, y),
 
   // tab groups: membership lives on the tab, the group record on the
   // window. addTabToGroup(tabId, null) creates a fresh group holding that
@@ -102,6 +110,15 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('win:state', listener);
     return () => ipcRenderer.removeListener('win:state', listener);
   },
+  // Cross-window tab drag: main.js tells THIS window's overlay to show its
+  // insertion line while a tab dragged in another window hovers over this
+  // window's strip band ({ x } in content coordinates), and to clear it
+  // (null) when the drag moves on or ends.
+  onDropHint: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('tabs:dropHint', listener);
+    return () => ipcRenderer.removeListener('tabs:dropHint', listener);
+  },
   onFocusUrlbar: (callback) => {
     const listener = () => callback();
     ipcRenderer.on('focus-urlbar', listener);
@@ -146,11 +163,23 @@ contextBridge.exposeInMainWorld('api', {
   },
   respondPermissionPrompt: (payload) => ipcRenderer.send('perm:respond', payload),
 
-  // Site-info popup (the small button in front of the URL bar): reads the
-  // current site's effective permission settings, writes per-site
-  // exceptions and resets them. Every value is validated and persisted in
-  // main.js (permissions.json) — this bridge never sees the rules directly.
-  getPermissionSiteState: (url) => ipcRenderer.invoke('perm:siteState', url),
+  // Site-info popup (the button in front of the URL bar): reads the current
+  // site's full page-info picture (connection security, cookie count and the
+  // effective permission settings, plus the site's forced website theme),
+  // writes per-site exceptions, clears the site's cookies + storage, resets
+  // its permission exceptions and sets how the WEBSITE renders (dark / light
+  // / its own default — separate from the browser theme, applied per site
+  // through the tab's own protocol client). Every value is validated and
+  // persisted in main.js — this bridge never sees the stores directly. The
+  // read names the active tab ({ tabId, url }), so the answer always
+  // describes what the tab is showing right now.
+  getPermissionSiteState: (payload) => ipcRenderer.invoke('perm:siteState', payload),
   setPermissionSiteRule: (origin, kind, value) => ipcRenderer.invoke('perm:setSiteRule', { origin, kind, value }),
-  resetPermissionSite: (origin) => ipcRenderer.invoke('perm:resetSite', { origin })
+  clearSiteData: (origin) => ipcRenderer.invoke('perm:clearSiteData', { origin }),
+  resetPermissionSite: (origin) => ipcRenderer.invoke('perm:resetSite', { origin }),
+  setSiteTheme: (origin, mode) => ipcRenderer.invoke('site:setTheme', { origin, mode }),
+
+  // Private-window theme: the window is the private unit, so the dark-look
+  // override (and the way back to the light chrome) is per window.
+  togglePrivateTheme: () => ipcRenderer.invoke('win:togglePrivateTheme')
 });

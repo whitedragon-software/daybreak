@@ -29,8 +29,8 @@ about) served from a genuine registered `daybreak://` protocol, and private
   (hide/restore/reorder) and the store-change notices that drive the
   internal pages' auto-sync, back from and to the main process
 - `pages.js` — HTML generators for the internal pages: new tab, bookmarks,
-  history, downloads, passwords, settings, about, apps, performance, view
-  source, error pages
+  history, downloads, passwords, clipboard history, settings, about, apps,
+  performance, view source, error pages
 - `index.html` — the overlay UI itself: tab strip (with tab groups),
   address bar, bookmarks bar, menus, find bar
 - `2FA.html` — a self-contained bundled app (local TOTP authenticator),
@@ -613,6 +613,17 @@ the way a desktop browser manages them:
   Changes apply at once, persist in `permissions.json`, and the popup
   never follows the tab onto a different site — navigating away or
   switching tabs closes it.
+- **Website theme in the popup** — a Default / Dark / Light control that
+  forces how the WEBSITE renders, separate from the browser's own theme.
+  Dark pins the site's `prefers-color-scheme` media query (sites with
+  their own dark styling follow it) and switches on auto-darkening for
+  sites that have none, so "Dark" actually darkens them; Light pins the
+  light look; Default restores the site's own behavior. The choice is
+  per site (one origin, `www` stripped like the permission rules),
+  persists in `site-themes.json`, applies live to every open tab of that
+  site in every window the moment it is picked, rides every navigation,
+  follows the tab through window moves, and never touches internal
+  `daybreak://` pages or local files.
 - **Site rules** — every remembered site rule is listed with the site,
   the permission and the choice, each with a Remove button (the site
   falls back to the default). The add-rule form takes a site, a
@@ -637,6 +648,25 @@ pages, an app is typically its own complete static HTML file (like
 persistence, served as-is rather than templated through `shell()`. The
 hub is reachable from the new tab page and from the main menu.
 
+### Clipboard history
+
+The second app in the hub (`daybreak://clipboard`, also "Clipboard
+history" in the main menu) keeps every copy made anywhere on the computer
+while Daybreak is running: the system clipboard is watched a few times a
+second, and each new text lands in a searchable list, newest first — so
+an earlier copy is one click away again no matter how many copies happened
+since. Clicking a row (or its Copy button) writes that entry back to the
+clipboard behind a confirmation toast; Remove drops one row; Clear all
+asks first and then empties the recorded history, leaving the clipboard's
+current content alone. The store persists in `clipboard.json`, capped at
+200 entries with the last 100,000 characters per entry; consecutive
+duplicates collapse, and re-copying an older entry records it again as a
+new copy. The page is an auto-sync surface — copies made in another window
+appear in the open page at once. Two things are deliberately never
+recorded: re-copying an entry from the history page itself, and every
+password copied from the Passwords page (a short suppression window
+around the app's own secret writes keeps the store free of them).
+
 ### Address bar
 
 Non-URL input goes to the configured search engine, and typed domains
@@ -660,12 +690,23 @@ changes. The last 25 closed tabs are remembered and can be reopened with
 `Ctrl+Shift+T`.
 
 Dragging a tab out of the strip — releasing it below the toolbar — tears
-it off into a new window placed near the drop point. The new window
-inherits the source window's privacy mode (a private tab detaches into a
-private window), the moved tab keeps its session so logins carry over, and
-it never enters the reopen list. Dragging the last tab out closes the
-emptied window; dragging within the strip still reorders as before, and
-the dimmed tab previews when a drag has entered the tear-off zone.
+it off into a new window placed near the drop point. Dragging a tab over
+ANOTHER Daybreak window instead — its tab strip or its page area — moves
+it into that window: over the strip, an insertion line shows exactly where
+while you hover and the tab lands there on release; over the page area it
+appends; over the desktop a new window is torn off at the cursor, as
+before. The put-it-back gesture works in every direction, the window the
+tab was dragged out of included — and the move carries the tab's LIVE page
+across: the view itself is re-parented between windows, so the page never
+reloads, keeping its scroll position, typed input, session (logins
+included) and its whole back/forward history. The new window inherits the
+source window's privacy mode (a private tab detaches into a private
+window), a tab can never be dropped across the privacy boundary (that drop
+tears off instead), the moved tab never enters the reopen list, and it
+arrives ungrouped. Dragging the last tab out closes the emptied window;
+dragging within the strip still reorders; releasing back over the own
+toolbar stays an ordinary reorder — no accidental windows; and the dimmed
+tab previews when a drag has left the strip.
 
 #### Tab groups
 
@@ -839,6 +880,11 @@ used for the installer or executable icon.
   cannot be read on another machine.
 - Tab groups are per-window session state — they end with the window and
   are not part of any persistence.
+- The clipboard history watcher polls the system clipboard a few times a
+  second, so it records copies made while Daybreak is running; a very fast
+  copy-copy-paste sequence within a single poll interval can collapse into
+  its last state, and only text copies are tracked (image and file
+  clipboard contents are out of scope).
 
 ---
 
@@ -932,6 +978,12 @@ targets a specific layer, so a failure narrows down where to look.
 | 80 | With Camera back on Ask, visit a site that asks for it; answer Allow; then answer Block on another site; dismiss on a third | Permission prompt bubble | A bubble appears under the toolbar naming the site and what it wants; Allow lets the site use it and adds a remembered rule (listed under Site settings with a Remove button); Block denies and remembers; the X denies once only and remembers nothing; switching tabs hides the bubble, switching back shows it. |
 | 81 | On an https site, click the page-info button in front of the address bar; then on an http site; then on `daybreak://settings` | Page-info popup | The button is always visible — red "Not secure" on http, the Daybreak mark on internal pages, the tune icon otherwise. The popup shows the connection status, a "Cookies and site data" count with a working Clear, one Ask/Allow/Block row per permission (site rules marked), Reset permissions (disabled with no site rules) and Manage in Settings, which deep-links to the Site settings section. Internal pages show the "part of Daybreak" note instead. |
 | 82 | In the private window, click the Private badge (and the menu item "Use light theme in this private window"); open the New Tab page there; toggle back | Private-window theme | The window starts dark regardless of the global theme; the badge click or the menu item flips the whole window — toolbar and open internal pages — to light live, per window (a second private window keeps its own look); normal windows are never affected; the global theme choice in Settings is untouched. |
+| 83 | Scroll a site halfway down, drag its tab out of the strip and release below the toolbar | Tab tear-off, no reload | A new window opens at the drop point holding the SAME page, still scrolled — no reload; Back/Forward history is intact; logins survive; the emptied source window closes when the last tab is dragged out. |
+| 84 | Drag the detached window's tab over the source window's tab strip and release between two tabs | Drag-back with insertion line | The source strip shows a blue insertion line while hovering; on release the tab sits exactly at the hovered position; the detached window closes itself; the page never reloaded. Drag over the window's page area instead — the tab appends; over the desktop — a new window tears off at the cursor. |
+| 85 | Drag a tab slightly below the toolbar and release back inside the strip; drag a normal window's tab over a private window's strip | Drag boundaries | Back over the own toolbar the gesture ends as an ordinary reorder (no window appears); a cross-privacy drop is refused and tears off a new window of the tab's own privacy kind instead. |
+| 86 | Copy text in another app, then again on a web page; open `daybreak://clipboard` | Clipboard history records copies | Both copies appear newest-first within a couple of seconds with time and length; copying the same text twice in a row records one entry; re-copying an older entry records it again at the top; the page updates live while open. |
+| 87 | Click a clipboard row; Remove one; Clear all; search from the sidebar | Clipboard history actions | Clicking a row (or Copy) writes it back behind a "Copied" toast; Remove drops one row; Clear all asks for confirmation, then empties the list; the sidebar search filters rows and Escape clears. Copy a password from the Passwords page — it never appears in the history. |
+| 88 | On a site, open the page-info popup and pick Website theme Dark (then Light, then Default) on a site with its own dark mode and one without | Per-site website theme | With Dark, a site with its own dark styling switches to it at once and a site without it is auto-darkened; Light forces the light look; Default restores the site's own behavior; the choice persists across restart in `site-themes.json`, applies per site, follows the tab through window moves, and never touches internal pages or local files (no theme control in the popup there). |
 
 ---
 
@@ -943,7 +995,10 @@ main.js
 │                             downloads.json, settings.json, passwords.json
 │                             (folders + encrypted items),
 │                             permissions.json (site permission defaults
-│                             and per-site rules), favicon-cache.json
+│                             and per-site rules), site-themes.json
+│                             (per-site forced website theme),
+│                             clipboard.json (clipboard history, capped),
+│                             favicon-cache.json
 │                             (host → favicon URL, capped)
 │                             in Electron's userData folder (the passwords
 │                             inside it are encrypted with the OS credential

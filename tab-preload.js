@@ -577,6 +577,16 @@ if (window.location.protocol === 'daybreak:') {
     showDownloadInFolder: (id) => ipcRenderer.invoke('downloads:showInFolder', id),
     clearDownloads: () => ipcRenderer.invoke('downloads:clear'),
 
+    // Clipboard history app (daybreak://clipboard). The store lives in the
+    // main process (it watches the system clipboard there); the page reads
+    // it, puts an entry back on the clipboard, and removes single entries or
+    // everything. Copying a password from the Passwords page is suppressed
+    // in the main process, so the store never records one.
+    getClipboard: () => ipcRenderer.invoke('clipboard:list'),
+    copyClipboardItem: (id) => ipcRenderer.invoke('clipboard:copy', id),
+    removeClipboardItem: (id) => ipcRenderer.invoke('clipboard:remove', id),
+    clearClipboard: () => ipcRenderer.invoke('clipboard:clear'),
+
     getMetrics: () => ipcRenderer.invoke('perf:getMetrics'),
 
     // Saved-logins management for daybreak://passwords. The list payload

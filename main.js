@@ -152,6 +152,15 @@ function createBrowserState(priv) {
     // tab is active. `permActive` is the record currently shown.
     permQueue: [],
     permActive: null,
+    // Cross-window tab drags: when a tab from another window is dragged
+    // over this one, its overlay shows an insertion line and reports the
+    // exact strip index it computed from its own DOM geometry; the drop
+    // resolver consumes that hint if it is still fresh. lastFocusedAt
+    // breaks ties when two windows overlap under the cursor.
+    lastFocusedAt: 0,
+    dropHintActive: false,
+    dropHintIndex: null,
+    dropHintAt: 0,
     // Tab groups are per-window, per-run state: id → { id, name, color,
     // collapsed, createdAt }. Members are tracked on the tabs themselves
     // (tab.group); a group with no members is pruned immediately, so what
@@ -1301,6 +1310,10 @@ function attachTabListeners(st, id, tab) {
     tab.lastGoodUrl = navUrl;
     tab.favicon = null;
     tab.statsDirty = true; // canGoBack/canGoForward change on every navigation
+    // The per-site website theme rides every main-frame navigation: the
+    // recorded mode for this origin is (re)asserted on the tab's own
+    // protocol client before the first paint of the new document.
+    applyTabTheme(tab);
     // Private-window tabs never touch history: no entry is recorded, and
     // lastHistoryId stays null so a later title update can't backfill one.
     if (!st.priv && /^https?:\/\//i.test(navUrl)) {
@@ -1378,6 +1391,16 @@ function attachTabListeners(st, id, tab) {
   wc.on('found-in-page', (_e, result) => {
     if (overlayAlive(st)) st.overlay.webContents.send('find:result', { tabId: id, matches: result.matches, activeMatch: result.activeMatchOrdinal });
   });
+
+  // The per-site website theme rides the tab's own DevTools protocol client
+  // (see applyTabTheme) — and only ONE protocol client can sit on a
+  // webContents at a time. When the user opens DevTools, the theme's client
+  // detaches to make room (the emulation silently lapses while DevTools is
+  // open) and re-asserts itself the moment DevTools closes.
+  wc.on('devtools-opened', () => {
+    try { if (wc.debugger.isAttached()) wc.debugger.detach(); } catch (e) { /* already gone */ }
+  });
+  wc.on('devtools-closed', () => { applyTabTheme(tab); });
 
   // This — not the request-blocklist above — is what actually stops popup
   // ads. window.open() is a completely separate code path from the
@@ -1724,49 +1747,105 @@ function duplicateTab(st, id) {
   createTab(st, tab.url, { pinned: tab.pinned });
 }
 
-// Tab tear-off: dragging a tab out of the strip and releasing it below the
-// toolbar moves that tab into its own new window — the same gesture the
-// desktop browsers have. The new window is placed at the cursor's screen
-// position and inherits the source window's privacy mode (a private tab
-// detaches into a private window). The tab is rebuilt there at its current
-// URL — same session, so logins carry over — and the original is removed
-// WITHOUT a reopen-list entry, because it moved rather than closed. If that
-// empties the source window, the window closes, like everywhere else.
-function detachTabToNewWindow(st, id) {
-  const tab = st.tabs.get(id);
-  if (!tab || !winAlive(st)) return;
-  const url = tab.url || settings.homepage;
-  let point = null;
-  try { point = screen.getCursorScreenPoint(); } catch (e) { point = null; }
-  const st2 = createBrowserWindow(st.priv, url, point);
-  removeDetachedTab(st, id);
-  return st2;
+// Tab tear-off and tab hand-off share one mechanic: the tab's LIVE
+// WebContentsView moves between windows — removeChildView + addChildView —
+// so the page itself never reloads. Its renderer process keeps running, so
+// the scroll position, the typed input, the session (logins included) and
+// the whole back/forward history travel with the tab; the old behavior
+// rebuilt the tab from its URL in the new window, which reloaded the page
+// and threw the history away. Only the bookkeeping changes hands: the tab
+// record is re-registered under the destination window's state, its event
+// listeners are re-wired to that window (they close over the window state
+// they serve), group membership is dropped (groups are per-window), and the
+// save-password bar / permission bubbles it left behind in the source are
+// retired. A discarded tab (Memory Saver) has no view to move — its record
+// simply moves, and the destination revives it on activation, as everywhere
+// else.
+
+// Rebuild the destination's tab map with the tab inserted at the requested
+// strip position. Pinned and unpinned tabs keep their separate bands (the
+// strip renders pinned tabs first), so the index is clamped into the
+// dragged tab's own band no matter what a stale hover hint said.
+function insertTabAt(dst, id, tab, index) {
+  const ids = [...dst.tabs.keys()];
+  const pinnedCount = ids.filter((k) => dst.tabs.get(k).pinned).length;
+  if (tab.pinned) index = Math.max(0, Math.min(index, pinnedCount));
+  else index = Math.max(pinnedCount, Math.min(index, ids.length));
+  const next = new Map();
+  ids.forEach((k, i) => {
+    if (i === index) next.set(id, tab);
+    next.set(k, dst.tabs.get(k));
+  });
+  if (index >= ids.length) next.set(id, tab);
+  dst.tabs.clear();
+  next.forEach((v, k) => dst.tabs.set(k, v));
 }
 
-// closeTab minus the reopen-list entry and minus the fresh-homepage-tab
-// fallback: an emptied window closes instead of growing a new tab.
-function removeDetachedTab(st, id) {
+function moveTabToWindow(src, id, dst, index) {
+  const tab = src.tabs.get(id);
+  if (!tab || src === dst || !winAlive(src) || !winAlive(dst)) return;
+  // Privacy never changes with a drag: the drop resolver only ever pairs
+  // same-privacy windows, so the tab's session partition matches the
+  // destination window's — a private tab can never leak into a normal
+  // window or vice versa.
+  if (tab.group) { const g = tab.group; tab.group = null; pruneGroupIfEmpty(src, g); }
+  if (src.pwPrompt && src.pwPrompt.tabId === id) { src.pwPrompt = null; syncPwPrompt(src); }
+  // Every permission request the tab still waited on in the source window
+  // is denied — the page left that window behind.
+  retirePermissionPrompts(src, id, null);
+
+  src.tabs.delete(id);
+  insertTabAt(dst, id, tab, index);
+
+  if (tab.view && !tab.view.webContents.isDestroyed()) {
+    if (winAlive(src)) src.win.contentView.removeChildView(tab.view);
+    dst.win.contentView.addChildView(tab.view, 0);
+    // The old listeners close over the SOURCE window's state — drop them
+    // all and re-wire against the destination. setWindowOpenHandler is a
+    // setter, so attachTabListeners' re-run replaces it wholesale. The page
+    // is not touched: no loadURL, no reload.
+    tab.view.webContents.removeAllListeners();
+    attachTabListeners(dst, id, tab);
+    tab.statsDirty = true;
+    // The per-site website theme is bound to the tab's own protocol client;
+    // re-assert it after the move (fire-and-forget).
+    applyTabTheme(tab);
+  }
+
+  // The moved tab becomes the active one in its new window, the way the
+  // desktop browsers activate a tab dropped into a window.
+  setActiveTab(dst, id);
+
+  // Source window tail, same as a close: activate a neighbor, or close the
+  // window the move emptied (a tear-off that took the last tab away).
+  if (winAlive(src)) {
+    if (src.tabs.size === 0) {
+      src.win.close();
+    } else if (src.activeId === id) {
+      const remaining = [...src.tabs.keys()];
+      setActiveTab(src, remaining[remaining.length - 1]);
+    } else {
+      layout(src);
+      pushState(src);
+    }
+  }
+  pushState(dst);
+}
+
+// Tear a tab off into its own new window at the given screen point. The
+// window is created WITHOUT a seed tab — the dragged tab's live view moves
+// in as the first tab (no reload), inheriting the source window's privacy
+// mode, exactly like before, minus the reload.
+function detachTabToNewWindow(st, id, atPoint) {
   const tab = st.tabs.get(id);
-  if (!tab) return;
-  if (tab.loadingTimer) clearTimeout(tab.loadingTimer);
-  if (tab.loadingCapTimer) clearTimeout(tab.loadingCapTimer);
-  if (tab.view) {
-    if (winAlive(st)) st.win.contentView.removeChildView(tab.view);
-    if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
+  if (!tab || !winAlive(st)) return null;
+  let point = atPoint || null;
+  if (!point) {
+    try { point = screen.getCursorScreenPoint(); } catch (e) { point = null; }
   }
-  st.tabs.delete(id);
-  if (tab.group) pruneGroupIfEmpty(st, tab.group);
-  if (st.pwPrompt && st.pwPrompt.tabId === id) { st.pwPrompt = null; syncPwPrompt(st); }
-  retirePermissionPrompts(st, id, null);
-  if (!winAlive(st)) return;
-  if (st.tabs.size === 0) { st.win.close(); return; }
-  if (st.activeId === id) {
-    const remaining = [...st.tabs.keys()];
-    setActiveTab(st, remaining[remaining.length - 1]);
-  } else {
-    layout(st);
-    pushState(st);
-  }
+  const st2 = createBrowserWindow(st.priv, null, point, { skipFirstTab: true });
+  moveTabToWindow(st, id, st2, 0);
+  return st2;
 }
 
 function togglePinTab(st, id) {
@@ -2051,7 +2130,7 @@ function handleShortcut(st, input, sourceTabId) {
 // the tab tear-off gesture uses it. atPoint (optional) { x, y } positions the
 // new window near that screen point, clamped into the nearest display's work
 // area so it can never be born off-screen.
-function createBrowserWindow(priv, firstUrl, atPoint) {
+function createBrowserWindow(priv, firstUrl, atPoint, opts) {
   const st = createBrowserState(priv);
   windows.push(st);
 
@@ -2078,9 +2157,27 @@ function createBrowserWindow(priv, firstUrl, atPoint) {
   // The window title (taskbar / alt-tab) carries the privacy mode the way
   // Chrome's does; it's static per window now, not per active tab.
   st.win.setTitle(priv ? 'Daybreak (Private)' : 'Daybreak');
+  // Freshness stamp for cross-window tab drops: when several windows
+  // overlap under the drop point, the most recently focused one is the one
+  // the user is looking at.
+  st.win.on('focus', () => { st.lastFocusedAt = Date.now(); });
   st.win.on('closed', () => {
     const i = windows.indexOf(st);
     if (i !== -1) windows.splice(i, 1);
+    // Electron does not destroy the webContents behind a closed BaseWindow's
+    // child views on its own — every one of them (the toolbar overlay and
+    // each surviving tab view) must be closed explicitly, or its whole
+    // renderer process lingers forever as an invisible orphan (found by the
+    // live harness while verifying the tab hand-back: a tear-off that
+    // emptied and closed its window left the toolbar renderer running).
+    if (st.overlay && !st.overlay.webContents.isDestroyed()) {
+      try { st.overlay.webContents.close(); } catch (err) { /* already gone */ }
+    }
+    for (const [, tab] of st.tabs) {
+      if (tab.view && !tab.view.webContents.isDestroyed()) {
+        try { tab.view.webContents.close(); } catch (err) { /* already gone */ }
+      }
+    }
     st.tabs.clear();
     // Every permission request this window still waited on is denied — the
     // callbacks must never dangle past the window that hosted them.
@@ -2096,8 +2193,10 @@ function createBrowserWindow(priv, firstUrl, atPoint) {
   // instead of waiting for the overlay's did-finish-load — the two loads
   // overlap, so the new tab page is typically already rendered by the time
   // the toolbar paints. createTab's layout()/pushState() calls no-op safely
-  // while the overlay isn't alive yet.
-  createTab(st, firstUrl || settings.homepage);
+  // while the overlay isn't alive yet. A tab TEAR-OFF skips the seed tab:
+  // the window is born empty and the dragged tab's live view moves in
+  // immediately after (see moveTabToWindow), so it never reloads.
+  if (!(opts && opts.skipFirstTab)) createTab(st, firstUrl || settings.homepage);
 
   st.overlay = new WebContentsView({
     webPreferences: {
@@ -2159,6 +2258,10 @@ function createBrowserWindow(priv, firstUrl, atPoint) {
     pushWinState(st);
     pushState(st);
   });
+
+  // Handed back to callers that need the new window's state right away —
+  // the tab tear-off hands its live tab over the moment this returns.
+  return st;
 }
 
 // Downloads are tracked per session: entries from the private window stay
@@ -2225,6 +2328,7 @@ function handleDaybreakRequest(request) {
     case 'settings': return serveInternalPage('settings', pages.settingsPage);
     case 'downloads': return serveInternalPage('downloads', pages.downloadsPage);
     case 'passwords': return serveInternalPage('passwords', pages.passwordsPage);
+    case 'clipboard': return serveInternalPage('clipboard', pages.clipboardPage);
     case 'about': return serveInternalPage('about', pages.aboutPage);
     case 'apps': return serveInternalPage('apps', pages.appsPage);
     case 'performance': return serveInternalPage('performance', pages.performancePage);
@@ -2267,6 +2371,7 @@ app.whenReady().then(async () => {
   installPermissionHandlers(getPrivateSes(), true);
   setupDownloadsFor(session.defaultSession, false);
   setupDownloadsFor(getPrivateSes(), true);
+  startClipboardWatcher();
   createBrowserWindow(false);
   startMemorySaver();
 });
@@ -2284,6 +2389,10 @@ app.on('before-quit', () => {
   });
   saveJSON('history.json', history);
   saveJSON('downloads.json', downloads.filter((d) => !d.priv));
+  // The clipboard watcher's debounced write is flushed the same way — a
+  // quit right after copying something must not lose the entry.
+  if (saveTimers['clipboard.json']) { clearTimeout(saveTimers['clipboard.json']); delete saveTimers['clipboard.json']; }
+  saveJSON('clipboard.json', clipboardHistory);
 });
 
 app.on('activate', () => {
@@ -2327,8 +2436,123 @@ ipcMain.handle('tabs:switch', (e, id) => { const st = stateFromTabId(id); if (st
 ipcMain.handle('tabs:close', (e, id) => { const st = stateFromTabId(id); if (st) closeTab(st, id); });
 ipcMain.handle('tabs:closeOthers', (e, id) => { const st = stateFromTabId(id); if (st) closeOtherTabs(st, id); });
 ipcMain.handle('tabs:duplicate', (e, id) => { const st = stateFromTabId(id); if (st) duplicateTab(st, id); });
-// Tab tear-off (drag a tab out of the strip, release below the toolbar).
-ipcMain.handle('tabs:detach', (e, id) => { const st = stateFromTabId(id); if (st) detachTabToNewWindow(st, id); });
+// ---------------- cross-window tab drags ----------------
+
+// The top band of every window's content area reads as its tab strip for a
+// cross-window drop: the tab row itself plus a small grace margin. The
+// window accepts the tab anywhere inside it (dropping on its page area
+// appends the tab), but the insertion line and the exact index only apply
+// while the cursor is in this band.
+const TAB_STRIP_BAND = TAB_ROW_HEIGHT + 10;
+
+// Which OTHER window sits under a screen point. The drag origin is never a
+// candidate: dropping over the origin's own page area is the tear-off
+// gesture, and dropping back over its strip is an ordinary reorder the
+// origin overlay finalizes itself. When several windows overlap, the most
+// recently focused one wins — that is the one the user is looking at.
+function windowUnderPoint(x, y, exclude) {
+  let best = null;
+  for (const st of windows) {
+    if (st === exclude || !winAlive(st)) continue;
+    let b;
+    try { b = st.win.getContentBounds(); } catch (e) { continue; }
+    if (x < b.x || x > b.x + b.width || y < b.y || y > b.y + b.height) continue;
+    if (!best || (st.lastFocusedAt || 0) > (best.lastFocusedAt || 0)) best = st;
+  }
+  return best;
+}
+
+// Hover feedback while a tab drag is outside its own window. The dragging
+// overlay reports the cursor's SCREEN position, throttled there; main
+// resolves which other window is under the cursor and, when the cursor is
+// inside that window's strip band, tells ITS overlay to show the insertion
+// line at that position. The target overlay answers with the exact strip
+// index computed from its own DOM geometry; the drop resolver consumes the
+// fresh value, so a tab dropped back into the strip lands exactly where the
+// line stood — including back into the very window it was dragged out of.
+ipcMain.on('tabs:dragHint', (e, payload) => {
+  if (!payload || typeof payload !== 'object') return;
+  const id = payload.id;
+  const x = Math.round(Number(payload.x));
+  const y = Math.round(Number(payload.y));
+  if (!id || !isFinite(x) || !isFinite(y)) return;
+  const hit = findTab(id);
+  if (!hit) { clearDropHints(); return; }
+  const target = windowUnderPoint(x, y, hit.st);
+  let inBand = false;
+  if (target) {
+    try {
+      const b = target.win.getContentBounds();
+      inBand = y >= b.y && y <= b.y + TAB_STRIP_BAND;
+    } catch (err) { inBand = false; }
+  }
+  for (const st of windows) {
+    if (st === target && inBand) {
+      let cx = 0;
+      try { cx = Math.max(0, x - st.win.getContentBounds().x); } catch (err) { cx = 0; }
+      if (overlayAlive(st)) st.overlay.webContents.send('tabs:dropHint', { x: cx });
+      st.dropHintActive = true;
+    } else if (st.dropHintActive) {
+      if (overlayAlive(st)) st.overlay.webContents.send('tabs:dropHint', null);
+      st.dropHintActive = false;
+    }
+  }
+});
+// The target overlay's answer to a shown hint: the strip index its DOM
+// geometry produced. Cached per window with a timestamp — the drop resolver
+// only trusts it while it is fresh.
+ipcMain.on('tabs:dropHintIndex', (e, index) => {
+  const st = stateFromSender(e.sender);
+  if (!st) return;
+  const n = Math.round(Number(index));
+  if (isFinite(n) && n >= 0) { st.dropHintIndex = n; st.dropHintAt = Date.now(); }
+});
+// Drag aborted/finished anywhere: every window's insertion line goes away.
+ipcMain.on('tabs:dragEnd', () => { clearDropHints(); });
+function clearDropHints() {
+  for (const st of windows) {
+    if (st.dropHintActive) {
+      if (overlayAlive(st)) st.overlay.webContents.send('tabs:dropHint', null);
+      st.dropHintActive = false;
+    }
+    st.dropHintIndex = null;
+    st.dropHintAt = 0;
+  }
+}
+
+// A tab released outside its own strip resolves here. Over ANOTHER window
+// it moves into that window — at the hovered strip position when the drop
+// was in the strip band, appended otherwise — which is exactly the
+// put-it-back gesture: the window it came from is a candidate like any
+// other. Over the desktop (or any window that cannot take the tab) it
+// tears off into a new window at the drop point, as before. A cross-privacy
+// match is refused and falls back to the tear-off, so a private tab can
+// never land in a normal window or vice versa.
+ipcMain.handle('tabs:dropOutside', (_e, id, x, y) => {
+  const sx = Math.round(Number(x));
+  const sy = Math.round(Number(y));
+  const hit = findTab(id);
+  if (!hit || !winAlive(hit.st) || !isFinite(sx) || !isFinite(sy)) { clearDropHints(); return { action: 'none' }; }
+  const src = hit.st;
+  const target = windowUnderPoint(sx, sy, src);
+  if (target && target.priv === src.priv) {
+    let index = target.tabs.size;
+    if (target.dropHintAt && (Date.now() - target.dropHintAt) < 1500 && target.dropHintIndex != null) {
+      index = target.dropHintIndex;
+    } else {
+      try {
+        const b = target.win.getContentBounds();
+        if (sy > b.y + TAB_STRIP_BAND) index = target.tabs.size; // below the strip: append
+      } catch (err) { /* keep the append fallback */ }
+    }
+    moveTabToWindow(src, id, target, index);
+    clearDropHints();
+    return { action: 'moved' };
+  }
+  detachTabToNewWindow(src, id, { x: sx, y: sy });
+  clearDropHints();
+  return { action: 'detached' };
+});
 ipcMain.handle('tabs:togglePin', (e, id) => { const st = stateFromTabId(id); if (st) togglePinTab(st, id); });
 
 // Tab groups. Membership lives on the tab, the group record on the window —
@@ -3335,6 +3559,9 @@ ipcMain.handle('pw:copy', (_e, id) => {
   if (!it || !usablePassword(it.password)) {
     return { ok: false, error: 'There is no readable password stored for this entry.' };
   }
+  // A password must never leak into the clipboard history store — the
+  // watcher suppresses its next polls so this write is not recorded.
+  clipboardSuppressUntil = Date.now() + CLIPBOARD_SUPPRESS_MS;
   clipboard.writeText(it.password);
   return { ok: true };
 });
@@ -4043,7 +4270,18 @@ ipcMain.handle('perm:siteState', async (_e, payload) => {
   if (isWebPage && originKey) {
     try { cookieCount = (await ses.cookies.get({ url: originKey })).length; } catch (err) { cookieCount = 0; }
   }
-  return { originKey, host, effective, url, secure: isWebPage ? url.startsWith('https:') : null, internal: isInternal, cookieCount };
+  return {
+    originKey,
+    host,
+    effective,
+    url,
+    secure: isWebPage ? url.startsWith('https:') : null,
+    internal: isInternal,
+    cookieCount,
+    // The site's forced website theme ('default' when none is set) — the
+    // popup's Website theme section renders and edits it from here.
+    themeMode: (originKey && siteThemes[originKey]) || 'default'
+  };
 });
 // "Clear cookies and site data" for one origin — the site-info popup's
 // page-data action: deletes the cookies the browser would send to the site
@@ -4086,6 +4324,96 @@ ipcMain.on('perm:respond', (e, payload) => {
   const action = payload.action;
   if (action !== 'allow' && action !== 'block' && action !== 'dismiss') return;
   answerPermissionPrompt(st, String(payload.id || ''), action);
+});
+
+// ---------------- per-site website theme ----------------
+
+// Lets the user force how a WEBSITE renders — dark, light, or its own
+// default — independently of the browser's own theme setting. The choice is
+// per site (one origin, www stripped like the permission rules), lives in
+// site-themes.json, and is applied per tab through the webContents' own
+// DevTools protocol client:
+//   - `Emulation.setEmulatedMedia` pins the `prefers-color-scheme` media
+//     query, so sites that ship their own dark/light styling follow it;
+//   - `Emulation.setAutoDarkModeOverride` switches on the compositor-level
+//     auto-darkening for sites that have no dark styling of their own, so
+//     "Dark" actually darkens them instead of doing nothing.
+// "Default" clears both, handing the site back to the browser's natural
+// behavior. Internal pages and local files never take part.
+let siteThemes = (() => {
+  const raw = loadJSON('site-themes.json', null);
+  const out = {};
+  if (raw && typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw)) {
+      if ((v === 'dark' || v === 'light') && permOriginKey(k)) out[permOriginKey(k)] = v;
+    }
+  }
+  return out;
+})();
+
+function saveSiteThemes() {
+  saveJSON('site-themes.json', siteThemes);
+  // The site-info popup re-fetches its state on this push; the Settings
+  // page ignores what it does not read, so reusing the settings kind is
+  // safe and keeps one broadcast channel for every per-site store.
+  broadcastStore('settings');
+}
+
+function siteThemeFor(url) {
+  const key = permOriginKey(url);
+  return (key && siteThemes[key]) || 'default';
+}
+
+// (Re)assert the recorded theme on one tab. Safe to call from anywhere, as
+// often as needed: it attaches the tab's protocol client only when a mode
+// is actually forced, detaches it again for "default", and every command is
+// individually guarded — a DevTools window that grabbed the client, a torn-
+// down renderer or a refused attach must never break a navigation.
+function applyTabTheme(tab) {
+  if (!tab) return;
+  const wc = tab.view && !tab.view.webContents.isDestroyed() ? tab.view.webContents : null;
+  if (!wc) return;
+  let url = '';
+  try { url = wc.getURL() || ''; } catch (e) { return; }
+  let mode = siteThemeFor(url);
+  if (!/^https?:\/\//i.test(url)) mode = 'default'; // internal pages and files never emulate
+  const dbg = wc.debugger;
+  try {
+    if (mode === 'default') {
+      if (dbg.isAttached()) {
+        dbg.sendCommand('Emulation.setEmulatedMedia', { features: [] }).catch(() => {});
+        dbg.sendCommand('Emulation.setAutoDarkModeOverride', { enabled: false }).catch(() => {});
+        try { dbg.detach(); } catch (e) { /* already detached */ }
+      }
+      tab._themeMode = 'default';
+      return;
+    }
+    if (!dbg.isAttached()) dbg.attach('1.3');
+    tab._themeMode = mode;
+    dbg.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: mode }] }).catch(() => {});
+    dbg.sendCommand('Emulation.setAutoDarkModeOverride', { enabled: mode === 'dark' }).catch(() => {});
+  } catch (e) { /* client busy (DevTools) or renderer gone — skip this pass */ }
+}
+
+ipcMain.handle('site:setTheme', (_e, payload) => {
+  const mode = payload && payload.mode;
+  if (mode !== 'default' && mode !== 'dark' && mode !== 'light') return { ok: false };
+  const originKey = payload ? permOriginKey(payload.origin) : '';
+  if (!originKey) return { ok: false };
+  if (mode === 'default') delete siteThemes[originKey];
+  else siteThemes[originKey] = mode;
+  saveSiteThemes();
+  // Apply live to every open tab currently sitting on that origin, in every
+  // window — the change must be visible immediately, not on the next
+  // navigation.
+  for (const st of windows) {
+    for (const [, tab] of st.tabs) {
+      let u = '';
+      try { u = tab.view && !tab.view.webContents.isDestroyed() ? tab.view.webContents.getURL() : (tab.url || ''); } catch (err) { u = tab.url || ''; }
+      if (permOriginKey(u) === originKey) applyTabTheme(tab);
+    }
+  }
+  return { ok: true };
 });
 
 // ---------------- IPC: new tab page tile preferences ----------------
@@ -4264,6 +4592,98 @@ ipcMain.handle('downloads:clear', () => {
   downloads = [];
   saveDownloads();
   return downloads;
+});
+
+// ---------------- clipboard history ----------------
+
+// The Apps hub's Clipboard history tool. The system clipboard is global —
+// anything copied anywhere on the computer lands in it — so the watcher
+// below polls it a few times a second and records every NEW text: the user
+// can then reach copies that are several steps back, which the one-slot
+// clipboard alone makes painfully hard. Entries persist in clipboard.json
+// (capped), the page at daybreak://clipboard lists them newest first and
+// puts any entry back on the clipboard with one click.
+//
+// Two deliberate exclusions keep the store from recording things the user
+// would not expect it to keep:
+//   - copies the app itself makes on the user's behalf that are already
+//     accounted for (re-copying a history entry, and every password the
+//     Passwords page copies) set a short suppression window instead of
+//     re-entering the store;
+//   - consecutive duplicates collapse (copying the same thing twice in a
+//     row is one entry, not two).
+// Copies made on WEB pages (context menu, Ctrl+C) are the point of the
+// feature and are always recorded.
+const CLIPBOARD_MAX = 200;            // entries kept, on disk and in memory
+const CLIPBOARD_TEXT_MAX = 100000;    // characters recorded per entry
+const CLIPBOARD_POLL_MS = 1200;
+const CLIPBOARD_SUPPRESS_MS = 2500;   // suppression window after the app's own writes
+
+let clipboardHistory = (() => {
+  const raw = loadJSON('clipboard.json', []);
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((it) => it && typeof it === 'object' && typeof it.text === 'string' && it.text.length)
+    .slice(0, CLIPBOARD_MAX)
+    .map((it) => ({
+      id: typeof it.id === 'string' && it.id ? it.id : randomUUID(),
+      text: String(it.text).slice(0, CLIPBOARD_TEXT_MAX),
+      timestamp: Number(it.timestamp) || Date.now()
+    }));
+})();
+// The clipboard text seen by the previous poll — the dedupe baseline.
+let clipboardLastText = null;
+// Until this instant, poll results are not recorded (see the suppressors).
+let clipboardSuppressUntil = 0;
+
+function saveClipboard() {
+  saveJSONDebounced('clipboard.json', () => clipboardHistory);
+  broadcastStore('clipboard');
+}
+
+// Electron 45 made the clipboard API async (readText resolves a Promise,
+// the synchronous variant is gone), so the poll is a guarded promise chain:
+// an overlapping poll is skipped while one is in flight, and a failed read
+// just skips that tick — the watcher can never throw out of the timer (an
+// uncaught timer exception would raise the app's fatal-error dialog and
+// freeze every window).
+let clipboardPollBusy = false;
+function startClipboardWatcher() {
+  setInterval(() => {
+    if (clipboardPollBusy) return;
+    clipboardPollBusy = true;
+    Promise.resolve(clipboard.readText()).then((raw) => {
+      clipboardPollBusy = false;
+      const text = String(raw == null ? '' : raw);
+      if (!text || !text.trim()) { clipboardLastText = text; return; }
+      if (text === clipboardLastText) return; // nothing changed since the last poll
+      clipboardLastText = text;
+      if (Date.now() < clipboardSuppressUntil) return; // the app's own write — not a new copy
+      if (clipboardHistory.length && clipboardHistory[0].text === text) return; // already the newest entry
+      clipboardHistory.unshift({ id: randomUUID(), text: text.slice(0, CLIPBOARD_TEXT_MAX), timestamp: Date.now() });
+      if (clipboardHistory.length > CLIPBOARD_MAX) clipboardHistory = clipboardHistory.slice(0, CLIPBOARD_MAX);
+      saveClipboard();
+    }).catch(() => { clipboardPollBusy = false; });
+  }, CLIPBOARD_POLL_MS);
+}
+
+ipcMain.handle('clipboard:list', () => clipboardHistory);
+ipcMain.handle('clipboard:copy', (_e, id) => {
+  const it = clipboardHistory.find((x) => x.id === id);
+  if (!it) return { ok: false, error: 'That copy is gone.' };
+  clipboardSuppressUntil = Date.now() + CLIPBOARD_SUPPRESS_MS;
+  clipboard.writeText(it.text);
+  return { ok: true };
+});
+ipcMain.handle('clipboard:remove', (_e, id) => {
+  clipboardHistory = clipboardHistory.filter((x) => x.id !== id);
+  saveClipboard();
+  return clipboardHistory;
+});
+ipcMain.handle('clipboard:clear', () => {
+  clipboardHistory = [];
+  saveClipboard();
+  return clipboardHistory;
 });
 
 // ---------------- IPC: settings ----------------
