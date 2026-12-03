@@ -555,6 +555,10 @@ if (window.location.protocol === 'daybreak:') {
     // section in main.js): hide/restore tiles on the grid, persist a drag
     // order, and open a URL as a tab of the sender's own window — the
     // tiles' middle-click / Ctrl+click behavior, same as the bookmark chips.
+    // getFrequentTiles is the frequency view itself: main.js ranks sites by
+    // visit counts from history (bookmarks anywhere — folders included —
+    // boost their site) and returns the capped, hidden-filtered grid list.
+    getFrequentTiles: () => ipcRenderer.invoke('tiles:frequent'),
     hideTile: (url) => ipcRenderer.invoke('tiles:hide', url),
     restoreTiles: () => ipcRenderer.invoke('tiles:restore'),
     setTileOrder: (urls) => ipcRenderer.invoke('tiles:order', urls),
@@ -562,6 +566,11 @@ if (window.location.protocol === 'daybreak:') {
 
     getSettings: () => ipcRenderer.invoke('settings:get'),
     setSettings: (partial) => ipcRenderer.invoke('settings:set', partial),
+
+    // Environment readout for the page shell: internal pages run dark by
+    // default inside a private window (unless the user toggled that window
+    // to the light look), and normal windows follow the global theme.
+    getEnv: () => ipcRenderer.invoke('internal:env'),
 
     getDownloads: () => ipcRenderer.invoke('downloads:list'),
     openDownload: (id) => ipcRenderer.invoke('downloads:open', id),

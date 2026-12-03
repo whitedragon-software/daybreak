@@ -78,8 +78,13 @@ there is no per-tab privacy flag anywhere.
 - Downloads made in a private window are tracked for the current session
   (the downloads page still shows them) but are filtered out of
   `downloads.json`.
-- Private windows use a dark toolbar in both themes and show a "Private"
-  badge in the tab row.
+- Private windows pick their own look: they start dark — the toolbar, the
+  menus and every open internal page alike — regardless of the global
+  theme, and show a "Private" badge in the tab row. The badge doubles as
+  the theme toggle: clicking it (or "Use light theme in this private
+  window" in the main menu, visible only in private windows) switches that
+  one window to the light look, live and per window, without touching
+  normal windows; clicking again brings the dark look back.
 - When the **last** private window closes, the in-memory partition is
   wiped immediately (storage data + cache), so the next private window
   starts completely clean.
@@ -169,7 +174,7 @@ bookmark list on the right, like a desktop bookmark manager:
   Open all in tabs, Sort A→Z and the drag gesture all act on the scope
   you are looking at, and the rail keeps its live counts across scopes.
 - **Drag rows to reorder** — the order you set here is the order of the
-  bookmarks bar, and the seed order of the New Tab tiles; it persists in
+  bookmarks bar; it persists in
   `bookmarks.json`. Reordering works inside one scope at a time (the top
   level or a single folder — not the mixed "All bookmarks" view, where a
   partial order could scatter rows), and dragging is disabled while the
@@ -200,31 +205,40 @@ bookmark list on the right, like a desktop bookmark manager:
 
 ### Frequently visited tiles
 
-The New Tab page's "Frequently visited" grid is a managed view of the
-bookmarks list — the newest 9 *top-level* bookmarks become tiles (anything
-filed into a folder shows on the bar's folder menus instead) — with the same
-kind of control the bookmarks bar offers, without the bar itself being
-affected:
+The New Tab page's "Frequently visited" grid is a frequency view, not a
+bookmark dump: sites are ranked by how often they are actually visited —
+visit counts aggregated from the browsing history, one tile per site
+(a site's pages never split into several tiles), opening the page of that
+site the user lands on most — and a bookmark boosts its site, so a
+bookmark filed anywhere in the tree, folders included, still earns a tile
+even when it is rarely clicked. With the same kind of control the bookmarks
+bar offers, without the bar itself being affected:
 
 - **Left click** opens the site in the current tab; **middle click** or
   **Ctrl/Cmd+click** opens it in a new background tab, like the bar chips.
 - **Right click** opens a tile menu: Open, Open in background tab,
-  Edit tile…, Hide from New Tab.
-- **Edit tile…** uses the same conventions as the bookmark editor — the
-  URL is resolved with the address-bar rules and an emptied name falls
-  back to the URL — and it edits the underlying bookmark, so the bookmarks
-  bar and the star state stay in sync.
+  Hide from New Tab — plus **Edit tile…** on tiles backed by a bookmark
+  (a tile that exists purely because the site is visited often has no
+  bookmark to edit, so its menu stops at open / background / hide).
+- **Edit tile…** (bookmark-backed tiles) uses the same conventions as the
+  bookmark editor — the URL is resolved with the address-bar rules and an
+  emptied name falls back to the URL — and it edits the underlying
+  bookmark, so the bookmarks bar and the star state stay in sync.
 - **Hide from New Tab** removes a tile from the grid without deleting the
-  bookmark, so hiding a tile is deliberately non-destructive. A "Show
-  hidden tiles (N)" control appears under the grid while
-  anything is hidden and brings them all back.
+  bookmark, so hiding a tile is deliberately non-destructive — and it
+  hides the whole site, not just one URL of it. A "Show hidden tiles (N)"
+  control appears under the grid while anything is hidden and brings them
+  all back.
 - **Drag to reorder** the grid; the order persists in `settings.json`
   (`tileOrder`) and never touches bookmarks-bar order. Tiles the user
-  didn't place keep the newest-first order behind the placed ones.
+  didn't place keep the score order (visits + bookmark boost, most recent
+  first on ties) behind the placed ones.
 
-Tile preferences (`hiddenTiles`, `tileOrder`) are keyed by bookmark URL:
-they are pruned when the bookmark is removed and carried over when its URL
-is edited, so a renamed bookmark doesn't lose its place.
+The grid follows browsing live: history, bookmark and tile-preference
+changes re-render it in place. Tile preferences (`hiddenTiles`,
+`tileOrder`) are keyed by URL and site, and hidden entries are pruned when
+the underlying bookmark is removed, so a renamed bookmark doesn't lose its
+place.
 
 ### Why the overlay doesn't cover the whole window
 
@@ -579,6 +593,26 @@ the way a desktop browser manages them:
   until that tab is active again, navigating away or closing the tab
   retires it, and one bubble shows at a time — stacked below the
   save-password bar when both appear.
+- **The page-info button in front of the address bar** — always visible at
+  the left edge of the address bar, and it reads like the mainstream
+  page-info chip: a red "Not secure" warning on plain http sites, the
+  Daybreak mark on internal pages, and a tune icon everywhere else.
+  Clicking it opens the full page-info popup: the connection status
+  ("Connection is secure" / "Connection is not secure" / "Daybreak
+  internal page" / "Local file") with the site's name, a **Cookies and
+  site data** row counting the cookies the tab's own session holds for the
+  site (a private window reports its own jar) with a one-click **Clear**
+  that wipes the site's cookies and its storage (local storage, indexed
+  databases, service workers) for that window's session, and one
+  Ask / Allow / Block row per permission showing the setting that applies
+  right now — a row carrying a site exception is marked "(site rule)" —
+  plus **Reset permissions**, which clears every exception for the site
+  so the defaults apply again, and **Manage in Settings**, which opens
+  the Site settings section directly. Internal pages and local files get
+  an honest "nothing to manage here" panel instead of permission rows.
+  Changes apply at once, persist in `permissions.json`, and the popup
+  never follows the tab onto a different site — navigating away or
+  switching tabs closes it.
 - **Site rules** — every remembered site rule is listed with the site,
   the permission and the choice, each with a Remove button (the site
   falls back to the default). The add-rule form takes a site, a
@@ -829,7 +863,7 @@ targets a specific layer, so a failure narrows down where to look.
 | 11 | Drag a chip sideways and drop it | Chip reorder | Bar reorders live during the drag; order persists after a restart. |
 | 12 | Edit a bookmark, set name to "example.org" and URL to `example.org/edited` | Bookmark editor | Dialog anchors under the chip; URL resolves to `https://example.org/edited`; emptied name falls back to the URL. |
 | 13 | Star a page, open the bookmarks bar, visit `daybreak://bookmarks` | Bookmarks | Entry appears in both places; removing it from the manager updates the star immediately. |
-| 14 | Open a private window (`Ctrl+Shift+N`), visit a few sites | Private windows | Dark toolbar + Private badge; nothing appears in history or the reopen list; closing the window wipes cookies (a new private window starts logged out). |
+| 14 | Open a private window (`Ctrl+Shift+N`), visit a few sites | Private windows | Dark toolbar + Private badge (and the open internal pages are dark too); nothing appears in history or the reopen list; closing the window wipes cookies (a new private window starts logged out). |
 | 15 | Open a normal window next to the private one | Window isolation | Tabs, sessions and UI state are fully separate; switching windows never mixes tabs. |
 | 16 | Visit `daybreak://history`, `daybreak://downloads`, `daybreak://settings`, `daybreak://about` | Internal pages | Each opens in a new tab (not replacing the current page), renders with the shared sidebar (search + page links, current page highlighted) and section cards, and reflects real data. |
 | 17 | Settings → Appearance → Theme → Dark | Theming | Overlay and all internal pages switch immediately; ordinary websites are unaffected. |
@@ -849,16 +883,16 @@ targets a specific layer, so a failure narrows down where to look.
 | 31 | Navigate directly to a host on the ad block list | Blocked page | "This page has been blocked" page names the ad blocker and points at Settings. |
 | 32 | Turn on Memory Saver, leave an error-page tab idle 20 minutes, then click it | Discard + error page | The tab revives, retries the failed URL, and shows the error page again if it still fails. |
 | 33 | With at least one bookmark saved, open `daybreak://bookmarks`; same for `daybreak://history` and `daybreak://downloads` with data | Internal list pages | Each list renders its rows immediately (no permanent "Loading…"); empty lists still show their "No … yet" state. |
-| 34 | On the New Tab page with bookmarks saved | Frequently visited tiles | Up to 9 tiles render from the newest bookmarks. |
+| 34 | On the New Tab page after visiting some sites | Frequently visited tiles | Up to 9 tiles render ranked by real visit counts (one per site, opening the page you land on most); a bookmarked site — a folder filed one included — ranks higher, not lower. With no browsing history yet, the grid says "Sites you visit the most will appear here". |
 | 35 | From any loaded page, navigate to a dead URL, then click the error page's "Go back" — repeat with the toolbar Back button and `Alt+Left` | Error page back navigation | All three land on the page you came from (not a repeat error page, not a blank tab). |
 | 36 | As the very first action in a brand-new tab, type an unreachable URL | First-load failure | The error page shows with NO "Go back" button (nothing loaded behind the failure); Reload still works. |
 | 37 | On `daybreak://bookmarks`, click Export JSON and save the file | Bookmarks export | A native save dialog proposes `daybreak-bookmarks-<date>.json`; the saved file contains a JSON object with an `items` array holding every bookmark. |
 | 38 | Click Import JSON and pick the file just exported | Bookmarks import dedupe | Toast reports 0 imported with one skipped per bookmark; the list is unchanged. |
 | 39 | Edit the exported file so one item has a new URL and one has a `daybreak://` URL, then import it | Bookmarks import merge | The changed URL is appended as a new bookmark; the `daybreak://` row is skipped. |
 | 40 | On `daybreak://history`, Export JSON, then import the same file | History export/import | Same dialog flow; re-import skips everything as duplicates; rows with a new URL+timestamp merge chronologically. |
-| 41 | On the New Tab page, right-click a tile | Tile menu | Open / Open in background tab / Edit tile… / Hide from New Tab; the background open does not steal focus. |
+| 41 | On the New Tab page, right-click a tile | Tile menu | Open / Open in background tab / Hide from New Tab — plus Edit tile… only on tiles backed by a bookmark; the background open does not steal focus. |
 | 42 | Edit a tile (rename, fix the URL), then look at the bookmarks bar | Tile edit | Same conventions as the bookmark editor; the bar chip and star state update with it. |
-| 43 | Hide two tiles, drag another to a new position, restart the app | Tile preferences | Hidden tiles stay out of the grid ("Show 2 hidden tiles" restores them); the dragged order survives the restart; the bookmarks bar order is unaffected. |
+| 43 | Hide two tiles, drag another to a new position, restart the app | Tile preferences | Hidden tiles (whole sites) stay out of the grid ("Show 2 hidden tiles" restores them); the dragged order survives the restart; the bookmarks bar order is unaffected. |
 | 44 | Open `daybreak://settings`, type "memory" in the search box, then clear it; click "Performance" in the sidebar | Settings structure | Search hides non-matching rows and empty sections live; clearing restores everything; the sidebar highlights the section in view and smooth-scrolls on click. |
 | 45 | In Settings, flip a toggle and pick a different search engine — no Save button anywhere | Settings auto-save | Each change applies at once in every open window and survives a restart; a failed save shows a toast instead of failing silently. |
 | 46 | On `daybreak://bookmarks` (or history / downloads / passwords / apps / performance), type in the sidebar search box, then press `Escape` | Sidebar search on the panel pages | Non-matching rows hide and emptied cards collapse as you type; a "no results" line appears when nothing matches; `Escape` (or clearing the box) restores everything. |
@@ -896,6 +930,8 @@ targets a specific layer, so a failure narrows down where to look.
 | 78 | Rename the vault folder on hover, then delete it and confirm; open a folder view in one window and delete the folder in another | Vault folder rename/delete + auto-sync | Rename updates the rail, the list title and the editor dropdown at once; deleting the folder moves its items back to the top level (nothing is deleted) and drops a folder view back to All items; the whole rail updates in the other window without a reload. |
 | 79 | Open `daybreak://settings` → Site settings; set Camera to Block and Screen sharing to Allow; then visit a site that requests the camera | Site settings defaults | The Site settings section lists every permission with its dropdown; the camera request is denied silently (no bubble), while a screen-share request is granted — and the changed defaults survive **restart**. |
 | 80 | With Camera back on Ask, visit a site that asks for it; answer Allow; then answer Block on another site; dismiss on a third | Permission prompt bubble | A bubble appears under the toolbar naming the site and what it wants; Allow lets the site use it and adds a remembered rule (listed under Site settings with a Remove button); Block denies and remembers; the X denies once only and remembers nothing; switching tabs hides the bubble, switching back shows it. |
+| 81 | On an https site, click the page-info button in front of the address bar; then on an http site; then on `daybreak://settings` | Page-info popup | The button is always visible — red "Not secure" on http, the Daybreak mark on internal pages, the tune icon otherwise. The popup shows the connection status, a "Cookies and site data" count with a working Clear, one Ask/Allow/Block row per permission (site rules marked), Reset permissions (disabled with no site rules) and Manage in Settings, which deep-links to the Site settings section. Internal pages show the "part of Daybreak" note instead. |
+| 82 | In the private window, click the Private badge (and the menu item "Use light theme in this private window"); open the New Tab page there; toggle back | Private-window theme | The window starts dark regardless of the global theme; the badge click or the menu item flips the whole window — toolbar and open internal pages — to light live, per window (a second private window keeps its own look); normal windows are never affected; the global theme choice in Settings is untouched. |
 
 ---
 

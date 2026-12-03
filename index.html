@@ -25,10 +25,15 @@
     --hover: #3c4043;
     --danger: #f28b82;
   }
-  /* Private (incognito) WINDOW: the whole chrome goes dark in BOTH themes,
-     like Chrome's incognito UI — the window itself is the private unit, so
-     no per-tab styling is needed. Declared after body.dark so it wins when
-     the user's theme is also dark (the palettes are near-identical anyway). */
+  /* Private (incognito) WINDOW: dark chrome by default in BOTH themes,
+     like the mainstream incognito UI — the window itself is the private
+     unit, so no per-tab styling is needed. body.priv marks every private
+     window (the badge), body.private is the dark look applied on top of it,
+     and body.private-light is the user's way back OUT of the dark look:
+     the toggle lives in the menu and on the Private badge itself. Declared
+     after body.dark so it wins when the user's theme is also dark (the
+     palettes are near-identical anyway), and private-light after private
+     so it wins over the dark override. */
   body.private {
     --bg: #202124;
     --tabbar: #111214;
@@ -38,6 +43,16 @@
     --accent: #8ab4f8;
     --hover: #3c4043;
     --danger: #f28b82;
+  }
+  body.private-light {
+    --bg: #ffffff;
+    --tabbar: #dee1e6;
+    --text: #202124;
+    --text-dim: #5f6368;
+    --border: #dadce0;
+    --accent: #1a73e8;
+    --hover: #e8eaed;
+    --danger: #d93025;
   }
 
   html, body {
@@ -178,17 +193,23 @@
     font-size: 9.5px; flex-shrink: 0; pointer-events: none;
   }
 
-  /* Private-window indicator — a small pill next to the logo, shown only
-     when the overlay is a private window's (body.private comes from the
-     state push). */
+  /* Private-window indicator — a small pill next to the logo, shown on
+     every private window (body.priv) and CLICKABLE: it is the quick toggle
+     between the dark default look and the light one. */
   #privBadge {
     display: none; align-items: center; gap: 5px; flex-shrink: 0;
     margin: 0 4px 6px 0; padding: 2px 9px; border-radius: 10px;
     background: rgba(138,180,248,0.15); color: #8ab4f8;
     font-size: 10.5px; font-weight: 600; letter-spacing: 0.2px;
+    cursor: pointer; user-select: none; -webkit-user-select: none;
+    transition: background-color .12s ease, color .12s ease;
   }
+  #privBadge:hover { background: rgba(138,180,248,0.3); }
   #privBadge svg { width: 11px; height: 11px; display: block; }
-  body.private #privBadge { display: inline-flex; }
+  body.priv #privBadge { display: inline-flex; }
+  /* Light private window: keep the badge readable on the pale tab bar. */
+  body.private-light #privBadge { background: rgba(26,115,232,0.12); color: #1a73e8; }
+  body.private-light #privBadge:hover { background: rgba(26,115,232,0.22); }
   .tab .tab-close {
     width: 16px; height: 16px; line-height: 16px; text-align: center;
     border-radius: 3px; color: inherit; opacity: 0.55; flex-shrink: 0; font-size: 13px;
@@ -423,6 +444,84 @@
   #permDismiss { background: transparent; color: var(--text-dim); padding: 5px 8px; font-size: 13px; }
   #permDismiss:hover { background: var(--hover); color: var(--text); }
 
+  /* =============== site-info button + popup =============== */
+  /* The page-info button IN FRONT of the address bar — the same spot the
+     mainstream browsers use. Big enough to read and always visible: a tune
+     icon on https, a red "Not secure" warning chip on plain http, and the
+     Daybreak mark on internal pages. */
+  #urlbarWrap { padding: 0 4px 0 6px; }
+  #siteInfoBtn {
+    height: 26px; min-width: 26px; border: none; border-radius: 13px;
+    background: transparent; color: var(--text-dim); cursor: pointer;
+    display: none; align-items: center; justify-content: center; flex-shrink: 0;
+    gap: 5px; padding: 0; margin-right: 6px;
+    transition: background-color .12s ease, color .12s ease;
+  }
+  #siteInfoBtn.show { display: flex; }
+  #siteInfoBtn:hover { background: var(--hover); color: var(--text); }
+  #siteInfoBtn svg { width: 16px; height: 16px; display: block; }
+  #siteInfoBtn .si-warn, #siteInfoBtn .si-dawn { display: none; }
+  /* Plain http: the mainstream red warning chip — icon + "Not secure" text. */
+  #siteInfoBtn.not-secure {
+    color: var(--danger); padding: 0 9px 0 7px; background: transparent;
+  }
+  #siteInfoBtn.not-secure:hover {
+    background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger);
+  }
+  #siteInfoBtn.not-secure .si-warn { display: block; }
+  #siteInfoBtn.not-secure .si-tune { display: none; }
+  #siteInfoBtn .si-label { display: none; font-size: 11px; font-weight: 600; letter-spacing: .1px; white-space: nowrap; }
+  #siteInfoBtn.not-secure .si-label { display: inline; }
+  /* Internal pages: the Daybreak mark stands in for the page info icon. */
+  #siteInfoBtn.internal .si-dawn { display: block; }
+  #siteInfoBtn.internal .si-tune { display: none; }
+  #siteInfoPop { width: 340px; padding: 0; }
+  .si-head { padding: 13px 14px 11px; border-bottom: 1px solid var(--border); }
+  .si-secrow { display: flex; align-items: flex-start; gap: 10px; }
+  .si-secicon { width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+  .si-secicon svg { width: 16px; height: 16px; display: block; }
+  .si-secicon.bad { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+  .si-secicon.plain { background: var(--hover); color: var(--text-dim); }
+  #siteInfoStatus { font-size: 13px; font-weight: 600; color: var(--text); line-height: 1.25; }
+  #siteInfoStatus.bad { color: var(--danger); }
+  #siteInfoHost { font-size: 12px; color: var(--text-dim); word-break: break-all; margin-top: 1px; }
+  #siteInfoSub { font-size: 11px; color: var(--text-dim); margin-top: 7px; }
+  #siteInfoBody { padding: 6px 8px; max-height: 320px; overflow-y: auto; }
+  .si-seclabel {
+    font-size: 10px; color: var(--text-dim); text-transform: uppercase;
+    letter-spacing: .07em; padding: 8px 6px 3px; font-weight: 600;
+  }
+  .si-row { display: flex; align-items: center; gap: 10px; padding: 5px 6px; border-radius: 6px; }
+  .si-row:hover { background: var(--hover); }
+  .si-row.si-static:hover { background: transparent; }
+  .si-label { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .si-tag { font-size: 10px; color: var(--text-dim); white-space: nowrap; }
+  .si-count { font-size: 11.5px; color: var(--text-dim); white-space: nowrap; }
+  .si-clear {
+    flex-shrink: 0; border: none; background: transparent; color: var(--accent);
+    font-size: 11.5px; cursor: pointer; padding: 3px 8px; border-radius: 6px;
+  }
+  .si-clear:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  .si-clear:disabled { color: var(--text-dim); cursor: default; background: transparent; }
+  .si-row select {
+    flex-shrink: 0; width: 88px; padding: 4px 6px; font-size: 12px;
+    border: 1px solid var(--border); border-radius: 6px;
+    background: var(--bg); color: var(--text); outline: none; cursor: pointer;
+  }
+  .si-row select:focus { border-color: var(--accent); }
+  .si-note { padding: 10px 6px 12px; font-size: 12px; color: var(--text-dim); line-height: 1.5; }
+  .si-foot { display: flex; gap: 8px; padding: 10px 12px 12px; border-top: 1px solid var(--border); }
+  .si-foot.hidden { display: none; }
+  .si-foot button {
+    flex: 1; padding: 7px 10px; font-size: 12px; border-radius: 6px; cursor: pointer;
+    border: 1px solid var(--border); background: transparent; color: var(--text);
+  }
+  .si-foot button:hover { background: var(--hover); }
+  .si-foot button.si-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .si-foot button.si-primary:hover { filter: brightness(1.08); background: var(--accent); }
+
   /* =============== nested submenu ("Add to group") =============== */
   /* The submenu is position:FIXED and placed by JS from the parent item's
      rect — inside the parent menu it would be clipped by the menu's own
@@ -468,6 +567,12 @@
         <button id="reloadBtn" title="Reload">&#8635;</button>
       </div>
       <div id="urlbarWrap">
+        <button id="siteInfoBtn" title="Page info" aria-label="Page information, cookies and permissions">
+          <svg class="si-tune" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><circle cx="9" cy="7" r="2"/><line x1="4" y1="12" x2="20" y2="12"/><circle cx="15" cy="12" r="2"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="11" cy="17" r="2"/></svg>
+          <svg class="si-warn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 21.5 20h-19z"/><line x1="12" y1="9.5" x2="12" y2="14.5"/><circle cx="12" cy="17.2" r="0.6" fill="currentColor" stroke="none"/></svg>
+          <svg class="si-dawn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="8.5"/><path d="M12 20.5a8.5 8.5 0 0 0 0-17"/></svg>
+          <span class="si-label">Not secure</span>
+        </button>
         <input id="urlbar" type="text" spellcheck="false" placeholder="Search or enter address">
       </div>
       <button id="starBtn" title="Bookmark this page (Ctrl+D)">&#9733;</button>
@@ -488,6 +593,7 @@
   <div id="menuDropdown" class="floating-menu">
     <div class="menu-item" id="menuNewTab"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></span><span class="mi-label">New tab</span><span class="mi-shortcut">Ctrl+T</span></div>
     <div class="menu-item" id="menuPrivateWindow"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 10.5h15"/><path d="M6.5 10.5 8 4.5h8l1.5 6"/><circle cx="8.3" cy="16.8" r="2.3"/><circle cx="15.7" cy="16.8" r="2.3"/><path d="M10.6 16.8h2.8"/></svg></span><span class="mi-label">New private window</span><span class="mi-shortcut">Ctrl+Shift+N</span></div>
+    <div class="menu-item" id="menuPrivTheme" style="display:none"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></svg></span><span class="mi-label" id="menuPrivThemeLabel">Use light theme in this private window</span></div>
     <div class="menu-item" id="menuReopen"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 1 1 2.6 5.9"/><polyline points="4 5 4 10 9 10"/></svg></span><span class="mi-label">Reopen closed tab</span><span class="mi-shortcut">Ctrl+Shift+T</span></div>
     <div class="menu-divider"></div>
     <div class="menu-item" id="menuBookmarks"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><polygon points="12 3 14.9 9.3 21.8 10 16.5 14.6 18 21.4 12 17.8 6 21.4 7.5 14.6 2.2 10 9.1 9.3"/></svg></span><span class="mi-label">Bookmarks</span></div>
@@ -621,6 +727,34 @@
     <button id="permDismiss" title="Dismiss">&#10005;</button>
   </div>
 
+  <!-- Site-info popup: opens from the page-info button in front of the URL
+       bar — the full page-info bubble the mainstream browsers open: the
+       connection status (secure / not secure / internal page / local file),
+       the site's cookie + storage footprint with a one-click clear, and the
+       current site's effective permission settings (a site rule wins over
+       the per-kind default), all editable in place. main.js validates and
+       persists every change (permissions.json); Clear wipes the site's
+       cookies + storage for THIS window's session, Reset removes the site's
+       exceptions so the defaults apply again, and Manage jumps to
+       Settings → Site settings. -->
+  <div id="siteInfoPop" class="floating-menu">
+    <div class="si-head">
+      <div class="si-secrow">
+        <span class="si-secicon" id="siteInfoSecIcon"></span>
+        <div style="min-width:0">
+          <div id="siteInfoStatus">Connection is secure</div>
+          <div id="siteInfoHost"></div>
+        </div>
+      </div>
+      <div id="siteInfoSub"></div>
+    </div>
+    <div id="siteInfoBody"></div>
+    <div class="si-foot" id="siteInfoFoot">
+      <button id="siteInfoReset">Reset permissions</button>
+      <button id="siteInfoManage" class="si-primary">Manage in Settings</button>
+    </div>
+  </div>
+
 <script>
 (function () {
   var state = { activeId: null, tabs: [], settings: {} };
@@ -661,6 +795,8 @@
     e.preventDefault();
   }, { passive: false });
   var urlbar = document.getElementById('urlbar');
+  var urlbarWrap = document.getElementById('urlbarWrap');
+  var siteInfoBtn = document.getElementById('siteInfoBtn');
   var backBtn = document.getElementById('backBtn');
   var fwdBtn = document.getElementById('fwdBtn');
   var reloadBtn = document.getElementById('reloadBtn');
@@ -706,6 +842,15 @@
   }
   function hostOf(url) {
     try { return new URL(url).hostname.replace(/^www\./, ''); } catch (e) { return url || ''; }
+  }
+  // Local escaper for the site-info popup's row markup. Everything it
+  // interpolates is a static label or a permission kind from main.js —
+  // never page-controlled data (the host goes through textContent) — but
+  // the helper keeps that invariant enforceable at a glance.
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
   }
 
   // The home page is a real internal page, so the tab's committed URL is
@@ -1046,6 +1191,24 @@
 
   function renderToolbarState() {
     var active = activeTab();
+    // The page-info button is ALWAYS visible now (the mainstream page-info
+    // chip never hides either): a red "Not secure" warning on plain http,
+    // the Daybreak mark on internal pages, the tune icon everywhere else.
+    var url = active ? String(active.url || '') : '';
+    var isHttp = /^https?:\/\//i.test(url);
+    var isInternal = /^daybreak:/i.test(url);
+    siteInfoBtn.classList.toggle('show', !!active);
+    siteInfoBtn.classList.toggle('not-secure', isHttp && !/^https:/i.test(url));
+    siteInfoBtn.classList.toggle('internal', isInternal);
+    siteInfoBtn.title = isInternal ? 'Daybreak page — cookies and permissions do not apply'
+      : (isHttp && !/^https:/i.test(url) ? 'Connection is not secure — page info and permissions'
+      : 'Page info — connection, cookies and permissions');
+    // A popup pinned to the previous site must not follow the tab onto a
+    // different one: navigation away (or a tab switch) closes it.
+    if (siteInfoPop && siteInfoPop.classList.contains('show')) {
+      var cur = active ? active.url : null;
+      if (cur !== siteInfoUrl) closeAllMenus();
+    }
     if (active) {
       if (!editingUrl) urlbar.value = isHomeUrl(active.url) ? '' : active.url;
       backBtn.disabled = !active.canGoBack;
@@ -1528,10 +1691,31 @@
   }
 
   function applyTheme() {
-    document.body.classList.toggle('dark', !!(state.settings && state.settings.theme === 'dark'));
-    // A private window is dark-chrome in both themes and carries the
-    // Private badge (body.private) — the window itself is the private unit.
-    document.body.classList.toggle('private', !!state.priv);
+    // Normal windows follow the global theme; a private window ignores it
+    // and goes dark on its own (body.private), unless the user toggled THIS
+    // window back to the light look (body.private-light). body.priv marks
+    // any private window for the badge, independent of which look is active.
+    var priv = !!state.priv;
+    document.body.classList.toggle('dark', !!(state.settings && state.settings.theme === 'dark') && !priv);
+    document.body.classList.toggle('priv', priv);
+    document.body.classList.toggle('private', priv && !state.privLight);
+    document.body.classList.toggle('private-light', priv && !!state.privLight);
+    // The toggle lives in two places: the menu item (visible in private
+    // windows only) and the Private badge itself (click = switch look).
+    var mt = document.getElementById('menuPrivTheme');
+    if (mt) {
+      mt.style.display = priv ? '' : 'none';
+      document.getElementById('menuPrivThemeLabel').textContent =
+        state.privLight ? 'Use dark theme in this private window' : 'Use light theme in this private window';
+    }
+    var badge = document.getElementById('privBadge');
+    if (badge) {
+      badge.title = priv
+        ? (state.privLight
+          ? 'Private browsing — history and cookies are not saved. Click for the dark look.'
+          : 'Private browsing — history and cookies are not saved. Click for the light look.')
+        : 'You\'re browsing privately — history and cookies are not saved';
+    }
   }
 
   function render() {
@@ -1623,6 +1807,7 @@
     groupContextMenu.classList.remove('show');
     grpEditId = null;
     grpEditor.classList.remove('show');
+    siteInfoPop.classList.remove('show');
     shrinkOverlayIfIdle();
   }
   function anyMenuOpen() {
@@ -1635,7 +1820,8 @@
            bmEditor.classList.contains('show') ||
            fldEditor.classList.contains('show') ||
            groupContextMenu.classList.contains('show') ||
-           grpEditor.classList.contains('show');
+           grpEditor.classList.contains('show') ||
+           siteInfoPop.classList.contains('show');
   }
 
   // Reserve exactly as much extra overlay height as the floating element
@@ -1717,6 +1903,12 @@
   // ---- main menu items (internal pages open as NEW TABS, never replace the current page) ----
   document.getElementById('menuNewTab').addEventListener('click', function () { window.api.createTab(); closeAllMenus(); });
   document.getElementById('menuPrivateWindow').addEventListener('click', function () { window.api.createPrivateWindow(); closeAllMenus(); });
+  // Private-window look toggle (menu item + the Private badge itself).
+  document.getElementById('menuPrivTheme').addEventListener('click', function () { window.api.togglePrivateTheme(); closeAllMenus(); });
+  document.getElementById('privBadge').addEventListener('click', function (e) {
+    e.stopPropagation();
+    if (state.priv) window.api.togglePrivateTheme();
+  });
   document.getElementById('menuBookmarks').addEventListener('click', function () { window.api.createTab('daybreak://bookmarks'); closeAllMenus(); });
   document.getElementById('menuHistory').addEventListener('click', function () { window.api.createTab('daybreak://history'); closeAllMenus(); });
   document.getElementById('menuDownloads').addEventListener('click', function () { window.api.createTab('daybreak://downloads'); closeAllMenus(); });
@@ -2293,6 +2485,216 @@
   document.getElementById('permBlock').addEventListener('click', function () { answerPerm('block'); });
   document.getElementById('permDismiss').addEventListener('click', function () { answerPerm('dismiss'); });
 
+  // ---- site-info popup (the button in front of the URL bar) ----
+  // The full page-info bubble the mainstream browsers open from their own
+  // address-bar icon: the connection status (secure / not secure / internal
+  // page / local file), the site's cookies-and-storage footprint with a
+  // one-click clear, and the current site's permissions, each with its
+  // effective setting (a site exception wins over the per-kind default),
+  // editable right here. Every change goes to main.js, which validates it,
+  // persists it in permissions.json and broadcasts it to the Settings
+  // page's Site settings section via the same auto-sync as everything else.
+  var siteInfoPop = document.getElementById('siteInfoPop');
+  var siteInfoUrl = null; // the tab URL the popup is currently about
+  // Display labels for the managed kinds — mirrors PERMISSION_KINDS in
+  // main.js (the row order comes from the siteState payload itself, so the
+  // two lists cannot drift apart in content, only in wording).
+  var SITE_PERM_LABELS = {
+    camera: 'Camera',
+    microphone: 'Microphone',
+    geolocation: 'Location',
+    notifications: 'Notifications',
+    'clipboard-read': 'Clipboard',
+    midi: 'MIDI devices',
+    'background-sync': 'Background sync',
+    'display-capture': 'Screen sharing',
+    openExternal: 'External applications',
+    'window-management': 'Window management'
+  };
+  // Head icons — one per page kind, kept tiny and inline.
+  var SI_ICONS = {
+    lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg>',
+    warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 21.5 20h-19z"/><line x1="12" y1="9.5" x2="12" y2="14.5"/><circle cx="12" cy="17.2" r="0.6" fill="currentColor" stroke="none"/></svg>',
+    dawn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="8.5"/><path d="M12 20.5a8.5 8.5 0 0 0 0-17"/></svg>',
+    file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3.5H6.5a1 1 0 0 0-1 1v15a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V8z"/><polyline points="14 3.5 14 8 18.5 8"/></svg>'
+  };
+  // Display host for the popup head: the site's hostname when there is one,
+  // else a readable label for the page kinds without a host (internal pages
+  // show as daybreak://name, local files as "Local file").
+  function siteInfoDisplayHost() {
+    var st = siteInfoState || {};
+    if (st.host) return st.host;
+    var u = String(siteInfoUrl || '');
+    if (/^daybreak:/i.test(u)) {
+      var i = u.indexOf('//');
+      return i !== -1 ? 'daybreak://' + u.slice(i + 2).replace(/[\/?#].*$/, '') : 'Daybreak';
+    }
+    if (/^file:/i.test(u)) return 'Local file';
+    return u || 'This page';
+  }
+
+  function renderSiteInfoPop() {
+    var hostEl = document.getElementById('siteInfoHost');
+    var subEl = document.getElementById('siteInfoSub');
+    var body = document.getElementById('siteInfoBody');
+    var statusEl = document.getElementById('siteInfoStatus');
+    var iconEl = document.getElementById('siteInfoSecIcon');
+    var foot = document.getElementById('siteInfoFoot');
+    if (!siteInfoState) { closeAllMenus(); return; }
+    var st = siteInfoState;
+    hostEl.textContent = siteInfoDisplayHost();
+    var rowsHtml = '';
+    var ruleCount = 0;
+    var isWebPage = st.secure === true || st.secure === false;
+    if (st.internal) {
+      // An internal page: no connection, cookies or permissions to talk about.
+      statusEl.textContent = 'Daybreak internal page';
+      statusEl.classList.remove('bad');
+      iconEl.className = 'si-secicon plain';
+      iconEl.innerHTML = SI_ICONS.dawn;
+      foot.classList.add('hidden');
+      body.innerHTML = '<div class="si-note">This page is part of Daybreak itself. It is not a website, so there is no connection, cookie or permission information for it.</div>';
+      subEl.textContent = '';
+      return;
+    }
+    if (!isWebPage) {
+      // file:// and anything else local: stored on the device, no connection.
+      statusEl.textContent = 'Local file';
+      statusEl.classList.remove('bad');
+      iconEl.className = 'si-secicon plain';
+      iconEl.innerHTML = SI_ICONS.file;
+      foot.classList.add('hidden');
+      body.innerHTML = '<div class="si-note">This page is stored on your device. It has no network connection, site data or permissions to manage.</div>';
+      subEl.textContent = '';
+      return;
+    }
+    // Real web page: connection status, then cookies, then permissions.
+    foot.classList.remove('hidden');
+    if (st.secure === false) {
+      statusEl.textContent = 'Connection is not secure';
+      statusEl.classList.add('bad');
+      iconEl.className = 'si-secicon bad';
+      iconEl.innerHTML = SI_ICONS.warn;
+    } else {
+      statusEl.textContent = 'Connection is secure';
+      statusEl.classList.remove('bad');
+      iconEl.className = 'si-secicon';
+      iconEl.innerHTML = SI_ICONS.lock;
+    }
+    // Cookies and site data — the count the tab's own session reports, with
+    // the mainstream one-click wipe. Zero cookies still shows (the row
+    // doubles as the storage clear for cached storage on that origin).
+    rowsHtml += '<div class="si-seclabel">Cookies and site data</div>' +
+      '<div class="si-row si-static"><span class="si-label" id="siteInfoCookieText">' +
+      (st.cookieCount === 1 ? '1 cookie in use' : (st.cookieCount || 0) + ' cookies in use') +
+      '</span><button class="si-clear" id="siteInfoClear' + (st.cookieCount ? '"' : '" disabled') + '>Clear</button></div>';
+    // Permissions — the effective setting of every managed kind.
+    rowsHtml += '<div class="si-seclabel">Permissions</div>';
+    var eff = st.effective || {};
+    Object.keys(eff).forEach(function (kind) {
+      var s = eff[kind] || { value: 'ask', fromSite: false };
+      if (s.fromSite) ruleCount++;
+      rowsHtml += '<div class="si-row">' +
+        '<span class="si-label">' + escapeHtml(SITE_PERM_LABELS[kind] || kind) +
+        (s.fromSite ? ' <span class="si-tag">(site rule)</span>' : '') + '</span>' +
+        '<select data-pkind="' + escapeHtml(kind) + '" aria-label="' + escapeHtml(SITE_PERM_LABELS[kind] || kind) + '">' +
+        '<option value="ask"' + (s.value === 'ask' ? ' selected' : '') + '>Ask</option>' +
+        '<option value="allow"' + (s.value === 'allow' ? ' selected' : '') + '>Allow</option>' +
+        '<option value="block"' + (s.value === 'block' ? ' selected' : '') + '>Block</option>' +
+        '</select></div>';
+    });
+    body.innerHTML = rowsHtml;
+    subEl.textContent = ruleCount
+      ? ruleCount + ' custom permission' + (ruleCount === 1 ? '' : 's') + ' for this site'
+      : 'This site follows your default settings';
+    document.getElementById('siteInfoReset').disabled = !ruleCount;
+    body.querySelectorAll('select[data-pkind]').forEach(function (sel) {
+      sel.addEventListener('change', function () {
+        if (!siteInfoUrl) return;
+        window.api.setPermissionSiteRule(siteInfoUrl, sel.getAttribute('data-pkind'), sel.value)
+          .then(function () { refreshSiteInfoState(); })
+          .catch(function () { refreshSiteInfoState(); }); // re-render restores the real value
+      });
+    });
+    var clearBtn = document.getElementById('siteInfoClear');
+    if (clearBtn && siteInfoState) {
+      clearBtn.addEventListener('click', function () {
+        if (!siteInfoUrl || !siteInfoState.originKey) return;
+        clearBtn.disabled = true;
+        window.api.clearSiteData(siteInfoState.originKey).then(function (res) {
+          if (siteInfoState && res && res.ok) {
+            siteInfoState.cookieCount = 0;
+            var txt = document.getElementById('siteInfoCookieText');
+            if (txt) txt.textContent = 'Cookies and site data cleared';
+          } else {
+            refreshSiteInfoState();
+          }
+        }).catch(function () { refreshSiteInfoState(); });
+      });
+    }
+  }
+
+  function refreshSiteInfoState() {
+    if (!siteInfoUrl) return;
+    var active = activeTab();
+    if (!active) return;
+    // The read names the TAB, not a URL: main.js answers from what the tab
+    // is actually showing (its session, its cookies), so the popup can never
+    // describe a page the tab has already left behind.
+    window.api.getPermissionSiteState({ tabId: active.id, url: siteInfoUrl }).then(function (st) {
+      // The tab may have navigated or switched while the round-trip ran —
+      // render only if the popup is still about the tab that is active now.
+      var cur = activeTab();
+      if (!siteInfoUrl || !cur || cur.id !== active.id) return;
+      siteInfoUrl = cur.url; // keep the popup pinned to the live URL
+      siteInfoState = st;
+      renderSiteInfoPop();
+      growToFit(siteInfoPop);
+    }).catch(function () { closeAllMenus(); });
+  }
+
+  function openSiteInfoPop() {
+    var active = activeTab();
+    if (!active) return;
+    closeAllMenus();
+    siteInfoUrl = active.url;
+    siteInfoState = null;
+    var rect = urlbarWrap.getBoundingClientRect();
+    var top = Math.round(rect.bottom) + 6;
+    siteInfoPop.style.top = top + 'px';
+    siteInfoPop.style.left = Math.max(8, Math.round(rect.left)) + 'px';
+    siteInfoPop.style.right = '';
+    document.getElementById('siteInfoHost').textContent = siteInfoDisplayHost();
+    document.getElementById('siteInfoStatus').textContent = '';
+    document.getElementById('siteInfoStatus').classList.remove('bad');
+    document.getElementById('siteInfoSecIcon').className = 'si-secicon plain';
+    document.getElementById('siteInfoSecIcon').innerHTML = '';
+    document.getElementById('siteInfoBody').innerHTML = '<div class="si-note">Loading&#8230;</div>';
+    document.getElementById('siteInfoSub').textContent = '';
+    document.getElementById('siteInfoFoot').classList.add('hidden');
+    document.getElementById('siteInfoReset').disabled = true;
+    capMenuHeight(siteInfoPop, top);
+    siteInfoPop.classList.add('show');
+    growToFit(siteInfoPop);
+    refreshSiteInfoState();
+  }
+
+  siteInfoBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    if (siteInfoPop.classList.contains('show')) closeAllMenus();
+    else openSiteInfoPop();
+  });
+  document.getElementById('siteInfoReset').addEventListener('click', function () {
+    if (!siteInfoUrl) return;
+    window.api.resetPermissionSite(siteInfoUrl).then(function () { refreshSiteInfoState(); });
+  });
+  document.getElementById('siteInfoManage').addEventListener('click', function () {
+    // The hash deep-links the Settings page straight to its Site settings
+    // section (the page reads location.hash on load).
+    window.api.createTab('daybreak://settings#sitesettings');
+    closeAllMenus();
+  });
+
   // Clicking the PAGE (outside the overlay's toolbar area) never reaches
   // this document, so tab-preload.js relays every page mousedown through
   // main.js to this event. Chrome closes its dropdowns when you click the
@@ -2468,14 +2870,15 @@
     if (e.button !== 0) return;
     // Group header chips belong to the strip (they open/close their group),
     // so pressing one must not start a window drag — same rule as tabs and
-    // buttons.
-    if (e.target.closest('.tab, .group-header, button')) return;
+    // buttons. The Private badge is a span but it is a BUTTON semantically:
+    // pressing it toggles the window's look, so it never starts a drag.
+    if (e.target.closest('.tab, .group-header, button, #privBadge')) return;
     dragStartMouse = { x: e.screenX, y: e.screenY };
     window.api.windowDragStart();
     window.api.getWindowPosition().then(function (pos) { dragStartWin = pos; });
   });
   tabRow.addEventListener('dblclick', function (e) {
-    if (e.target.closest('.tab, .group-header, button')) return;
+    if (e.target.closest('.tab, .group-header, button, #privBadge')) return;
     window.api.maximizeWindow();
   });
 

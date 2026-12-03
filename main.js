@@ -129,6 +129,10 @@ const windows = []; // every live browser window state, in creation order
 function createBrowserState(priv) {
   return {
     priv: !!priv,
+    // Private windows start with dark chrome; the user can flip this to get
+    // the light look for THIS window only (the toggle lives in the menu and
+    // on the Private badge). Normal windows never use it.
+    privLight: false,
     win: null,
     overlay: null,
     /** @type {Map<string, { view: import('electron').WebContentsView, title: string, url: string, loading: boolean, pinned: boolean, lastHistoryId: string|null }>} */
@@ -886,8 +890,10 @@ function serializeState(st) {
   const bookmarkUrls = new Set(bookmarks.map((b) => b.url));
   return {
     // Window-level privacy: the overlay uses this to go dark-chrome and
-    // show the Private badge (index.html body.private).
+    // show the Private badge (index.html body.private). privLight is the
+    // user's per-window override that brings the light look back.
     priv: st.priv,
+    privLight: !!st.privLight,
     activeId: st.activeId,
     settings,
     bookmarks,
@@ -2297,6 +2303,26 @@ ipcMain.handle('tabs:create', (e, url, opts) => {
   return createTab(st, url || settings.homepage, norm);
 });
 ipcMain.handle('win:newPrivateWindow', () => { createBrowserWindow(true); });
+// Private-window theme toggle: the window itself is the private unit, so the
+// dark look is a per-window choice, not a global setting. Flipping it
+// re-pushes the toolbar state (chrome re-classes itself) and broadcasts the
+// settings store so any open internal page re-applies its theme too — pages
+// read the same flag through internal:env.
+ipcMain.handle('win:togglePrivateTheme', (e) => {
+  const st = stateFromSender(e.sender);
+  if (!st || !st.priv || !st.win || st.win.isDestroyed()) return { ok: false };
+  st.privLight = !st.privLight;
+  try { st.win.setBackgroundColor(st.privLight ? '#ffffff' : '#202124'); } catch (err) { /* cosmetic only */ }
+  pushState(st);
+  broadcastStore('settings');
+  return { ok: true, privLight: st.privLight };
+});
+// Environment readout for internal pages: private pages go dark regardless
+// of the global theme (unless the user toggled this window to light).
+ipcMain.handle('internal:env', (e) => {
+  const st = stateFromSender(e.sender);
+  return { priv: !!(st && st.priv), privLight: !!(st && st.privLight) };
+});
 ipcMain.handle('tabs:switch', (e, id) => { const st = stateFromTabId(id); if (st) setActiveTab(st, id); });
 ipcMain.handle('tabs:close', (e, id) => { const st = stateFromTabId(id); if (st) closeTab(st, id); });
 ipcMain.handle('tabs:closeOthers', (e, id) => { const st = stateFromTabId(id); if (st) closeOtherTabs(st, id); });
@@ -3974,6 +4000,86 @@ ipcMain.handle('perm:removeSiteRule', (_e, payload) => {
   }
   return { ok: true };
 });
+// One site's full page-info picture for the URL-bar's site-info popup —
+// the whole payload the mainstream page-info bubble is built from:
+//   originKey, host, effective — the permission picture (site exception
+//                               wins over the per-kind default) as before;
+//   secure     — true (https) / false (plain http) / null (no web page);
+//   internal   — true for daybreak:// pages (no permissions, no cookies);
+//   cookieCount— cookies currently stored for the site, read from the
+//                TAB's own session so a private window reports its own jar;
+//   url        — the tab URL the answer describes.
+// The renderer names the ACTIVE TAB (tabId) rather than a URL string, so the
+// answer can never drift from what the tab is showing; the legacy string
+// form still resolves (same answer, default-session cookies). This is the
+// single read shape — the renderer never touches permissions.json directly.
+ipcMain.handle('perm:siteState', async (_e, payload) => {
+  const tabId = payload && typeof payload === 'object' ? payload.tabId : null;
+  let url = payload && typeof payload === 'object' ? (payload.url || '') : (typeof payload === 'string' ? payload : '');
+  let ses = session.defaultSession;
+  const hit = tabId ? stateFromTabId(tabId) : null;
+  const tab = hit ? hit.tabs.get(tabId) : null;
+  if (tab && tab.view && !tab.view.webContents.isDestroyed()) {
+    try { url = tab.view.webContents.getURL() || url; } catch (err) { /* keep the pushed URL */ }
+    try { ses = tab.view.webContents.session; } catch (err) { /* default session fallback */ }
+  }
+  const isWebPage = /^https?:\/\//i.test(url);
+  const isInternal = /^daybreak:/i.test(url);
+  const originKey = permOriginKey(url);
+  const effective = {};
+  const site = originKey ? permissionRules.sites[originKey] : null;
+  for (const kind of Object.keys(PERMISSION_KINDS)) {
+    const fromSite = !!(site && (site[kind] === 'allow' || site[kind] === 'block'));
+    effective[kind] = {
+      value: fromSite ? site[kind] : (permissionRules.defaults[kind] || 'ask'),
+      fromSite
+    };
+  }
+  let host = '';
+  if (isWebPage || originKey) {
+    try { host = new URL(originKey || url).hostname.replace(/^www\./, ''); } catch (err) { host = ''; }
+  }
+  let cookieCount = 0;
+  if (isWebPage && originKey) {
+    try { cookieCount = (await ses.cookies.get({ url: originKey })).length; } catch (err) { cookieCount = 0; }
+  }
+  return { originKey, host, effective, url, secure: isWebPage ? url.startsWith('https:') : null, internal: isInternal, cookieCount };
+});
+// "Clear cookies and site data" for one origin — the site-info popup's
+// page-data action: deletes the cookies the browser would send to the site
+// and wipes its storage (localStorage, indexed DB, service workers, cache
+// entries keyed to the origin). Runs on the SENDER'S WINDOW's active-tab
+// session, so a private window clears its own jar, never the persistent one.
+ipcMain.handle('perm:clearSiteData', async (e, payload) => {
+  const origin = payload ? permOriginKey(payload.origin) : '';
+  if (!origin) return { ok: false };
+  const st = stateFromSender(e.sender);
+  const tab = st && st.activeId ? st.tabs.get(st.activeId) : null;
+  let ses = session.defaultSession;
+  if (tab && tab.view && !tab.view.webContents.isDestroyed()) {
+    try { ses = tab.view.webContents.session; } catch (err) { /* default session fallback */ }
+  }
+  try {
+    const cookies = await ses.cookies.get({ url: origin });
+    for (const c of cookies) {
+      try { await ses.cookies.remove({ url: origin, name: c.name }); } catch (err) { /* best effort per cookie */ }
+    }
+    await ses.clearStorageData({ origin });
+  } catch (err) { return { ok: false }; }
+  return { ok: true };
+});
+// Wipe every site exception for one origin — the popup's "Reset
+// permissions". The per-kind defaults are untouched; the site simply falls
+// back to them, exactly what the mainstream page-info bubble's reset does.
+ipcMain.handle('perm:resetSite', (_e, payload) => {
+  const originKey = payload ? permOriginKey(payload.origin) : '';
+  if (!originKey) return { ok: false };
+  if (permissionRules.sites[originKey]) {
+    delete permissionRules.sites[originKey];
+    savePermissions();
+  }
+  return { ok: true };
+});
 ipcMain.on('perm:respond', (e, payload) => {
   const st = stateFromSender(e.sender);
   if (!st || !payload || typeof payload !== 'object') return;
@@ -3984,33 +4090,135 @@ ipcMain.on('perm:respond', (e, payload) => {
 
 // ---------------- IPC: new tab page tile preferences ----------------
 
-// The "Frequently visited" grid is a view of the bookmarks list (newest 9)
-// that the user can shape on the New Tab page itself, WITHOUT the bookmarks
-// bar being affected:
-//   hiddenTiles — URLs kept out of the grid. Hiding is reversible (the
-//                 page offers "Show hidden tiles") and never deletes the
-//                 bookmark itself — the same contract as Chrome's own
-//                 remove-a-most-visited-tile.
+// The "Frequently visited" grid is a FREQUENCY view now, not a bookmark
+// dump: sites are ranked by how often they are actually visited (visit
+// counts from the persistent history), and a bookmark filed anywhere — the
+// top level or deep inside a folder — boosts its site so saved entry points
+// still show even if they were rarely clicked. The user still shapes the
+// grid on the New Tab page itself, WITHOUT the bookmarks bar being affected:
+//   hiddenTiles — URLs (and their origins) kept out of the grid. Hiding is
+//                 reversible (the page offers "Show hidden tiles") and never
+//                 deletes the bookmark itself.
 //   tileOrder   — display order for tiles the user placed by dragging;
-//                 URLs not in the list fall back to newest-first.
-// Both live in settings.json, are pruned when the underlying bookmark is
-// removed (pruneTilePrefsFor above) and carried over when its URL is edited.
+//                 tiles not in the list fall back to score order.
+// Both live in settings.json, and hidden entries are pruned when the
+// underlying bookmark is removed (pruneTilePrefsFor above).
 const TILE_LIST_CAP = 200; // keeps a stale preference list from ever growing without bound
+const TILE_GRID_CAP = 9;   // how many tiles the grid shows
+// A bookmarked site ranks as if it had this many extra visits — enough that
+// a saved site survives among frequently visited ones, not enough to drown
+// out sites the user actually uses every day.
+const TILE_BOOKMARK_BOOST = 3;
 
 function saveTilePrefs() {
   saveSettings();
   return settings;
 }
 
+function hiddenTileSet() {
+  const hidden = new Set();
+  if (Array.isArray(settings.hiddenTiles)) settings.hiddenTiles.forEach((u) => { if (typeof u === 'string') hidden.add(u); });
+  return hidden;
+}
+
+// The frequency model behind the grid. One record per ORIGIN (so /a and /b
+// of the same site never split into two tiles), the most-visited page of
+// that origin as the tile's target, the newest title, and the bookmark
+// boost on top. daybreak:// pages, hidden tiles and non-web URLs never
+// appear. Returned in score order — the page applies tileOrder on top.
+function buildFrequentTiles() {
+  const hidden = hiddenTileSet();
+  const byOrigin = new Map(); // origin -> { origin, url, title, favicon, visits, lastVisit, bookmarked, bookmarkId, perUrl, lastUrlAt }
+  const rec = (origin) => {
+    let r = byOrigin.get(origin);
+    if (!r) {
+      r = { origin, url: origin + '/', title: '', favicon: null, visits: 0, lastVisit: 0, bookmarked: false, bookmarkId: null, perUrl: new Map(), lastUrlAt: new Map() };
+      byOrigin.set(origin, r);
+    }
+    return r;
+  };
+  // 1. Real usage: every persistent history entry is one visit.
+  for (const h of history) {
+    if (!h || !/^https?:\/\//i.test(String(h.url || ''))) continue;
+    let origin;
+    try { origin = new URL(h.url).origin; } catch (e) { continue; }
+    const r = rec(origin);
+    const t = h.timestamp || 0;
+    r.visits += 1;
+    if (t > r.lastVisit) r.lastVisit = t;
+    const per = (r.perUrl.get(h.url) || 0) + 1;
+    r.perUrl.set(h.url, per);
+    if (t > (r.lastUrlAt.get(h.url) || 0)) r.lastUrlAt.set(h.url, t);
+    const bestCount = r.perUrl.get(r.url) || 0;
+    const bestAt = r.lastUrlAt.get(r.url) || 0;
+    // The tile opens the page the user actually lands on most; ties go to
+    // the more recent one. The title travels with the winning page.
+    if (per > bestCount || (per === bestCount && t >= bestAt)) {
+      r.url = h.url;
+      r.title = h.title || r.title;
+    }
+    if (!r.title && h.title) r.title = h.title;
+  }
+  // 2. Saved intent: a bookmark anywhere in the tree (top level or inside
+  //    any folder) boosts and brands its site. The bookmark's own URL only
+  //    becomes the tile target when it beats the history choice — i.e. when
+  //    the site has no visits of its own, or the user saved a different
+  //    entry point on a rarely-visited origin.
+  const bookmarkedOrigins = new Set();
+  for (const b of bookmarks) {
+    if (!b || !/^https?:\/\//i.test(String(b.url || ''))) continue;
+    let origin;
+    try { origin = new URL(b.url).origin; } catch (e) { continue; }
+    const r = rec(origin);
+    r.bookmarked = true;
+    if (b.id && !r.bookmarkId) r.bookmarkId = b.id;
+    if (b.favicon && !r.favicon) r.favicon = b.favicon;
+    if (!r.title && b.title) r.title = b.title;
+    if (!bookmarkedOrigins.has(origin)) {
+      bookmarkedOrigins.add(origin);
+      r.visits += TILE_BOOKMARK_BOOST;
+    }
+    const entryCount = r.perUrl.get(b.url) || 0;
+    if (entryCount === 0 && r.lastVisit === 0) {
+      // No usage data at all for this site: the bookmark IS the entry point.
+      r.url = b.url;
+      r.title = b.title || r.title;
+    }
+  }
+  // 3. Rank, filter, cap. Score order with the last visit as the tie-break;
+  //    an origin (not just the exact URL) counts as hidden — the user hid
+  //    the SITE, not one URL of it.
+  const scored = [...byOrigin.values()].map((r) => ({
+    url: r.url,
+    origin: r.origin,
+    host: (() => { try { return new URL(r.origin).hostname.replace(/^www\./, ''); } catch (e) { return r.origin; } })(),
+    title: r.title || '',
+    favicon: r.favicon,
+    visits: r.visits,
+    lastVisit: r.lastVisit,
+    bookmarked: r.bookmarked,
+    bookmarkId: r.bookmarkId,
+    score: r.visits
+  }));
+  scored.sort((a, b) => (b.score - a.score) || ((b.lastVisit || 0) - (a.lastVisit || 0)));
+  return scored.filter((t) => !hidden.has(t.url) && !hidden.has(t.origin)).slice(0, TILE_GRID_CAP);
+}
+
+ipcMain.handle('tiles:frequent', () => buildFrequentTiles());
+
 ipcMain.handle('tiles:hide', (_e, url) => {
   if (typeof url !== 'string' || !url) return settings;
   if (!Array.isArray(settings.hiddenTiles)) settings.hiddenTiles = [];
-  if (!settings.hiddenTiles.includes(url)) {
-    settings.hiddenTiles.push(url);
-    if (settings.hiddenTiles.length > TILE_LIST_CAP) settings.hiddenTiles = settings.hiddenTiles.slice(settings.hiddenTiles.length - TILE_LIST_CAP);
-    return saveTilePrefs();
-  }
-  return settings;
+  // Hide the tile by URL AND by origin: the frequency model may later pick
+  // a different page of the same site as the tile's target, and a hidden
+  // site must stay hidden when that happens.
+  let originKey = '';
+  try { const u = new URL(url); if (u.protocol === 'https:' || u.protocol === 'http:') originKey = u.origin; } catch (err) { /* URL-only hiding */ }
+  const add = (v) => { if (v && !settings.hiddenTiles.includes(v)) settings.hiddenTiles.push(v); };
+  add(url);
+  add(originKey);
+  if (settings.hiddenTiles.length > TILE_LIST_CAP) settings.hiddenTiles = settings.hiddenTiles.slice(settings.hiddenTiles.length - TILE_LIST_CAP);
+  return saveTilePrefs();
 });
 
 ipcMain.handle('tiles:restore', () => {

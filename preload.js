@@ -144,5 +144,13 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('perm:prompt', listener);
     return () => ipcRenderer.removeListener('perm:prompt', listener);
   },
-  respondPermissionPrompt: (payload) => ipcRenderer.send('perm:respond', payload)
+  respondPermissionPrompt: (payload) => ipcRenderer.send('perm:respond', payload),
+
+  // Site-info popup (the small button in front of the URL bar): reads the
+  // current site's effective permission settings, writes per-site
+  // exceptions and resets them. Every value is validated and persisted in
+  // main.js (permissions.json) — this bridge never sees the rules directly.
+  getPermissionSiteState: (url) => ipcRenderer.invoke('perm:siteState', url),
+  setPermissionSiteRule: (origin, kind, value) => ipcRenderer.invoke('perm:setSiteRule', { origin, kind, value }),
+  resetPermissionSite: (origin) => ipcRenderer.invoke('perm:resetSite', { origin })
 });

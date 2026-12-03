@@ -162,6 +162,23 @@ const SCRIPT_COMMON = `
     _toastTimer = setTimeout(function () { t.classList.remove('show'); }, 3500);
   }
   function basename(p) { return String(p == null ? '' : p).split(/[\\\\/]/).pop(); }
+  // ---- page theme ----
+  // One decision rule for every internal page (the shell's THEME_INIT and
+  // any page that re-applies the theme after a settings sync): normal
+  // windows follow the global theme, private windows go dark on their own
+  // unless the user toggled that window to the light look. Async because
+  // the private flag lives in the main process (internal:env).
+  function __dbApplyDark(s) {
+    var envP = window.internalAPI && window.internalAPI.getEnv
+      ? window.internalAPI.getEnv().catch(function () { return null; })
+      : Promise.resolve(null);
+    envP.then(function (env) {
+      var dark = (env && env.priv) ? !env.privLight : !!(s && s.theme === 'dark');
+      document.body.classList.toggle('dark', dark);
+    }).catch(function () {
+      document.body.classList.toggle('dark', !!(s && s.theme === 'dark'));
+    });
+  }
   // ---- store auto-sync ----
   // main.js announces every bookmarks / passwords / history / downloads /
   // settings change ('store:changed', one argument naming the kind). A page
@@ -179,17 +196,29 @@ const SCRIPT_COMMON = `
   }
 `;
 
-// Applied first in every internal page so the overlay's theme choice carries
-// over into daybreak:// pages too (real websites aren't touched — that's
+// Applied first in every internal page so the theme choice carries over
+// into daybreak:// pages too (real websites aren't touched — that's
 // standard browser behavior, not something a page shell should force).
-// Guarded: a failed theme lookup must never kill the page's own script —
-// everything below it in the same <script> block would never run.
+// Normal windows follow the global theme; a PRIVATE window goes dark on
+// its own — the same rule the toolbar follows — unless the user toggled
+// that window back to the light look (the per-window privLight flag read
+// through internal:env). The subscription keeps pages in step: flipping
+// the private toggle (or the global theme in Settings) broadcasts the
+// settings store, so every open internal page re-decides and re-classes
+// itself live, no reload. Guarded: a failed theme lookup must never kill
+// the page's own script — everything below it in the same <script> block
+// would never run.
 const THEME_INIT = `
-  if (window.internalAPI && window.internalAPI.getSettings) {
-    window.internalAPI.getSettings().then(function (s) {
-      document.body.classList.toggle('dark', s && s.theme === 'dark');
-    }).catch(function () {});
-  }
+  (function () {
+    function refreshPageTheme() {
+      if (!window.internalAPI || !window.internalAPI.getSettings) return;
+      window.internalAPI.getSettings().then(function (s) {
+        __dbApplyDark(s);
+      }).catch(function () {});
+    }
+    refreshPageTheme();
+    onStoreSync('settings', refreshPageTheme);
+  })();
 `;
 
 function shell(title, bodyHtml, script) {
@@ -554,39 +583,47 @@ function newTabPage() {
         '<div style="font-size:10px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + safeHost + '</div></div></a>';
     }
     // ---- Frequently visited tiles ----
-    // The grid is a managed view of the bookmarks list: the newest 9
-    // bookmarks become tiles, minus the ones the user hid, in the order the
-    // user dragged them (tileOrder in settings.json). Interactions mirror
-    // the bookmarks bar chips: left click opens the site in this tab,
-    // middle click / Ctrl+click open a background tab, right click opens a
-    // tile menu, and dragging reorders the grid. Hiding never deletes the
-    // bookmark itself — "Show hidden tiles" brings everything back. Hiding
-    // is non-destructive by design, exactly like the bookmarks bar chips.
-    var tileData = { bookmarks: [], settings: {} };
+    // The grid is a FREQUENCY view, not a bookmark dump: main.js ranks
+    // sites by how often they are actually visited (visit counts from the
+    // persistent history) and boosts sites that are bookmarked — anywhere
+    // in the bookmark tree, folders included — so a saved entry point still
+    // shows even when it lives inside a folder and was only visited a few
+    // times. One tile per site (origin), opening the page of that site the
+    // user actually lands on most. Interactions mirror the bookmarks bar
+    // chips: left click opens the site in this tab, middle click / Ctrl+click
+    // open a background tab, right click opens a tile menu, and dragging
+    // reorders the grid. Hiding is non-destructive — "Show hidden tiles"
+    // brings everything back — and never deletes the underlying bookmark.
+    var tileData = { frequent: [], bookmarks: [], settings: {} };
     var dragEl = null;
 
     function tileList() {
       var s = tileData.settings || {};
       var hidden = {};
       (s.hiddenTiles || []).forEach(function (u) { hidden[u] = true; });
-      // Tiles mirror the TOP LEVEL of the bookmarks — the same bookmarks the
-      // bar shows as chips; anything filed into a folder shows on the bar's
-      // folder menus instead of here.
-      var picked = tileData.bookmarks.filter(function (b) { return !b.folderId && !hidden[b.url]; }).slice(-9).reverse();
+      // The frequent list arrives score-ordered from main.js (visits +
+      // bookmark boost, recency tie-break) and already capped; hiding
+      // matches the tile's URL OR its whole site (origin) — the user hid
+      // the site, not one page of it.
+      var picked = (tileData.frequent || []).filter(function (t) {
+        return !hidden[t.url] && !hidden[t.origin];
+      });
       var pos = {};
       (s.tileOrder || []).forEach(function (u, i) { if (pos[u] === undefined) pos[u] = i; });
       picked.sort(function (a, b) {
         var ia = pos[a.url] === undefined ? 9999 : pos[a.url];
         var ib = pos[b.url] === undefined ? 9999 : pos[b.url];
-        return ia - ib; // Array.sort is stable: equal ranks keep newest-first
+        if (ia !== ib) return ia - ib;
+        return 0; // Array.sort is stable: ties keep the score order from main.js
       });
       return picked;
     }
 
     function refreshTiles() {
-      return Promise.all([window.internalAPI.getBookmarks(), window.internalAPI.getSettings()]).then(function (res) {
-        tileData.bookmarks = Array.isArray(res[0]) ? res[0] : [];
-        tileData.settings = res[1] || {};
+      return Promise.all([window.internalAPI.getFrequentTiles(), window.internalAPI.getBookmarks(), window.internalAPI.getSettings()]).then(function (res) {
+        tileData.frequent = Array.isArray(res[0]) ? res[0] : [];
+        tileData.bookmarks = Array.isArray(res[1]) ? res[1] : [];
+        tileData.settings = res[2] || {};
         renderTiles();
       });
     }
@@ -597,17 +634,18 @@ function newTabPage() {
       var restoreRow = document.getElementById('restoreRow');
       var picked = tileList();
       var hiddenCount = ((tileData.settings || {}).hiddenTiles || []).length;
-      restoreRow.style.display = tileData.bookmarks.length && hiddenCount ? 'block' : 'none';
+      restoreRow.style.display = hiddenCount ? 'block' : 'none';
       if (hiddenCount) document.getElementById('restoreBtn').textContent = 'Show ' + hiddenCount + ' hidden tile' + (hiddenCount === 1 ? '' : 's');
-      var topCount = tileData.bookmarks.filter(function (b) { return !b.folderId; }).length;
-      if (!topCount) { label.style.display = 'none'; el.innerHTML = ''; return; }
-      label.style.display = 'block';
       if (!picked.length) {
-        el.innerHTML = '<div style="font-size:12px;color:var(--text-dim);padding:4px 2px">All bookmark tiles are hidden. Use "Show hidden tiles" below to bring them back.</div>';
+        label.style.display = hiddenCount ? 'block' : 'none';
+        el.innerHTML = hiddenCount
+          ? '<div style="font-size:12px;color:var(--text-dim);padding:4px 2px">All tiles are hidden. Use "Show hidden tiles" below to bring them back.</div>'
+          : '<div style="font-size:12px;color:var(--text-dim);padding:4px 2px">Sites you visit the most will appear here.</div>';
         return;
       }
+      label.style.display = 'block';
       el.innerHTML = '<div id="tilesGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px">' +
-        picked.map(function (b) { return tile(b.url, b.title, b.favicon, b.id); }).join('') + '</div>';
+        picked.map(function (t) { return tile(t.url, t.title, t.favicon, t.bookmarkId); }).join('') + '</div>';
       wireTiles();
     }
 
@@ -677,10 +715,14 @@ function newTabPage() {
     function closeTileMenu() { menuEl.style.display = 'none'; }
     function openTileMenu(x, y, url, id) {
       menuCtx = { url: url, id: id };
+      // "Edit tile…" only exists for tiles backed by a real bookmark (the
+      // edit lands on that bookmark, keeping the bar and the star in sync);
+      // a tile that exists purely because the user visits the site has no
+      // bookmark to edit, so its menu is just open / background / hide.
       menuEl.innerHTML =
         '<div class="ctx-item" data-act="open">Open</div>' +
         '<div class="ctx-item" data-act="background">Open in background tab</div>' +
-        '<div class="ctx-item" data-act="edit">Edit tile...</div>' +
+        (id ? '<div class="ctx-item" data-act="edit">Edit tile...</div>' : '') +
         '<div class="ctx-item" data-act="hide">Hide from New Tab</div>';
       menuEl.querySelectorAll('.ctx-item').forEach(function (item) {
         item.addEventListener('click', function () {
@@ -703,6 +745,8 @@ function newTabPage() {
     // by the main process with the address-bar rules, and an emptied name
     // falls back to the URL. The change lands on the underlying bookmark,
     // so the bookmarks bar and the star state stay in sync automatically.
+    // (Tiles that are not backed by a bookmark never open this editor —
+    // their context menu simply has no Edit entry.)
     var editorEl = document.getElementById('tileEditor');
     var editCtx = null;
     function closeTileEditor() { editorEl.style.display = 'none'; editCtx = null; }
@@ -751,10 +795,13 @@ function newTabPage() {
       window.internalAPI.restoreTiles().then(function (s) { tileData.settings = s || tileData.settings; renderTiles(); });
     });
 
-    // Auto-sync: the tiles are a view of the bookmarks list and of the tile
-    // preferences, so a change to either — made here or in any other tab or
-    // window — re-renders the grid without a manual reload.
+    // Auto-sync: the tiles are a view of the visit history (the frequency
+    // model), the bookmarks tree (the boost + entry points) and the tile
+    // preferences, so a change to any of the three — made here, by browsing,
+    // or in any other tab or window — re-renders the grid without a manual
+    // reload.
     onStoreSync('bookmarks', refreshTiles);
+    onStoreSync('history', refreshTiles);
     onStoreSync('settings', refreshTiles);
 
     refreshTiles().catch(function () {});
@@ -1704,13 +1751,13 @@ function settingsPage() {
       document.getElementById('homepage').value = s.homepage || 'daybreak://newtab';
       var radio = document.querySelector('input[name="searchEngine"][value="' + (s.searchEngine || 'google') + '"]');
       if (radio) radio.checked = true;
-      document.body.classList.toggle('dark', s.theme === 'dark');
+      __dbApplyDark(s);
     }).catch(function () {});
 
     // ---------- save on change (no Save button) ----------
     function save(patch, after) {
       API.setSettings(patch).then(function (s) {
-        document.body.classList.toggle('dark', s.theme === 'dark');
+        __dbApplyDark(s);
         if (after) after(s);
       }).catch(function () { showToast('Could not save the setting'); });
     }
@@ -1870,6 +1917,15 @@ function settingsPage() {
       });
     });
     window.addEventListener('scrollend', function () { spySuppressed = false; });
+    // Deep link: daybreak://settings#sitesettings — sent by the URL-bar
+    // site-info popup's "Manage in Settings" button. Clicking the sidebar
+    // entry reuses its highlight + smooth-scroll wiring; the short wait
+    // lets the layout settle so the scroll lands on the section, not
+    // wherever the page happened to be mid-load.
+    if (location.hash === '#sitesettings') {
+      var hashItem = document.querySelector('.st-nav-item[data-goto="sitesettings"]');
+      if (hashItem) setTimeout(function () { hashItem.click(); }, 80);
+    }
     var sections = document.querySelectorAll('section[data-section]');
     function spy() {
       if (spySuppressed) return;
@@ -1964,7 +2020,7 @@ function settingsPage() {
           document.querySelectorAll('input[name="searchEngine"]').forEach(function (r2) { r2.checked = false; });
           radio.checked = true;
         }
-        document.body.classList.toggle('dark', s.theme === 'dark');
+        __dbApplyDark(s);
       }).catch(function () {});
       // Permission rules ride the same broadcast (main.js announces them
       // through the settings kind): defaults and site rules changed in
