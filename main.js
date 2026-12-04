@@ -38,6 +38,43 @@ app.commandLine.appendSwitch('disable-logging');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-zero-copy');
 
+// Page-load speed: the three standard Electron switches that keep
+// background work at full speed, used the same way by VS Code and Slack.
+// They make pages loaded in BACKGROUND tabs (middle-click / Ctrl+click
+// opens, restore-on-startup tabs still loading while another tab is on
+// screen) run their timers, parsing and rendering at full speed instead
+// of Chromium's throttled background pace, so a tab is done loading the
+// moment the user clicks to it instead of finishing seconds later.
+// Memory Saver still discards long-idle background tabs, so the extra
+// CPU the unthrottled tabs can spend is bounded by the same 20-minute
+// sweep as before.
+//   - disable-renderer-backgrounding: invisible pages' renderer processes
+//     keep normal OS priority instead of being demoted.
+//   - disable-background-timer-throttling: setTimeout/setInterval in
+//     background tabs run at their real cadence (a page that fetches its
+//     content in stages is no longer stretched out in the background).
+//   - disable-backgrounding-occluded-windows: a window fully covered by
+//     other windows keeps rendering normally.
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+
+// A larger HTTP disk cache. Chromium's adaptive default is small; a
+// fixed 256 MB budget lets repeat visits serve far more of their
+// sub-resources from disk instead of re-fetching them, which is the
+// single biggest lever on REPEAT page-load time. One flag per browser
+// profile, applied by Chromium itself.
+app.commandLine.appendSwitch('disk-cache-size', '268435456');
+
+// Windows-only renderer/compositor interaction flag (shipped by VS Code):
+// Chromium's native occlusion tracker can misjudge covered Electron
+// windows and leave them throttled or unrendered; skipping the native
+// calculation keeps every window's paint pipeline moving. No effect on
+// other platforms, so it is only appended there.
+if (process.platform === 'win32') {
+  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+}
+
 const TAB_ROW_HEIGHT = 36;
 const NAV_ROW_HEIGHT = 40;
 const BOOKMARKS_BAR_HEIGHT = 32;
@@ -1392,6 +1429,62 @@ function saveSiteImageBlocks() {
   broadcastStore('settings');
 }
 
+// The renderer-side half of the no-picture mode, injected into pages on
+// image-blocked sites through the tab's DevTools protocol client (the same
+// client the per-site website theme uses — see applyTabPolicies). The
+// request hook above cancels uncached image FETCHES, but it can never see
+// the loads Chromium serves from its own in-memory cache on a reload or a
+// back/forward restore — those images appeared to ignore the mode, which
+// is exactly the "no picture mode does not work" report. This script is
+// registered with Page.addScriptToEvaluateOnNewDocument, so it runs at
+// document start on EVERY document of the site (memory-cache loads
+// included) and installs a style that hides every image element before
+// first paint, plus an attribute walk that strips inline background-image
+// styling the same way (backgrounds are images too, and a cached one would
+// otherwise still paint). The style is live CSS, so images added later by
+// the page are hidden as they appear; a static id guard keeps a re-run
+// (every navigation) from stacking duplicate observers.
+const IMG_BLOCK_SCRIPT = `
+(function () {
+  var CSS = 'img, picture, source, input[type="image"], video[poster] { visibility: hidden !important; }';
+  function apply(doc) {
+    if (!doc) return;
+    if (doc.getElementById('__daybreakNoImages')) return;
+    var st = doc.createElement('style');
+    st.id = '__daybreakNoImages';
+    st.textContent = CSS;
+    (doc.head || doc.documentElement || doc).appendChild(st);
+    var strip = function (el) {
+      if (!el || !el.style) return;
+      if (el.style.backgroundImage && el.style.backgroundImage !== 'none') el.style.backgroundImage = 'none';
+    };
+    try {
+      var all = doc.querySelectorAll('[style]');
+      for (var i = 0; i < all.length; i++) strip(all[i]);
+      new MutationObserver(function (muts) {
+        for (var m = 0; m < muts.length; m++) {
+          var mu = muts[m];
+          if (mu.type === 'attributes') strip(mu.target);
+          else if (mu.addedNodes) {
+            for (var n = 0; n < mu.addedNodes.length; n++) {
+              var node = mu.addedNodes[n];
+              if (node.nodeType !== 1) continue;
+              strip(node);
+              if (node.querySelectorAll) {
+                var inner = node.querySelectorAll('[style]');
+                for (var k = 0; k < inner.length; k++) strip(inner[k]);
+              }
+            }
+          }
+        }
+      }).observe(doc.documentElement, { attributes: true, attributeFilter: ['style'], childList: true, subtree: true });
+    } catch (err) { /* never break the page over the mode */ }
+  }
+  apply(document);
+  document.addEventListener('DOMContentLoaded', function () { apply(document); });
+})();
+`;
+
 ipcMain.handle('site:setImages', (_e, payload) => {
   const originKey = payload ? permOriginKey(payload.origin) : '';
   if (!originKey) return { ok: false };
@@ -1400,6 +1493,19 @@ ipcMain.handle('site:setImages', (_e, payload) => {
   else if (mode === 'default') delete siteImageBlocks[originKey];
   else return { ok: false };
   saveSiteImageBlocks();
+  // Apply live to every open tab currently sitting on that origin, in
+  // every window — the change must be visible without waiting for the
+  // next navigation. applyTabPolicies registers the renderer-side script
+  // (runImmediately covers the already-loaded document as well), and the
+  // network hook picks the new host set up from the rebuilt Set on its
+  // very next request.
+  for (const st of windows) {
+    for (const [, tab] of st.tabs) {
+      let u = '';
+      try { u = tab.view && !tab.view.webContents.isDestroyed() ? tab.view.webContents.getURL() : (tab.url || ''); } catch (err) { u = tab.url || ''; }
+      if (permOriginKey(u) === originKey) applyTabPolicies(tab);
+    }
+  }
   return { ok: true, imageMode: mode };
 });
 
@@ -1432,7 +1538,20 @@ function createTabView(st) {
       sandbox: true,
       // Private-window tabs get the in-memory partition; normal tabs stay
       // on the default (persistent) session. undefined = default session.
-      partition: st.priv ? PRIVATE_PARTITION : undefined
+      partition: st.priv ? PRIVATE_PARTITION : undefined,
+      // Page-load speed, renderer side:
+      //   - backgroundThrottling false lets a tab load and run at full
+      //     speed while it is NOT the visible tab (background opens,
+      //     startup restore) — a page finishes loading before the user
+      //     clicks to it. Memory Saver still discards long-idle tabs, so
+      //     the CPU cost stays bounded.
+      //   - v8CacheOptions 'bypassHeatCheckAndEagerCompile' makes V8
+      //     compile-and-cache page script eagerly instead of relying on
+      //     the usual heuristics, so a site's JavaScript is cached code on
+      //     its second and every later visit instead of being re-parsed
+      //     from scratch — a direct, repeat-visit load-time win.
+      backgroundThrottling: false,
+      v8CacheOptions: 'bypassHeatCheckAndEagerCompile'
     }
   });
 }
@@ -1529,7 +1648,7 @@ function attachTabListeners(st, id, tab) {
     // The per-site website theme rides every main-frame navigation: the
     // recorded mode for this origin is (re)asserted on the tab's own
     // protocol client before the first paint of the new document.
-    applyTabTheme(tab);
+    applyTabPolicies(tab);
     // Private-window tabs never touch history: no entry is recorded, and
     // lastHistoryId stays null so a later title update can't backfill one.
     if (!st.priv && /^https?:\/\//i.test(navUrl)) {
@@ -1608,15 +1727,16 @@ function attachTabListeners(st, id, tab) {
     if (overlayAlive(st)) st.overlay.webContents.send('find:result', { tabId: id, matches: result.matches, activeMatch: result.activeMatchOrdinal });
   });
 
-  // The per-site website theme rides the tab's own DevTools protocol client
-  // (see applyTabTheme) — and only ONE protocol client can sit on a
-  // webContents at a time. When the user opens DevTools, the theme's client
-  // detaches to make room (the emulation silently lapses while DevTools is
-  // open) and re-asserts itself the moment DevTools closes.
+  // The per-site policies (website theme, no-picture mode) ride the tab's
+  // own DevTools protocol client (see applyTabPolicies) — and only ONE
+  // protocol client can sit on a webContents at a time. When the user
+  // opens DevTools, the policies' client detaches to make room (they
+  // silently lapse while DevTools is open) and re-assert themselves the
+  // moment DevTools closes.
   wc.on('devtools-opened', () => {
     try { if (wc.debugger.isAttached()) wc.debugger.detach(); } catch (e) { /* already gone */ }
   });
-  wc.on('devtools-closed', () => { applyTabTheme(tab); });
+  wc.on('devtools-closed', () => { applyTabPolicies(tab); });
 
   // This — not the request-blocklist above — is what actually stops popup
   // ads. window.open() is a completely separate code path from the
@@ -2031,7 +2151,7 @@ function moveTabToWindow(src, id, dst, index) {
     tab.statsDirty = true;
     // The per-site website theme is bound to the tab's own protocol client;
     // re-assert it after the move (fire-and-forget).
-    applyTabTheme(tab);
+    applyTabPolicies(tab);
   }
 
   // The moved tab becomes the active one in its new window, the way the
@@ -2679,6 +2799,14 @@ function handleDaybreakRequest(request) {
 app.whenReady().then(async () => {
   protocol.handle('daybreak', handleDaybreakRequest);
   getPrivateSes().protocol.handle('daybreak', handleDaybreakRequest);
+
+  // Warm the internal-page string cache with the page every window opens
+  // first: the New Tab page is the default homepage, so its HTML (the
+  // largest generated page) is built once here instead of during the first
+  // tab's navigation, shaving the string build off the cold-start path.
+  // The cache lookup in serveInternalPage makes the first real request a
+  // pure serve.
+  serveInternalPage('newtab', pages.newTabPage);
 
   // Check the OS credential store and decrypt the saved-login store once,
   // before the first window exists.
@@ -4686,34 +4814,79 @@ function siteThemeFor(url) {
   return (key && siteThemes[key]) || 'default';
 }
 
-// (Re)assert the recorded theme on one tab. Safe to call from anywhere, as
-// often as needed: it attaches the tab's protocol client only when a mode
-// is actually forced, detaches it again for "default", and every command is
-// individually guarded — a DevTools window that grabbed the client, a torn-
-// down renderer or a refused attach must never break a navigation.
-function applyTabTheme(tab) {
+// (Re)assert the recorded per-site policies on one tab — currently the
+// forced website theme and the no-picture mode, which share the tab's ONE
+// DevTools protocol client (only one client can sit on a webContents at a
+// time, so both ride the same attach). Safe to call from anywhere, as
+// often as needed: it attaches the client only when at least one policy is
+// actually forced, detaches again when none is, and every command is
+// individually guarded — a DevTools window that grabbed the client, a
+// torn-down renderer or a refused attach must never break a navigation.
+function applyTabPolicies(tab) {
   if (!tab) return;
   const wc = tab.view && !tab.view.webContents.isDestroyed() ? tab.view.webContents : null;
   if (!wc) return;
   let url = '';
   try { url = wc.getURL() || ''; } catch (e) { return; }
-  let mode = siteThemeFor(url);
-  if (!/^https?:\/\//i.test(url)) mode = 'default'; // internal pages and files never emulate
+  let theme = siteThemeFor(url);
+  // The no-picture mode reads the same origin key shape as the theme
+  // store; internal pages and local files never take part in either.
+  const originKey = permOriginKey(url);
+  let imgBlock = !!(originKey && siteImageBlocks[originKey]);
+  if (!/^https?:\/\//i.test(url)) { theme = 'default'; imgBlock = false; }
+  const needClient = theme !== 'default' || imgBlock;
   const dbg = wc.debugger;
   try {
-    if (mode === 'default') {
+    if (!needClient) {
       if (dbg.isAttached()) {
         dbg.sendCommand('Emulation.setEmulatedMedia', { features: [] }).catch(() => {});
         dbg.sendCommand('Emulation.setAutoDarkModeOverride', { enabled: false }).catch(() => {});
+        if (tab._imgBlockScriptId) {
+          dbg.sendCommand('Page.removeScriptToEvaluateOnNewDocument', { identifier: tab._imgBlockScriptId }).catch(() => {});
+        }
         try { dbg.detach(); } catch (e) { /* already detached */ }
       }
       tab._themeMode = 'default';
+      tab._imgBlockScriptId = null;
       return;
     }
-    if (!dbg.isAttached()) dbg.attach('1.3');
-    tab._themeMode = mode;
-    dbg.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: mode }] }).catch(() => {});
-    dbg.sendCommand('Emulation.setAutoDarkModeOverride', { enabled: mode === 'dark' }).catch(() => {});
+    // A fresh attach means a fresh protocol session: registrations from a
+    // previous session (the image-block script id) no longer exist in it.
+    // Clearing the stored id makes the block below re-register on this
+    // session — the script itself is idempotent (style-id guarded).
+    const freshAttach = !dbg.isAttached();
+    if (freshAttach) {
+      dbg.attach('1.3');
+      tab._imgBlockScriptId = null;
+    }
+    tab._themeMode = theme;
+    // Theme emulation, exactly as before — cleared back to natural
+    // behavior when the recorded mode is 'default'.
+    if (theme === 'default') {
+      dbg.sendCommand('Emulation.setEmulatedMedia', { features: [] }).catch(() => {});
+      dbg.sendCommand('Emulation.setAutoDarkModeOverride', { enabled: false }).catch(() => {});
+    } else {
+      dbg.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }] }).catch(() => {});
+      dbg.sendCommand('Emulation.setAutoDarkModeOverride', { enabled: theme === 'dark' }).catch(() => {});
+    }
+    // No-picture mode: the renderer-side script (see IMG_BLOCK_SCRIPT for
+    // why the network filter alone is not enough). Registered once per
+    // forced site — Page.addScriptToEvaluateOnNewDocument keeps firing it
+    // on every later document of this tab until it is removed again. The
+    // Runtime.evaluate run covers the document that is ALREADY on screen
+    // (a registration only takes effect from the next document onward).
+    if (imgBlock) {
+      if (!tab._imgBlockScriptId) {
+        dbg.sendCommand('Page.enable').catch(() => {});
+        dbg.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: IMG_BLOCK_SCRIPT })
+          .then((res) => { if (res && res.identifier) tab._imgBlockScriptId = res.identifier; })
+          .catch(() => { /* attach raced a teardown — the next call retries */ });
+      }
+      dbg.sendCommand('Runtime.evaluate', { expression: IMG_BLOCK_SCRIPT }).catch(() => {});
+    } else if (tab._imgBlockScriptId) {
+      dbg.sendCommand('Page.removeScriptToEvaluateOnNewDocument', { identifier: tab._imgBlockScriptId }).catch(() => {});
+      tab._imgBlockScriptId = null;
+    }
   } catch (e) { /* client busy (DevTools) or renderer gone — skip this pass */ }
 }
 
@@ -4732,7 +4905,7 @@ ipcMain.handle('site:setTheme', (_e, payload) => {
     for (const [, tab] of st.tabs) {
       let u = '';
       try { u = tab.view && !tab.view.webContents.isDestroyed() ? tab.view.webContents.getURL() : (tab.url || ''); } catch (err) { u = tab.url || ''; }
-      if (permOriginKey(u) === originKey) applyTabTheme(tab);
+      if (permOriginKey(u) === originKey) applyTabPolicies(tab);
     }
   }
   return { ok: true };

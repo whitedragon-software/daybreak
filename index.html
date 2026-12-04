@@ -495,7 +495,10 @@
   #siteInfoBtn.internal .si-dawn { display: block; }
   #siteInfoBtn.internal .si-tune { display: none; }
   #siteInfoPop { width: 384px; padding: 0; border-radius: 12px; }
-  .si-head { padding: 14px 16px 12px; border-bottom: 1px solid var(--border); }
+  /* The head reads like the mainstream bubble's: the page TITLE in bold
+     with the address beneath it, and the connection line as its own quiet
+     row under a hairline. */
+  .si-head { padding: 14px 16px 0; border-bottom: 1px solid var(--border); }
   .si-secrow { display: flex; align-items: flex-start; gap: 11px; }
   .si-secicon { width: 32px; height: 32px; border-radius: 50%; flex-shrink: 0;
     display: flex; align-items: center; justify-content: center;
@@ -503,9 +506,21 @@
   .si-secicon svg { width: 16px; height: 16px; display: block; }
   .si-secicon.bad { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
   .si-secicon.plain { background: var(--hover); color: var(--text-dim); }
-  #siteInfoStatus { font-size: 13.5px; font-weight: 600; color: var(--text); line-height: 1.3; }
-  #siteInfoStatus.bad { color: var(--danger); }
+  #siteInfoTitle { font-size: 13.5px; font-weight: 600; color: var(--text); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #siteInfoHost { font-size: 11.5px; color: var(--text-dim); word-break: break-all; margin-top: 2px; }
+  #siteInfoStatus {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 12.5px; font-weight: 500; color: var(--text);
+    padding: 11px 2px 13px; margin-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+  #siteInfoStatus.bad { color: var(--danger); }
+  #siteInfoStatus::before {
+    content: ""; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+    background: #188038;
+  }
+  #siteInfoStatus.bad::before { background: var(--danger); }
+  #siteInfoStatus.si-status-plain::before { background: var(--text-dim); }
   #siteInfoBody { padding: 2px 8px 6px; max-height: 380px; overflow-y: auto; }
   .si-seclabel {
     font-size: 10.5px; color: var(--text-dim); text-transform: uppercase;
@@ -525,22 +540,21 @@
   }
   .si-clear:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
   .si-clear:disabled { color: var(--text-dim); cursor: default; background: transparent; }
-  /* Permissions: the mainstream bubble's two-column grid of dropdowns —
-     one cell per kind (small label above, a full-width Ask/Allow/Block
-     dropdown below), so every setting is visible at once without the popup
-     turning into a wall of rows. */
-  .si-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 6px; padding: 2px 2px 6px; }
-  .si-cell { min-width: 0; }
+  /* Permissions: the mainstream bubble's stacked rows — one full-width
+     Ask/Allow/Block dropdown per kind, its label above it, so every
+     setting reads the same way top to bottom without any two-column
+     squeezing. */
+  .si-cell { min-width: 0; padding: 2px 2px; }
   .si-plabel {
     display: block; font-size: 10.5px; color: var(--text-dim); padding: 4px 2px 3px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .si-plabel .si-tag { margin-left: 4px; }
   .si-cell select, .si-selectrow select {
-    width: 100%; height: 30px; padding: 0 7px; font-size: 12.5px;
+    width: 100%; height: 32px; padding: 0 9px; font-size: 12.5px;
     border: 1px solid var(--border); border-radius: 8px;
     background: var(--bg); color: var(--text); outline: none; cursor: pointer;
-    transition: border-color .12s ease;
+    transition: border-color .12s ease, background-color .12s ease;
   }
   .si-cell select:hover, .si-selectrow select:hover { background: var(--hover); }
   .si-cell select:focus, .si-selectrow select:focus { border-color: var(--accent); }
@@ -692,7 +706,7 @@
       </div>
       <div id="urlbarWrap">
         <button id="siteInfoBtn" title="Page info" aria-label="Page information, cookies and permissions">
-          <svg class="si-tune" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="3.5" y1="7" x2="20.5" y2="7"/><circle cx="15" cy="7" r="2.4"/><line x1="3.5" y1="12" x2="20.5" y2="12"/><circle cx="9" cy="12" r="2.4"/><line x1="3.5" y1="17" x2="20.5" y2="17"/><circle cx="13" cy="17" r="2.4"/></svg>
+          <svg class="si-tune" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" shape-rendering="geometricPrecision"><line x1="3.5" y1="7.5" x2="11" y2="7.5"/><circle cx="14" cy="7.5" r="2.5"/><line x1="16.5" y1="7.5" x2="20.5" y2="7.5"/><line x1="3.5" y1="16.5" x2="5.5" y2="16.5"/><circle cx="8" cy="16.5" r="2.5"/><line x1="10.5" y1="16.5" x2="20.5" y2="16.5"/></svg>
           <svg class="si-warn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 21.5 20h-19z"/><line x1="12" y1="9.5" x2="12" y2="14.5"/><circle cx="12" cy="17.2" r="0.6" fill="currentColor" stroke="none"/></svg>
           <svg class="si-dawn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="8.5"/><path d="M12 20.5a8.5 8.5 0 0 0 0-17"/></svg>
           <span class="si-label">Not secure</span>
@@ -862,23 +876,25 @@
 
   <!-- Site-info popup: opens from the page-info button in front of the URL
        bar — the full page-info bubble the mainstream browsers open: the
-       connection status (secure / not secure / internal page / local file),
-       the site's cookie + storage footprint with a one-click clear, and the
-       current site's effective permission settings (a site rule wins over
-       the per-kind default), all editable in place. main.js validates and
-       persists every change (permissions.json); Clear wipes the site's
-       cookies + storage for THIS window's session, Reset removes the site's
-       exceptions so the defaults apply again, and Manage jumps to
-       Settings → Site settings. -->
+       page title with its address on top, then the connection status
+       (secure / not secure / internal page / local file), the site's cookie
+       + storage footprint with a one-click clear, and the current site's
+       effective permission settings (a site rule wins over the per-kind
+       default), all editable in place as one full-width dropdown per row.
+       main.js validates and persists every change (permissions.json); Clear
+       wipes the site's cookies + storage for THIS window's session, Reset
+       removes the site's exceptions so the defaults apply again, and Manage
+       jumps to Settings → Site settings. -->
   <div id="siteInfoPop" class="floating-menu">
     <div class="si-head">
       <div class="si-secrow">
         <span class="si-secicon" id="siteInfoSecIcon"></span>
         <div style="min-width:0">
-          <div id="siteInfoStatus">Connection is secure</div>
+          <div id="siteInfoTitle"></div>
           <div id="siteInfoHost"></div>
         </div>
       </div>
+      <div id="siteInfoStatus">Connection is secure</div>
     </div>
     <div id="siteInfoBody"></div>
     <div class="si-foot" id="siteInfoFoot">
@@ -962,9 +978,67 @@
   // so this does the same. Without this, tabs beyond the visible width
   // were reachable in the DOM but the user had no way to actually get to
   // them (no visible scrollbar, no drag-to-scroll).
+  //
+  // Whole-tab snapping: raw pixel scrolling can come to rest between two
+  // tabs, leaving a tab sliced in half at the strip's edge — you can see a
+  // sliver of it but can't tell what it is. So after the wheel burst ends,
+  // the scroll position SNAPS to the nearest tab boundary: the strip always
+  // comes to rest with every visible tab whole (a partial tab at the far
+  // right edge is the "there are more tabs" cue; nothing is ever sliced
+  // into two moving pieces). Horizontal trackpad deltas scroll the same
+  // way and snap too.
+  var tabSnapTimer = null;
+  var TABSTRIP_GAP = 2; // the flex gap between strip children
+  function tabStripSnapPoints() {
+    var max = tabstrip.scrollWidth - tabstrip.clientWidth;
+    if (max <= 0) return [0];
+    var pts = [0];
+    var kids = tabstrip.children;
+    for (var i = 1; i < kids.length; i++) {
+      // The drop hint is a transient 2px insertion line, not a tab —
+      // it is never a boundary.
+      if (kids[i].classList && kids[i].classList.contains('tab-drop-hint')) continue;
+      var p = Math.max(0, kids[i].offsetLeft - TABSTRIP_GAP);
+      if (p > max) p = max;
+      if (pts[pts.length - 1] !== p) pts.push(p);
+    }
+    if (pts[pts.length - 1] !== max) pts.push(max);
+    return pts;
+  }
+  // Snap the strip to the nearest tab boundary. keepVisible (a tab element)
+  // restricts the choice to positions that show that tab whole — used after
+  // the active tab was scrolled into view, so the reveal never rests with
+  // half of it hanging off an edge.
+  function snapTabStrip(keepVisible) {
+    var max = tabstrip.scrollWidth - tabstrip.clientWidth;
+    if (max <= 0) return;
+    var pts = tabStripSnapPoints();
+    if (keepVisible && keepVisible.parentNode === tabstrip) {
+      var l = keepVisible.offsetLeft, r = l + keepVisible.offsetWidth;
+      var vis = pts.filter(function (p) { return p <= l && p + tabstrip.clientWidth >= r; });
+      if (vis.length) pts = vis;
+    }
+    var cur = tabstrip.scrollLeft;
+    var best = pts[0], bd = Infinity;
+    for (var i = 0; i < pts.length; i++) {
+      var d = Math.abs(pts[i] - cur);
+      if (d < bd) { bd = d; best = pts[i]; }
+    }
+    if (Math.abs(best - cur) >= 1) tabstrip.scrollLeft = best;
+  }
   tabstrip.addEventListener('wheel', function (e) {
-    if (e.deltaY === 0) return;
-    tabstrip.scrollLeft += e.deltaY;
+    // Trackpads report horizontal swipes in deltaX; mouse wheels in deltaY.
+    var d = e.deltaY || e.deltaX;
+    if (!d) return;
+    tabstrip.scrollLeft += d;
+    // Debounced snap: wait for the gesture to stop, then settle on a
+    // boundary. 140ms — long enough that a continuous scroll is one burst,
+    // short enough to feel immediate when it stops.
+    if (tabSnapTimer) clearTimeout(tabSnapTimer);
+    tabSnapTimer = setTimeout(function () {
+      tabSnapTimer = null;
+      snapTabStrip(null);
+    }, 140);
     e.preventDefault();
   }, { passive: false });
   var urlbar = document.getElementById('urlbar');
@@ -1293,11 +1367,13 @@
     });
 
     // The tab strip scrolls once there isn't room for every tab (see the
-    // wheel handler below) — but a newly created or newly switched-to tab
+    // wheel handler above) — but a newly created or newly switched-to tab
     // needs to actually be visible without the user first discovering they
     // have to scroll to find it. Only do this on an actual active-tab
     // change, not every render, so it doesn't fight someone deliberately
-    // scrolling to glance at a background tab.
+    // scrolling to glance at a background tab. The final position SNAPS to
+    // a tab boundary (snapTabStrip with the active tab pinned whole), so
+    // the reveal never rests with a tab sliced in half at either edge.
     if (state.activeId && state.activeId !== lastScrolledActiveId) {
       lastScrolledActiveId = state.activeId;
       var activeEl = tabElById[state.activeId];
@@ -1309,6 +1385,8 @@
         } else if (elRect.right > stripRect.right) {
           tabstrip.scrollLeft += (elRect.right - stripRect.right) + 8;
         }
+        if (tabSnapTimer) { clearTimeout(tabSnapTimer); tabSnapTimer = null; }
+        snapTabStrip(activeEl);
       }
     }
   }
@@ -2797,6 +2875,7 @@
   // page's Site settings section via the same auto-sync as everything else.
   var siteInfoPop = document.getElementById('siteInfoPop');
   var siteInfoUrl = null; // the tab URL the popup is currently about
+  var siteInfoTitle = ''; // the tab title the popup was opened with (bubble head)
   // Display labels for the managed kinds — mirrors PERMISSION_KINDS in
   // main.js (the row order comes from the siteState payload itself, so the
   // two lists cannot drift apart in content, only in wording).
@@ -2836,6 +2915,7 @@
 
   function renderSiteInfoPop() {
     var hostEl = document.getElementById('siteInfoHost');
+    var titleEl = document.getElementById('siteInfoTitle');
     var body = document.getElementById('siteInfoBody');
     var statusEl = document.getElementById('siteInfoStatus');
     var iconEl = document.getElementById('siteInfoSecIcon');
@@ -2843,6 +2923,10 @@
     if (!siteInfoState) { closeAllMenus(); return; }
     var st = siteInfoState;
     hostEl.textContent = siteInfoDisplayHost();
+    // The tab title the popup was opened with — the bubble head's bold
+    // line, the way the mainstream bubble names the page it is describing.
+    titleEl.textContent = siteInfoTitle || siteInfoDisplayHost();
+    titleEl.style.display = '';
     var rowsHtml = '';
     var ruleCount = 0;
     var isWebPage = st.secure === true || st.secure === false;
@@ -2850,6 +2934,7 @@
       // An internal page: no connection, cookies or permissions to talk about.
       statusEl.textContent = 'Daybreak internal page';
       statusEl.classList.remove('bad');
+      statusEl.classList.add('si-status-plain');
       iconEl.className = 'si-secicon plain';
       iconEl.innerHTML = SI_ICONS.dawn;
       foot.classList.add('hidden');
@@ -2860,6 +2945,7 @@
       // file:// and anything else local: stored on the device, no connection.
       statusEl.textContent = 'Local file';
       statusEl.classList.remove('bad');
+      statusEl.classList.add('si-status-plain');
       iconEl.className = 'si-secicon plain';
       iconEl.innerHTML = SI_ICONS.file;
       foot.classList.add('hidden');
@@ -2867,10 +2953,12 @@
       return;
     }
     // Real web page: four compact sections — cookies/site data, the
-    // permission grid, the site's theme dropdown, and its pictures
+    // permission rows, the site's theme dropdown, and its pictures
     // dropdown. Built the way the mainstream page-info bubble is: roomy
-    // rows, one dropdown per setting, everything readable at a glance.
+    // rows, one full-width dropdown per setting, everything readable at a
+    // glance.
     foot.classList.remove('hidden');
+    statusEl.classList.remove('si-status-plain');
     if (st.secure === false) {
       statusEl.textContent = 'Connection is not secure';
       statusEl.classList.add('bad');
@@ -2890,18 +2978,17 @@
       '<div class="si-row si-static"><span class="si-label" id="siteInfoCookieText">' +
       (st.cookieCount === 1 ? '1 cookie in use' : (st.cookieCount || 0) + ' cookies in use') +
       '</span><button class="si-clear" id="siteInfoClear' + (st.cookieCount ? '"' : '" disabled') + '>Clear</button></div>';
-    // --- Section 2: permissions, the mainstream two-column dropdown grid ---
-    // One cell per managed kind: a small label above a full-width
-    // Ask/Allow/Block dropdown. The effective setting of every kind is
-    // visible at once (a site exception wins over the per-kind default),
-    // and a site rule is marked right on its label.
+    // --- Section 2: permissions, the mainstream stacked dropdown rows ---
+    // One full-width Ask/Allow/Block dropdown per managed kind, its label
+    // right above it. The effective setting of every kind is visible at
+    // once (a site exception wins over the per-kind default), and a site
+    // rule is marked right on its label.
     var eff = st.effective || {};
     Object.keys(eff).forEach(function (kind) {
       var s = eff[kind] || { value: 'ask', fromSite: false };
       if (s.fromSite) ruleCount++;
     });
-    rowsHtml += '<div class="si-seclabel">Permissions</div>' +
-      '<div class="si-grid" id="siPermGrid">';
+    rowsHtml += '<div class="si-seclabel">Permissions</div>';
     Object.keys(eff).forEach(function (kind) {
       var s = eff[kind] || { value: 'ask', fromSite: false };
       rowsHtml += '<div class="si-cell">' +
@@ -2913,7 +3000,6 @@
         '<option value="block"' + (s.value === 'block' ? ' selected' : '') + '>Block</option>' +
         '</select></div>';
     });
-    rowsHtml += '</div>';
     // --- Section 3: appearance — a dropdown forcing how THIS site renders:
     // dark (its own dark styling when it has one, auto-darkening when it
     // doesn't), light, or back to its own default. Per site, separate from
@@ -3010,15 +3096,21 @@
     if (!active) return;
     closeAllMenus();
     siteInfoUrl = active.url;
+    // The tab's title rides along for the bubble head (renderSiteInfoPop
+    // prints it; main.js's state payload does not carry titles).
+    siteInfoTitle = (active && active.title) || '';
     siteInfoState = null;
     var rect = urlbarWrap.getBoundingClientRect();
     var top = Math.round(rect.bottom) + 6;
     siteInfoPop.style.top = top + 'px';
     siteInfoPop.style.left = Math.max(8, Math.round(rect.left)) + 'px';
     siteInfoPop.style.right = '';
+    document.getElementById('siteInfoTitle').textContent = siteInfoTitle || siteInfoDisplayHost();
     document.getElementById('siteInfoHost').textContent = siteInfoDisplayHost();
-    document.getElementById('siteInfoStatus').textContent = '';
-    document.getElementById('siteInfoStatus').classList.remove('bad');
+    var stEl = document.getElementById('siteInfoStatus');
+    stEl.textContent = '';
+    stEl.classList.remove('bad');
+    stEl.classList.add('si-status-plain');
     document.getElementById('siteInfoSecIcon').className = 'si-secicon plain';
     document.getElementById('siteInfoSecIcon').innerHTML = '';
     document.getElementById('siteInfoBody').innerHTML = '<div class="si-note">Loading&#8230;</div>';

@@ -2048,13 +2048,16 @@ function settingsPage() {
       });
     });
     window.addEventListener('scrollend', function () { spySuppressed = false; });
-    // Deep link: daybreak://settings#sitesettings — sent by the URL-bar
-    // site-info popup's "Manage in Settings" button. Clicking the sidebar
-    // entry reuses its highlight + smooth-scroll wiring; the short wait
-    // lets the layout settle so the scroll lands on the section, not
-    // wherever the page happened to be mid-load.
-    if (location.hash === '#sitesettings') {
-      var hashItem = document.querySelector('.st-nav-item[data-goto="sitesettings"]');
+    // Deep link: daybreak://settings#<section> — sent by the URL-bar
+    // site-info popup's "Manage in Settings" button (#sitesettings) and by
+    // the standalone Performance page's settings link (#performance).
+    // Clicking the matching sidebar entry reuses its highlight +
+    // smooth-scroll wiring; the short wait lets the layout settle so the
+    // scroll lands on the section, not wherever the page happened to be
+    // mid-load. Unknown hashes fall through harmlessly.
+    var hashSection = (location.hash || '').replace(/^#/, '');
+    if (hashSection) {
+      var hashItem = document.querySelector('.st-nav-item[data-goto="' + hashSection + '"]');
       if (hashItem) setTimeout(function () { hashItem.click(); }, 80);
     }
     var sections = document.querySelectorAll('section[data-section]');
@@ -2422,27 +2425,32 @@ function passwordsPage() {
          The one internal page that runs without the shared shell: it
          fills the window edge to edge with its own three panes — the
          category rail, the item list and the detail card — the shape a
-         dedicated password manager uses. No Daybreak sidebar column, no
-         centered column cap, no card margins; the panes are separated by
-         hairline borders and each scrolls on its own. */
+         dedicated password manager uses. The panes are NOT glued together
+         with hairlines: each is a floating rounded card on a quiet canvas,
+         rows are pills, fields in the detail pane are their own small
+         cards, and every weight on the page is kept as light as it can be
+         while staying readable. */
       html, body { height: 100%; }
       body { overflow: hidden; }
       .pwpro-root { height: 100vh; display: flex; flex-direction: column; }
       .pw-warn {
-        padding: 9px 16px; font-size: 12px; color: var(--text); flex-shrink: 0;
+        margin: 10px 10px 0; padding: 9px 14px; font-size: 12px; color: var(--text); flex-shrink: 0;
         background: color-mix(in srgb, var(--danger) 12%, transparent);
-        border-bottom: 1px solid var(--border);
+        border-radius: 10px;
       }
       .pwpro {
         flex: 1; min-height: 0;
-        display: grid; grid-template-columns: 236px minmax(320px, 400px) minmax(0, 1fr);
+        display: grid; grid-template-columns: 224px minmax(300px, 384px) minmax(0, 1fr);
+        gap: 10px; padding: 10px;
       }
-      /* The rail carries a whisper of tint, the way a dedicated vault's
-         sidebar reads as its own surface without any hard color blocks. */
+      .pwpro-root { background: #f1f3f4; --card: #ffffff; }
+      body.dark .pwpro-root { background: #202124; --card: #292a2d; }
+      .pwpro-side, .pwpro-listpane, .pwpro-detail {
+        background: var(--card); border-radius: 14px; min-height: 0; min-width: 0;
+      }
       .pwpro-side {
-        border-right: 1px solid var(--border); padding: 14px 10px 12px;
-        display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: hidden;
-        background: color-mix(in srgb, var(--panel) 55%, var(--bg));
+        padding: 14px 10px 12px;
+        display: flex; flex-direction: column; gap: 12px; overflow: hidden;
       }
       .pwpro-brand { display: flex; align-items: center; gap: 9px; padding: 0 9px; font-size: 13.5px; font-weight: 600; color: var(--text); flex-shrink: 0; letter-spacing: -.01em; }
       .pwpro-mark {
@@ -2450,7 +2458,12 @@ function passwordsPage() {
         border: 2px solid var(--accent); border-bottom-color: transparent;
         transform: rotate(-45deg);
       }
-      .pwpro-new { width: 100%; text-align: center; flex-shrink: 0; height: 34px; border-radius: 8px; }
+      .pwpro-new {
+        width: 100%; text-align: center; flex-shrink: 0; height: 34px; border-radius: 10px;
+        border: none; background: var(--accent); color: #fff; font-size: 12.5px; font-weight: 600;
+        cursor: pointer; transition: filter .1s ease;
+      }
+      .pwpro-new:hover { filter: brightness(1.06); }
       .pwpro-cats { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
       .pcat {
         display: flex; align-items: center; gap: 9px;
@@ -2469,6 +2482,7 @@ function passwordsPage() {
       .pcat svg .f { fill: currentColor; stroke: none; }
       .pcat-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .pcat-count { font-size: 10.5px; color: var(--text-dim); flex-shrink: 0; }
+      .pcat.active .pcat-count { color: var(--accent); }
       /* Folder rail rows: hover Rename/Delete actions (same pattern as the
          bookmarks manager's rail) and the drop highlight while a dragged
          row is aimed at the folder. */
@@ -2489,7 +2503,7 @@ function passwordsPage() {
       .pcat-new:hover { background: var(--hover); color: var(--text); }
       .pcat-new svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; flex-shrink: 0; }
       .pcat-sep { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); padding: 8px 10px 2px; flex-shrink: 0; }
-      .pwpro-side-foot { border-top: 1px solid var(--border); padding-top: 10px; display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
+      .pwpro-side-foot { padding-top: 8px; display: flex; flex-direction: column; gap: 1px; flex-shrink: 0; }
       /* Accent theme: the vault's own color choice, independent of the
          browser theme. Six tints, each with a dark-mode variant; "blue" is
          the out-of-the-box look and needs no override. The attribute sits
@@ -2504,7 +2518,7 @@ function passwordsPage() {
       body.dark[data-pwaccent="orange"] { --accent: #f2a35c; }
       body[data-pwaccent="teal"] { --accent: #0d7f95; }
       body.dark[data-pwaccent="teal"] { --accent: #56c0d4; }
-      .pwpro-theme { padding: 8px 9px 4px; flex-shrink: 0; }
+      .pwpro-theme { padding: 6px 9px 2px; flex-shrink: 0; }
       .pwpro-theme-label {
         font-size: 10px; letter-spacing: .08em; text-transform: uppercase;
         color: var(--text-dim); margin-bottom: 7px; font-weight: 600;
@@ -2516,44 +2530,43 @@ function passwordsPage() {
         transition: transform .1s ease;
       }
       .pw-swatch:hover { transform: scale(1.15); }
-      .pw-swatch.active { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--text-dim); }
+      .pw-swatch.active { box-shadow: 0 0 0 2px var(--card), 0 0 0 3.5px var(--text-dim); }
       .pwpro-footbtn {
         border: none; background: transparent; cursor: pointer;
-        font-size: 12px; color: var(--text); text-align: left;
-        padding: 7px 10px; border-radius: 6px;
+        font-size: 12px; color: var(--text-dim); text-align: left;
+        padding: 6px 10px; border-radius: 6px;
+        transition: background-color .1s ease, color .1s ease;
       }
-      .pwpro-footbtn:hover { background: var(--hover); }
+      .pwpro-footbtn:hover { background: var(--hover); color: var(--text); }
       .pwpro-footbtn.danger-text { color: var(--danger); }
+      .pwpro-footbtn.danger-text:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); color: var(--danger); }
       a.pwpro-navlink {
         font-size: 12px; color: var(--text-dim); text-decoration: none;
-        padding: 7px 10px; border-radius: 6px; margin-top: 4px;
+        padding: 6px 10px; border-radius: 6px; margin-top: 3px;
       }
       a.pwpro-navlink:hover { background: var(--hover); color: var(--text); }
-      .pwpro-listpane {
-        display: flex; flex-direction: column; min-width: 0; min-height: 0;
-        border-right: 1px solid var(--border);
-      }
-      .pwpro-listhead { display: flex; align-items: center; gap: 8px; padding: 14px 16px 8px; flex-shrink: 0; }
+      .pwpro-listpane { display: flex; flex-direction: column; }
+      .pwpro-listhead { display: flex; align-items: center; gap: 8px; padding: 16px 16px 8px; flex-shrink: 0; }
       .pwpro-listtitlewrap { flex: 1; min-width: 0; }
       .pwpro-listtitle { font-size: 15px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: -.01em; }
       .pwpro-listcount { font-size: 11px; color: var(--text-dim); margin-top: 2px; }
-      .pwpro-searchrow { padding: 0 10px 8px; flex-shrink: 0; }
+      .pwpro-searchrow { padding: 0 12px 8px; flex-shrink: 0; }
       .pwpro-search { position: relative; }
       .pwpro-search input {
-        width: 100%; padding: 8px 11px 8px 30px; border: 1px solid var(--border);
-        border-radius: 8px; background: var(--bg); color: var(--text);
-        font-size: 12.5px; outline: none; transition: border-color .12s ease;
+        width: 100%; padding: 8px 12px 8px 30px; border: 1px solid transparent;
+        border-radius: 999px; background: var(--hover); color: var(--text);
+        font-size: 12.5px; outline: none; transition: background-color .12s ease, border-color .12s ease;
       }
-      .pwpro-search input:focus { border-color: var(--accent); }
+      .pwpro-search input:focus { background: var(--bg); border-color: var(--accent); }
       .pwpro-search svg {
-        position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
+        position: absolute; left: 11px; top: 50%; transform: translateY(-50%);
         width: 13px; height: 13px; fill: none; stroke: var(--text-dim); stroke-width: 2;
         stroke-linecap: round;
       }
       .pwmon-chips { display: flex; gap: 8px; padding: 0 16px 10px; flex-wrap: wrap; flex-shrink: 0; }
       .pwmon-chip {
         border: 1px solid var(--border); background: transparent; color: var(--text);
-        border-radius: 16px; padding: 5px 13px; font-size: 12px; cursor: pointer;
+        border-radius: 999px; padding: 5px 13px; font-size: 12px; cursor: pointer;
         transition: background-color .1s ease, border-color .1s ease, color .1s ease;
       }
       .pwmon-chip:hover { background: var(--hover); }
@@ -2562,25 +2575,25 @@ function passwordsPage() {
         background: color-mix(in srgb, var(--accent) 12%, transparent);
       }
       .pwmon-chip b { font-weight: 600; }
-      .pwpro-items { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 12px; }
+      .pwpro-items { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 12px; }
       .pwrow {
         display: flex; align-items: center; gap: 11px;
-        padding: 8px 10px; border-radius: 8px; cursor: pointer;
+        padding: 8px 11px; border-radius: 10px; cursor: pointer;
         transition: background-color .1s ease;
       }
       .pwrow:hover { background: var(--hover); }
-      .pwrow.sel { background: color-mix(in srgb, var(--accent) 11%, transparent); }
+      .pwrow.sel { background: color-mix(in srgb, var(--accent) 12%, transparent); }
       .pwrow.row-dragging { opacity: 0.5; }
       .pw-avatar {
-        width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0;
+        width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
         object-fit: cover; display: inline-block;
       }
-      .pw-avatar.pw-avatar-lg { width: 38px; height: 38px; }
+      .pw-avatar.pw-avatar-lg { width: 42px; height: 42px; }
       span.pw-avatar {
-        color: #fff; font-size: 11.5px; font-weight: 600;
+        color: #fff; font-size: 12px; font-weight: 600;
         display: inline-flex; align-items: center; justify-content: center;
       }
-      span.pw-avatar.pw-avatar-lg { font-size: 14px; }
+      span.pw-avatar.pw-avatar-lg { font-size: 15px; }
       #iconPreview { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; border: 1px solid var(--border); background: var(--hover); flex-shrink: 0; }
       .pwrow-main { flex: 1; min-width: 0; }
       .pwrow-title { font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -2588,46 +2601,53 @@ function passwordsPage() {
       .pw-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
       .pw-star { width: 13px; height: 13px; flex-shrink: 0; fill: var(--accent); stroke: none; }
       .pw-meta { font-size: 10.5px; color: var(--text-dim); flex-shrink: 0; }
-      .pwpro-detail { min-width: 0; min-height: 0; overflow-y: auto; padding: 22px 30px 32px; }
+      .pwpro-detail { overflow-y: auto; padding: 24px 30px 32px; }
       #pwDetail > * { max-width: 620px; }
       .pw-empty-detail { color: var(--text-dim); font-size: 12.5px; text-align: center; padding: 30vh 10px 0; margin: 0 auto; }
-      .pw-detail-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+      .pw-detail-head { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
       .pw-detail-headtext { min-width: 0; }
-      .pw-detail-title { font-size: 16.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: -.01em; }
+      .pw-detail-title { font-size: 17.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: -.01em; }
       .pw-detail-sub { font-size: 12px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 3px; }
       .pw-lede { font-size: 12.5px; color: var(--text-dim); line-height: 1.65; margin: 12px 0 0; }
-      .pw-field { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
-      .pw-field.pw-field-top { align-items: flex-start; }
-      .pw-field-label { width: 88px; font-size: 11px; color: var(--text-dim); flex-shrink: 0; padding-top: 1px; }
-      .pw-field-value { flex: 1; min-width: 0; font-size: 13px; word-break: break-all; }
+      /* Detail fields are their own small cards — label in tiny caps on
+         top, the value and its actions on one quiet row below. This is the
+         dedicated-manager field shape: every piece of data sits in its own
+         bordered box instead of sharing one long ruled table. */
+      .pw-field {
+        background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+        padding: 11px 14px; margin: 0 0 10px;
+      }
+      .pw-field-label { font-size: 10.5px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .07em; font-weight: 600; margin-bottom: 7px; }
+      .pw-field-row { display: flex; align-items: center; gap: 10px; }
+      .pw-field-row .pw-field-value { flex: 1; }
+      .pw-field-value { min-width: 0; font-size: 13.5px; word-break: break-all; }
       .pw-folder-tag {
         display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 9px;
         font-size: 10px; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
         vertical-align: 1px;
       }
       .pw-editor select {
-        width: 100%; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px;
+        width: 100%; padding: 7px 9px; border: 1px solid var(--border); border-radius: 8px;
         background: var(--bg); color: var(--text); font-size: 12.5px; outline: none;
       }
       .pw-editor select:focus { border-color: var(--accent); }
       .pw-field-value.mono { font-family: ui-monospace, Consolas, Menlo, monospace; letter-spacing: .05em; }
-      .pw-strength-inline { font-size: 10.5px; margin-top: 2px; }
+      .pw-strength-inline { font-size: 10.5px; margin-top: 3px; }
       .pw-totp-bar { width: 42px; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; flex-shrink: 0; }
       .pw-totp-fill { height: 100%; background: var(--accent); }
       .pw-note-pre {
         white-space: pre-wrap; word-break: break-word;
         font: 12px/1.55 ui-monospace, Consolas, Menlo, monospace;
-        background: var(--hover); border-radius: 8px; padding: 12px; margin: 10px 0 0;
+        background: var(--hover); border-radius: 10px; padding: 13px; margin: 10px 0 0;
       }
       .pw-meta-line { font-size: 11px; color: var(--text-dim); margin-top: 14px; }
       .pw-detail-actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
-      /* The vault's own button geometry: one notch rounder and slightly
-         taller than the shared pages' buttons, so nothing here reads as a
-         slab. Applies page-wide (the modals included). */
-      .pwpro-root ~ #pwBackdrop button.action, .pwpro-root ~ #pwFolderBackdrop button.action, button.action,
-      button.secondary { border-radius: 8px; }
-      button.action { padding: 8px 16px; height: 34px; }
-      button.secondary { height: 34px; padding: 7px 14px; }
+      /* The vault's own button geometry: slightly rounder and slimmer than
+         the shared pages' buttons, so nothing here reads as a slab.
+         Applies page-wide (the modals included). */
+      button.action, button.secondary { border-radius: 8px; }
+      button.action { padding: 7px 15px; height: 32px; font-size: 12.5px; }
+      button.secondary { height: 32px; padding: 6px 13px; font-size: 12.5px; }
       /* ---- generator ---- */
       .pw-gen-ctl { padding: 4px 10px 14px; display: flex; flex-direction: column; gap: 10px; }
       .pw-gen-row { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--text); }
@@ -2635,27 +2655,28 @@ function passwordsPage() {
       .pw-gen-out {
         font-family: ui-monospace, Consolas, Menlo, monospace;
         font-size: 16px; line-height: 1.5; background: var(--hover);
-        padding: 16px 14px; border-radius: 10px; word-break: break-all;
+        padding: 16px 14px; border-radius: 12px; word-break: break-all;
         text-align: center; letter-spacing: .04em; margin-top: 10px;
       }
       input[type="range"] { accent-color: var(--accent); flex: 1.4; }
       input[type="checkbox"] { accent-color: var(--accent); }
       /* ---- editor modal ---- */
       .pw-ed-kind { display: flex; gap: 8px; margin-bottom: 14px; }
-      .pw-ed-kind button { flex: 1; height: 34px; }
+      .pw-ed-kind button { flex: 1; height: 32px; }
       .pw-ed-kind button.active { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
       .pw-ed-label { font-size: 11px; color: var(--text-dim); margin-bottom: 5px; }
-      .pw-editor { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 20px; width: 440px; max-width: 92vw; max-height: 86vh; overflow-y: auto; box-shadow: 0 12px 40px rgba(0,0,0,.18); }
+      .pw-editor { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 22px; width: 440px; max-width: 92vw; max-height: 86vh; overflow-y: auto; box-shadow: 0 16px 48px rgba(0,0,0,.18); }
+      .pw-editor input[type="text"] { border-radius: 8px; }
       textarea {
         width: 100%; min-height: 110px; padding: 8px 10px; border: 1px solid var(--border);
-        border-radius: 6px; background: var(--bg); color: var(--text);
+        border-radius: 8px; background: var(--bg); color: var(--text);
         font: 12.5px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;
         outline: none; resize: vertical;
       }
       textarea:focus { border-color: var(--accent); }
       .pw-gen-pop {
         position: fixed; z-index: 60; background: var(--card, var(--bg)); border: 1px solid var(--border);
-        border-radius: 10px; padding: 14px; width: 300px; box-shadow: 0 10px 34px rgba(0,0,0,.22);
+        border-radius: 12px; padding: 14px; width: 300px; box-shadow: 0 10px 34px rgba(0,0,0,.22);
       }
       .pw-gen-pop-title { font-size: 12px; font-weight: 600; margin-bottom: 10px; }
       .pw-gen-pop .pw-gen-out { font-size: 13px; padding: 10px; margin-top: 0; }
@@ -2664,13 +2685,11 @@ function passwordsPage() {
         body { overflow: auto; }
         .pwpro-root { height: auto; min-height: 100vh; }
         .pwpro { display: block; }
-        .pwpro-side { border-right: none; border-bottom: 1px solid var(--border); }
         .pwpro-cats { flex-direction: row; flex-wrap: wrap; overflow: visible; }
         .pcat { width: auto; }
         .pcat-sep { width: 100%; padding-top: 2px; }
         .pwpro-side-foot { flex-direction: row; flex-wrap: wrap; }
         a.pwpro-navlink { margin-top: 0; }
-        .pwpro-listpane { border-right: none; border-bottom: 1px solid var(--border); }
         .pwpro-items { max-height: 46vh; }
         .pwpro-detail { padding: 16px; min-height: 300px; }
         .pw-empty-detail { padding: 60px 10px 0; }
@@ -3316,11 +3335,12 @@ function passwordsPage() {
     }
     // The Folder row (only when the item sits in one): "Change" opens the
     // editor, where the Folder dropdown covers moves in both directions.
+    // Fields are small cards: label on top, value + actions on one row.
     function folderFieldHtml(it) {
       if (!folderNameOf(it)) return '';
       return '<div class="pw-field"><div class="pw-field-label">Folder</div>' +
-        '<div class="pw-field-value">' + escapeHtml(folderNameOf(it)) + '</div>' +
-        '<button class="icon-btn" data-act="edit">Change</button></div>';
+        '<div class="pw-field-row"><div class="pw-field-value">' + escapeHtml(folderNameOf(it)) + '</div>' +
+        '<button class="icon-btn" data-act="edit">Change</button></div></div>';
     }
     function metaLineHtml(it) {
       var parts = ['Saved ' + fmtDate(it.createdAt), 'Updated ' + fmtDate(it.updatedAt)];
@@ -3345,30 +3365,30 @@ function passwordsPage() {
       var strength = (it.strength != null) ? it.strength : 0;
       var html = detailHeadHtml(it);
       html += '<div class="pw-field"><div class="pw-field-label">Username</div>' +
-        '<div class="pw-field-value">' + escapeHtml(it.username || '—') + '</div>' +
-        '<button class="icon-btn" data-act="copy-user">Copy</button></div>';
+        '<div class="pw-field-row"><div class="pw-field-value">' + escapeHtml(it.username || '—') + '</div>' +
+        '<button class="icon-btn" data-act="copy-user">Copy</button></div></div>';
       html += '<div class="pw-field"><div class="pw-field-label">Password</div>' +
-        '<div class="pw-field-value"><div class="mono" id="pwVal" data-id="' + escapeHtml(it.id) + '">' + (shown ? '' : '&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;') + '</div>' +
+        '<div class="pw-field-row"><div class="pw-field-value"><div class="mono" id="pwVal" data-id="' + escapeHtml(it.id) + '">' + (shown ? '' : '&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;&#8226;') + '</div>' +
         '<div class="pw-strength-inline" style="color:' + STRENGTH_COLORS[strength] + '">' + (it.hasPassword ? escapeHtml(STRENGTH_LABELS[strength]) : 'No password stored') + '</div></div>' +
         (it.hasPassword ? '<button class="icon-btn" data-act="reveal">' + (shown ? 'Hide' : 'Show') + '</button>' +
         '<button class="icon-btn" data-act="copy-pass">Copy</button>' : '') +
-        '</div>';
+        '</div></div>';
       if (it.origin) {
         html += '<div class="pw-field"><div class="pw-field-label">Website</div>' +
-          '<div class="pw-field-value">' + escapeHtml(it.host || it.origin) + '</div>' +
-          '<button class="icon-btn" data-act="open-site">Open</button></div>';
+          '<div class="pw-field-row"><div class="pw-field-value">' + escapeHtml(it.host || it.origin) + '</div>' +
+          '<button class="icon-btn" data-act="open-site">Open</button></div></div>';
       }
       html += folderFieldHtml(it);
       if (it.hasTotp) {
         html += '<div class="pw-field"><div class="pw-field-label">2FA code</div>' +
-          '<div class="pw-field-value mono" id="totpValue">&#8230;</div>' +
+          '<div class="pw-field-row"><div class="pw-field-value mono" id="totpValue">&#8230;</div>' +
           '<div class="pw-totp-bar"><div class="pw-totp-fill" id="totpBar"></div></div>' +
-          '<button class="icon-btn" data-act="copy-totp">Copy</button></div>';
+          '<button class="icon-btn" data-act="copy-totp">Copy</button></div></div>';
       }
       if (it.hasNotes) {
-        html += '<div class="pw-field pw-field-top"><div class="pw-field-label">Note</div>' +
-          '<div class="pw-field-value" id="noteVal">' + (noteShown[it.id] ? '' : 'Hidden') + '</div>' +
-          '<button class="icon-btn" data-act="toggle-note">' + (noteShown[it.id] ? 'Hide' : 'Show') + '</button></div>';
+        html += '<div class="pw-field"><div class="pw-field-label">Note</div>' +
+          '<div class="pw-field-row"><div class="pw-field-value" id="noteVal">' + (noteShown[it.id] ? '' : 'Hidden') + '</div>' +
+          '<button class="icon-btn" data-act="toggle-note">' + (noteShown[it.id] ? 'Hide' : 'Show') + '</button></div></div>';
       }
       html += metaLineHtml(it) + actionsHtml(it);
       el.innerHTML = html;
@@ -4251,66 +4271,202 @@ function clipboardPage() {
 // with DOM APIs / textContent rather than innerHTML on purpose: tab titles
 // and URLs are page-controlled strings, so they must never be parsed as
 // markup.
+//
+// This page STANDS ALONE on purpose. The Settings internal page has its own
+// left menu with a Performance section (the Memory Saver toggle) — for a
+// while this page rendered on the exact same shell, so opening it from the
+// toolbar menu looked identical to sitting in Settings: same sidebar
+// position, same column, just different rows. It now carries its own
+// full-width layout — a header band, the Memory Saver control and the live
+// process table — so the two entry points can never be mistaken for each
+// other.
 function performancePage() {
   const body = `
-    <section class="p-card" data-filtergroup>
-      <div class="p-head"><h2>Performance</h2></div>
-      <div class="p-lede">Live resource use for every Daybreak process, measured by Electron itself. Updates every two seconds.</div>
-      <div id="summary" class="p-lede" style="padding-top:0"></div>
-      <div id="rows"></div>
-    </section>
-    <div class="empty pn-hide" id="pnNoResults">No matching processes</div>
+    <style>
+      /* ---- standalone performance page ---- */
+      .perf-root { min-height: 100vh; background: #f1f3f4; --card: #ffffff; }
+      body.dark .perf-root { background: #202124; --card: #292a2d; }
+      .perf-band {
+        background: var(--card); border-bottom: 1px solid var(--border);
+        padding: 26px 32px 22px;
+      }
+      .perf-band-inner { max-width: 1080px; margin: 0 auto; display: flex; align-items: center; gap: 14px; }
+      .perf-mark {
+        width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
+        border: 3px solid var(--accent); border-bottom-color: transparent;
+        transform: rotate(-45deg);
+      }
+      .perf-band h1 { font-size: 20px; font-weight: 600; letter-spacing: -.01em; margin: 0; }
+      .perf-band .perf-sub { font-size: 12.5px; color: var(--text-dim); margin-top: 4px; line-height: 1.5; }
+      .perf-main { max-width: 1080px; margin: 0 auto; padding: 22px 32px 64px; }
+      .perf-card { background: var(--card); border-radius: 12px; padding: 4px 0 2px; margin-bottom: 20px; }
+      .perf-card h2 { font-size: 15px; font-weight: 600; margin: 0; padding: 16px 20px 6px; }
+      .perf-row {
+        display: flex; align-items: center; gap: 16px;
+        padding: 12px 20px; border-top: 1px solid var(--border);
+      }
+      .perf-row .s-main { flex: 1; min-width: 0; }
+      .perf-row .s-title { font-size: 13.5px; color: var(--text); }
+      .perf-row .s-desc { font-size: 12px; color: var(--text-dim); margin-top: 2px; line-height: 1.5; }
+      /* Pill toggle switch, same anatomy as the Settings page's switches —
+         the control is shared, only the page around it differs. */
+      .switch { position: relative; display: inline-block; width: 38px; height: 20px; flex-shrink: 0; }
+      .switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+      .switch .track {
+        position: absolute; inset: 0; border-radius: 10px; background: var(--border);
+        transition: background .14s ease; pointer-events: none;
+      }
+      .switch .track::after {
+        content: ""; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px;
+        border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25);
+        transition: transform .14s ease;
+      }
+      .switch input:checked + .track { background: var(--accent); }
+      .switch input:checked + .track::after { transform: translateX(18px); }
+      .switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+      /* Process table: a task-manager style list — title + address on the
+         left, the live numbers on the right, monospaced so the values stay
+         steady while they refresh every two seconds. */
+      #perfSummary { font-size: 12px; color: var(--text-dim); padding: 0 20px 10px; }
+      #perfRows { padding-bottom: 8px; }
+      #perfRows:empty::after {
+        content: "Reading process data…"; display: block;
+        color: var(--text-dim); font-size: 13px; text-align: center; padding: 24px 20px;
+      }
+      .perf-proc {
+        display: flex; align-items: center; gap: 14px;
+        padding: 10px 20px; border-top: 1px solid var(--border);
+        transition: background-color .1s ease;
+      }
+      .perf-proc:hover { background: var(--hover); }
+      .perf-proc-main { flex: 1; min-width: 0; }
+      .perf-proc-title { font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .perf-proc-sub { font-size: 11.5px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+      .perf-proc-nums {
+        flex-shrink: 0; text-align: right; font-variant-numeric: tabular-nums;
+        font-family: ui-monospace, Consolas, Menlo, monospace; font-size: 11.5px;
+        color: var(--text-dim); white-space: nowrap;
+      }
+      .perf-proc-nums b { color: var(--text); font-weight: 600; }
+      .perf-foot { font-size: 12px; color: var(--text-dim); padding: 2px 20px 16px; line-height: 1.6; }
+      .perf-foot a { color: var(--accent); text-decoration: none; }
+      .perf-foot a:hover { text-decoration: underline; }
+      @media (max-width: 760px) {
+        .perf-band, .perf-main { padding-left: 18px; padding-right: 18px; }
+      }
+    </style>
+    <div class="perf-root">
+      <div class="perf-band">
+        <div class="perf-band-inner">
+          <span class="perf-mark" aria-hidden="true"></span>
+          <div>
+            <h1>Performance</h1>
+            <div class="perf-sub">Live resource use for every Daybreak process, measured by Electron itself. Updates every two seconds.</div>
+          </div>
+        </div>
+      </div>
+      <div class="perf-main">
+        <div class="perf-card">
+          <h2>Memory Saver</h2>
+          <div class="perf-row">
+            <div class="s-main">
+              <div class="s-title">Memory Saver</div>
+              <div class="s-desc">Frees background tabs left unused for a while; they reload automatically when revisited. Active, pinned and playing tabs are never freed.</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="memorySaverEnabled" aria-label="Memory Saver"><span class="track"></span></label>
+          </div>
+          <div class="perf-foot">More performance-related controls live in <a href="daybreak://settings#performance">Settings &rarr; Performance</a>.</div>
+        </div>
+        <div class="perf-card">
+          <h2>Processes</h2>
+          <div id="perfSummary"></div>
+          <div id="perfRows"></div>
+        </div>
+      </div>
+    </div>
   `;
   const script = `
+    var API = window.internalAPI;
     function labelFor(m) {
       if (m.tab) return { title: m.tab.title || m.tab.url, sub: m.tab.url };
       var names = { Browser: "Main process", GPU: "GPU process", Utility: "Utility process", Tab: "Renderer (Daybreak UI or internal page)" };
       return { title: names[m.type] || m.type, sub: "" };
     }
     function refresh() {
-      window.internalAPI.getMetrics().then(function (list) {
+      API.getMetrics().then(function (list) {
         list.sort(function (a, b) { return b.memoryMB - a.memoryMB; });
         var total = list.reduce(function (s, m) { return s + m.memoryMB; }, 0);
         var cpuTotal = list.reduce(function (s, m) { return s + m.cpuPercent; }, 0);
-        document.getElementById("summary").textContent =
-          list.length + " processes  \u00b7  " + total + " MB total  \u00b7  " + cpuTotal.toFixed(1) + "% CPU";
+        var summary = document.getElementById("perfSummary");
+        if (summary) summary.textContent =
+          list.length + " processes  \\u00b7  " + total + " MB total  \\u00b7  " + cpuTotal.toFixed(1) + "% CPU";
         // Built with DOM APIs / textContent rather than innerHTML on
         // purpose: tab titles and URLs are page-controlled strings, so
         // they must never be parsed as markup.
-        var el = document.getElementById("rows");
+        var el = document.getElementById("perfRows");
+        if (!el) return;
         el.textContent = "";
         list.forEach(function (m) {
           var lbl = labelFor(m);
           var row = document.createElement("div");
-          row.className = "p-row";
-          row.setAttribute("data-filter", "");
+          row.className = "perf-proc";
           var main = document.createElement("div");
-          main.className = "p-main";
+          main.className = "perf-proc-main";
           var t = document.createElement("div");
-          t.className = "p-title";
+          t.className = "perf-proc-title";
           t.textContent = lbl.title;
           main.appendChild(t);
           if (lbl.sub) {
             var u = document.createElement("div");
-            u.className = "p-sub";
+            u.className = "perf-proc-sub";
             u.textContent = lbl.sub;
             main.appendChild(u);
           }
-          var meta = document.createElement("span");
-          meta.className = "p-meta";
-          meta.style.whiteSpace = "nowrap";
-          meta.textContent = m.memoryMB + " MB  \u00b7  " + m.cpuPercent.toFixed(1) + "% CPU  \u00b7  PID " + m.pid;
+          var nums = document.createElement("div");
+          nums.className = "perf-proc-nums";
+          var mem = document.createElement("b");
+          mem.textContent = m.memoryMB + " MB";
+          nums.appendChild(mem);
+          nums.appendChild(document.createTextNode("  \\u00b7  " + m.cpuPercent.toFixed(1) + "% CPU  \\u00b7  PID " + m.pid));
           row.appendChild(main);
-          row.appendChild(meta);
+          row.appendChild(nums);
           el.appendChild(row);
         });
-        panelFilter();
       });
     }
+    // The Memory Saver toggle here writes the very same settings key the
+    // Settings page's Performance section writes — the two controls are two
+    // views of one setting, so a change on either side is pushed live to
+    // the other through the settings broadcast.
+    var saver = document.getElementById("memorySaverEnabled");
+    if (API.getSettings) {
+      API.getSettings().then(function (s) {
+        if (saver) saver.checked = !!(s && s.memorySaverEnabled === true);
+      }).catch(function () {});
+    }
+    if (saver) saver.addEventListener("change", function () {
+      API.setSettings({ memorySaverEnabled: saver.checked }).catch(function () {
+        showToast("Could not save the setting");
+      });
+    });
     refresh();
     setInterval(refresh, 2000);
   `;
-  return panelShell({ title: 'Performance', active: 'performance', search: 'Search processes', body: body, script: script });
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Performance — Daybreak</title>
+<style>${BASE_STYLE}</style>
+</head>
+<body>
+${body}
+<div id="toast"></div>
+<script>${SCRIPT_COMMON}
+${THEME_INIT}
+${script}</script>
+</body>
+</html>`;
 }
 
 // ---------------- error page ----------------
