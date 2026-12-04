@@ -1,6 +1,7 @@
 const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Menu, clipboard, dialog, safeStorage, screen, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { pathToFileURL } = require('url');
 const { randomUUID, createHmac, randomInt } = require('crypto');
 const pages = require('./pages.js');
 
@@ -266,6 +267,12 @@ function saveJSONDebounced(name, getData) {
 // this; the two mechanisms never interact.
 function broadcastStore(kind) {
   for (const st of windows) {
+    // The toolbar overlay listens too: the downloads button's badge and the
+    // ad-block shield's counter are driven by the same announcements the
+    // internal pages use.
+    if (overlayAlive(st)) {
+      try { st.overlay.webContents.send('store:changed', kind); } catch (e) { /* never let a notice break a save */ }
+    }
     for (const [, tab] of st.tabs) {
       if (!tab.view || tab.view.webContents.isDestroyed()) continue;
       try { tab.view.webContents.send('store:changed', kind); } catch (e) { /* never let a notice break a save */ }
@@ -334,7 +341,7 @@ let settings = Object.assign(
   // login form while the fields are still empty (see autoFillForTab). Both
   // switches must be on: savePasswords gates capturing/prompting, this one
   // gates the silent fill.
-  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [] },
+  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [] },
   loadJSON('settings.json', {})
 );
 
@@ -478,6 +485,13 @@ function rememberFavicon(host, url) {
     faviconCache.delete(oldest);
   }
   saveJSONDebounced('favicon-cache.json', () => [...faviconCache].filter(([, u]) => /^https?:\/\//i.test(u)));
+  // Announce the new icon so every surface that mirrors site favicons
+  // refreshes with it — the Passwords page rows (entries that had no icon
+  // until this site was visited) and the New Tab tiles re-render through
+  // their onStoreSync handlers, keeping all three favicon sources (tab
+  // events, bookmarks, this cache) in step. Debounced: a favicon storm on
+  // a busy page must not spam every open page with re-renders.
+  broadcastStoreDebounced('favicons');
 }
 {
   const rawFavicons = loadJSON('favicon-cache.json', []);
@@ -1172,26 +1186,222 @@ function hostMatchesBlockList(hostname) {
   return hostMatchesBlockList(hostname.slice(dot + 1));
 }
 
+// ---------------- per-site ad-block control + live statistics ----------------
+//
+// The blocker used to be all-or-nothing: one list, applied to every request
+// of every tab. It is now a small policy engine, because the toolbar's
+// shield button and the daybreak://adblock page need to answer two
+// different questions per site:
+//
+//   adBlockAllowSites — sites where the user chose to allow ads. While a
+//     tab sits on one of these, NOTHING is blocked for it: no request is
+//     canceled and no cosmetic CSS is injected. This is the "don't block on
+//     this site" switch in the shield popover.
+//   adBlockBlockSites — extra hosts the user blocked by hand, on top of the
+//     built-in list above. Suffix-matched exactly like the built-in list
+//     (blocking example.com also covers cdn.example.com).
+//
+// Both lists live in settings.json next to the existing adBlockEnabled
+// switch. Decisions read prebuilt Sets (refreshAdBlockSets) — the request
+// hook stays allocation-free on the allow path.
+//
+// Every blocked request is counted: a lifetime total plus a per-top-site
+// breakdown (adblock-stats.json, pruned to the heaviest sites on save),
+// which feeds the shield button's badge, its popover and the Ad blocker
+// page's statistics table. The tab a request belongs to is resolved from
+// the request's webContentsId via adTabSite — a map of "which site is this
+// tab currently on" kept fresh by the did-navigate handlers, with a
+// referrer fallback for requests that arrive before the tab's first
+// navigation event.
+const AD_STATS_BY_SITE_MAX = 100; // per-site counters kept on disk
+
+function adSiteKey(host) {
+  return String(host || '').replace(/^www\./i, '').toLowerCase();
+}
+
+// webContents id → normalized top-level site host. Written by the tab
+// listeners on every main-frame navigation (including in-page/SPA hops,
+// which change the site just as much), dropped again for non-web URLs so
+// an error page or an internal page never inherits the previous site's
+// policy, and deleted when the webContents itself dies.
+const adTabSite = new Map();
+function trackTabAdSite(wc, url) {
+  if (!wc || wc.isDestroyed()) return;
+  try {
+    const u = new URL(url);
+    if (/^https?:$/i.test(u.protocol)) adTabSite.set(wc.id, adSiteKey(u.hostname));
+    else adTabSite.delete(wc.id);
+  } catch (e) { /* keep whatever the tab had */ }
+}
+
+let adBlockStats = (() => {
+  const raw = loadJSON('adblock-stats.json', null);
+  if (raw && typeof raw === 'object' && Number.isFinite(raw.total)) {
+    return { total: Math.floor(raw.total), bySite: (raw.bySite && typeof raw.bySite === 'object') ? raw.bySite : {} };
+  }
+  return { total: 0, bySite: {} };
+})();
+
+// A burst of blocked requests must not mean a burst of disk writes: the
+// counters are persisted on a short delay (the in-memory numbers are
+// already live for the UI), and the per-site table is pruned to its
+// heaviest entries at the same time so it can never grow without bound.
+let adStatsSaveTimer = null;
+function saveAdBlockStats() {
+  if (!adStatsSaveTimer) {
+    adStatsSaveTimer = setTimeout(() => {
+      adStatsSaveTimer = null;
+      const entries = Object.entries(adBlockStats.bySite)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, AD_STATS_BY_SITE_MAX);
+      adBlockStats.bySite = Object.fromEntries(entries);
+      saveJSON('adblock-stats.json', adBlockStats);
+    }, 2000);
+  }
+  broadcastStoreDebounced('adblock');
+}
+
+let adAllowSiteSet = new Set();
+let adBlockSiteSet = new Set();
+function refreshAdBlockSets() {
+  adAllowSiteSet = new Set((Array.isArray(settings.adBlockAllowSites) ? settings.adBlockAllowSites : []).map(adSiteKey).filter(Boolean));
+  adBlockSiteSet = new Set((Array.isArray(settings.adBlockBlockSites) ? settings.adBlockBlockSites : []).map(adSiteKey).filter(Boolean));
+}
+
+// Suffix match against one of the prebuilt Sets — same semantics as
+// hostMatchesBlockList (exact host or any subdomain), generalized.
+function hostMatchesSet(hostname, set) {
+  if (!hostname) return false;
+  let h = String(hostname).toLowerCase();
+  while (h) {
+    if (set.has(h)) return true;
+    const dot = h.indexOf('.');
+    if (dot === -1) return false;
+    h = h.slice(dot + 1);
+  }
+  return false;
+}
+
 function adBlockBeforeRequest(details, callback) {
-  // Only http(s) requests can ever match the list — skip the URL parse
+  // The combined filter below also runs while ONLY the per-site no-picture
+  // mode is active — in that state ads must pass through untouched, so the
+  // blocker checks its own switch before doing any work.
+  if (settings.adBlockEnabled === false) { callback({ cancel: false }); return; }
+  // Only http(s) requests can ever match the lists — skip the URL parse
   // entirely for daybreak://, data:, blob:, devtools:, etc.
   if (!details.url.startsWith('http')) { callback({ cancel: false }); return; }
   let hostname = '';
   try { hostname = new URL(details.url).hostname; } catch (e) { /* ignore */ }
-  callback({ cancel: hostMatchesBlockList(hostname) });
+  if (!hostname) { callback({ cancel: false }); return; }
+  // The site the request belongs to: the tab's current top-level site when
+  // the network layer names its webContents, else the referrer's host.
+  let topSite = '';
+  if (typeof details.webContentsId === 'number') topSite = adTabSite.get(details.webContentsId) || '';
+  if (!topSite && details.referrer) {
+    try { topSite = adSiteKey(new URL(details.referrer).hostname); } catch (e) { /* opaque referrer */ }
+  }
+  // The user allowed ads on the site being viewed — nothing is blocked for
+  // it, exactly like the mainstream browsers' "disable on this site".
+  if (topSite && adAllowSiteSet.has(topSite)) { callback({ cancel: false }); return; }
+  const blocked = hostMatchesBlockList(hostname) || hostMatchesSet(hostname, adBlockSiteSet);
+  if (blocked) {
+    adBlockStats.total++;
+    const key = topSite || '(other)';
+    adBlockStats.bySite[key] = (adBlockStats.bySite[key] || 0) + 1;
+    saveAdBlockStats();
+  }
+  callback({ cancel: blocked });
 }
 
-// Attached only while blocking is enabled. With no listener registered,
+// Attached only while SOMETHING is filtering (the ad blocker is on, or at
+// least one site carries the no-picture mode). With no listener registered,
 // Electron never marshals per-request details over to the main process at
-// all — so "ad blocker off" costs nothing, instead of paying the IPC toll
+// all — so "everything off" costs nothing, instead of paying the IPC toll
 // on every request of every tab just to answer { cancel: false }.
 // onBeforeRequest(null) is the documented way to detach; re-attaching
-// later works. Both sessions are wired: a private window must be blocked
-// just as hard as a normal one. Detaching (blocker off) stays per-session.
-function setAdBlockerActive(active) {
-  session.defaultSession.webRequest.onBeforeRequest(active ? adBlockBeforeRequest : null);
-  getPrivateSes().webRequest.onBeforeRequest(active ? adBlockBeforeRequest : null);
+// later works. Both sessions are wired: a private window must be filtered
+// just as hard as a normal one.
+//
+// The one webRequest listener per session holds BOTH filters — the ad
+// blocker and the per-site no-picture mode — as one combined handler,
+// because attaching a second onBeforeRequest would silently replace the
+// first. The picture check runs first (it is the cheapest and can cancel
+// outright), then the request falls through to the ad-block logic, which
+// no-ops when its own master switch is off.
+function networkBeforeRequest(details, callback) {
+  if (imageBlockHostSet.size && details.resourceType === 'image') {
+    // The site the request belongs to: the tab's current top-level site
+    // when the network layer names its webContents, else the referrer's
+    // host — the same resolution the ad blocker uses.
+    let topSite = '';
+    if (typeof details.webContentsId === 'number') topSite = adTabSite.get(details.webContentsId) || '';
+    if (!topSite && details.referrer) {
+      try { topSite = adSiteKey(new URL(details.referrer).hostname); } catch (e) { /* opaque referrer */ }
+    }
+    if (topSite && hostMatchesSet(topSite, imageBlockHostSet)) { callback({ cancel: true }); return; }
+  }
+  adBlockBeforeRequest(details, callback);
 }
+
+function setAdBlockerActive() {
+  const active = settings.adBlockEnabled !== false || imageBlockHostSet.size > 0;
+  session.defaultSession.webRequest.onBeforeRequest(active ? networkBeforeRequest : null);
+  getPrivateSes().webRequest.onBeforeRequest(active ? networkBeforeRequest : null);
+}
+
+// ---------------- per-site no-picture mode ----------------
+
+// One origin (www stripped, the same key shape as the permission rules and
+// the site themes) can have its PICTURES turned off: image requests made by
+// a page on that site are canceled at the network layer — the site's text
+// and layout stay, the photos, thumbnails and banner graphics never load.
+// The choice lives in site-images.json; the request hook above only pays
+// attention while at least one site has the mode on.
+let siteImageBlocks = (() => {
+  const raw = loadJSON('site-images.json', null);
+  const out = {};
+  if (raw && typeof raw === 'object') {
+    for (const [k, v] of Object.entries(raw)) {
+      if (v === true && permOriginKey(k)) out[permOriginKey(k)] = true;
+    }
+  }
+  return out;
+})();
+
+// Fast decision set: the hosts (www stripped, lowercase) of every origin
+// with the mode on, suffix-matched per request — exactly how the ad-block
+// lists match. Rebuilt whenever the map changes.
+let imageBlockHostSet = new Set();
+function rebuildImageBlockHostSet() {
+  const hosts = new Set();
+  for (const key of Object.keys(siteImageBlocks)) {
+    try { hosts.add(new URL(key).hostname.toLowerCase()); } catch (err) { /* never matches */ }
+  }
+  imageBlockHostSet = hosts;
+}
+rebuildImageBlockHostSet();
+
+function saveSiteImageBlocks() {
+  saveJSON('site-images.json', siteImageBlocks);
+  rebuildImageBlockHostSet();
+  // The filter may need to attach (first site goes picture-less) or detach
+  // (the last one returns to default) — re-evaluate both conditions.
+  setAdBlockerActive();
+  // The Settings page's Site settings section and the URL-bar popup ride
+  // the settings broadcast, like every other store.
+  broadcastStore('settings');
+}
+
+ipcMain.handle('site:setImages', (_e, payload) => {
+  const originKey = payload ? permOriginKey(payload.origin) : '';
+  if (!originKey) return { ok: false };
+  const mode = payload.mode;
+  if (mode === 'block') siteImageBlocks[originKey] = true;
+  else if (mode === 'default') delete siteImageBlocks[originKey];
+  else return { ok: false };
+  saveSiteImageBlocks();
+  return { ok: true, imageMode: mode };
+});
 
 // A hostname blocklist only ever catches ads served from a separately
 // blockable domain — it cannot do anything about ad containers rendered
@@ -1233,6 +1443,11 @@ function createTabView(st) {
 // so this is the one place that logic lives.
 function attachTabListeners(st, id, tab) {
   const wc = tab.view.webContents;
+  // The per-site ad-block policy is keyed by webContents id — a destroyed
+  // tab must not leave its id behind in the map (ids are reused by
+  // Chromium, so a stale entry could apply one site's policy to another
+  // tab's requests).
+  wc.once('destroyed', () => { adTabSite.delete(wc.id); });
 
   // The tab spinner tracks MAIN-FRAME document loads only. Chromium fires
   // loading events for sub-frame load cycles too, so iframe-heavy pages
@@ -1308,6 +1523,7 @@ function attachTabListeners(st, id, tab) {
     // LATER error page (the error-page branch above returns early, so error
     // pages themselves never become lastGoodUrl).
     tab.lastGoodUrl = navUrl;
+    trackTabAdSite(wc, navUrl);
     tab.favicon = null;
     tab.statsDirty = true; // canGoBack/canGoForward change on every navigation
     // The per-site website theme rides every main-frame navigation: the
@@ -1464,7 +1680,13 @@ function attachTabListeners(st, id, tab) {
   });
 
   wc.on('dom-ready', () => {
-    if (settings.adBlockEnabled) wc.insertCSS(AD_COSMETIC_CSS).catch(() => {});
+    // Cosmetic hiding follows the same per-site policy as the network
+    // blocklist: a site the user allowed ads on keeps its own markup.
+    if (settings.adBlockEnabled) {
+      let topSite = '';
+      try { topSite = adSiteKey(new URL(tab.url).hostname); } catch (e) { /* non-web URL */ }
+      if (!topSite || !adAllowSiteSet.has(topSite)) wc.insertCSS(AD_COSMETIC_CSS).catch(() => {});
+    }
     // Auto-fill runs from the same moment: the page is parsed, login forms
     // baked into the HTML exist already, and the retries inside
     // autoFillForTab cover the script-built ones.
@@ -2144,7 +2366,18 @@ function createBrowserWindow(priv, firstUrl, atPoint, opts) {
     // flash before the dark toolbar paints.
     backgroundColor: priv ? '#202124' : '#ffffff',
     minWidth: MIN_WIDTH,
-    minHeight: MIN_HEIGHT
+    minHeight: MIN_HEIGHT,
+    // The window is born hidden and shown only after the toolbar overlay
+    // has finished loading (see the did-finish-load hook below). This is
+    // the drag-out flash fix: a torn-off tab's window used to appear while
+    // index.html was still loading, so the tab bar, URL bar and bookmarks
+    // bar flashed in as the toolbar painted over the bare background —
+    // most visible on a tear-off, where the window appears at the cursor
+    // mid-gesture. Showing only once the overlay is ready means the very
+    // first frame already carries the complete chrome; the fallback timer
+    // below guarantees a slow or failed load can never leave a window
+    // invisible forever.
+    show: false
   };
   if (atPoint) {
     try {
@@ -2248,7 +2481,31 @@ function createBrowserWindow(priv, firstUrl, atPoint, opts) {
   st.win.on('maximize', () => pushWinState(st));
   st.win.on('unmaximize', () => pushWinState(st));
 
+  // Drag-out flash fix, second half: the window's first visible moment is
+  // the frame AFTER the toolbar finished loading — tab strip, URL bar and
+  // bookmarks bar all painted in one shot, nothing flashes in. A tear-off
+  // hands its live tab view over before this fires (createBrowserWindow's
+  // caller moves it in synchronously), so the page content is also already
+  // in place when the window appears. ready-to-show is the paint signal;
+  // did-finish-load is the fallback for renderers where it never fires,
+  // and the timeout below is the last-resort guard for a window whose
+  // overlay failed to load at all.
+  let winShown = false;
+  const showWhenReady = () => {
+    if (winShown) return;
+    winShown = true;
+    clearTimeout(winShowFallback);
+    if (st.win.isDestroyed()) return;
+    // Bounds first, then show: ready-to-show can fire before the overlay's
+    // did-finish-load hook (which does the deferred layout), and the very
+    // first visible frame must already carry the tab in position.
+    try { layout(st); } catch (err) { /* never block the show */ }
+    try { st.win.show(); } catch (err) { /* window closed mid-load */ }
+  };
+  const winShowFallback = setTimeout(showWhenReady, 1500);
+  st.overlay.webContents.once('ready-to-show', showWhenReady);
   st.overlay.webContents.once('did-finish-load', () => {
+    showWhenReady();
     // The first tab is usually already loading (started above, in parallel
     // with the overlay). This is a safety net, plus the deferred work —
     // bounds and initial state push — that createTab skipped while the
@@ -2267,6 +2524,56 @@ function createBrowserWindow(priv, firstUrl, atPoint, opts) {
 // Downloads are tracked per session: entries from the private window stay
 // in the in-memory list (the downloads page still shows them for this
 // session) but are filtered out of everything written to disk.
+
+// Downloads land in the user's chosen folder (Settings → Downloads →
+// Location; empty string = the system's own Downloads folder, which is
+// also Electron's default). With a custom folder set, the target path is
+// assigned HERE so the file lands there without any save dialog — the way
+// the mainstream browsers download silently into their configured
+// directory. The name is de-duplicated the same way those browsers do it:
+// report.pdf that already exists becomes report (1).pdf, report (2).pdf…
+// A folder that vanished since it was chosen (unplugged drive, cleaned-up
+// profile) silently falls back to the system default instead of failing
+// every download.
+function uniqueDownloadPath(dir, filename) {
+  const safeName = String(filename || 'download').replace(/[\\/:*?"<>|]/g, '_');
+  const ext = path.extname(safeName);
+  const base = path.basename(safeName, ext);
+  let candidate = path.join(dir, safeName);
+  for (let i = 1; i < 1000; i++) {
+    if (!fs.existsSync(candidate)) return candidate;
+    candidate = path.join(dir, `${base} (${i})${ext}`);
+  }
+  return candidate;
+}
+
+// The folder ONE download goes to, in priority order:
+//   1. the site's own folder — Settings → Site settings gives a single site
+//      its own directory (siteDownloadFolders, keyed by the site's origin
+//      key with www stripped, exactly like the permission rules); a file
+//      downloaded FROM that site lands there while every other download
+//      keeps using the normal folder;
+//   2. the global custom folder (Settings → Downloads → Location);
+//   3. nothing — Electron writes into the system's Downloads folder.
+// A folder that no longer exists on disk is skipped the same way a vanished
+// global folder is, so one stale rule can never strand its site's files.
+function downloadFolderFor(url) {
+  const siteFolders = (settings.siteDownloadFolders && typeof settings.siteDownloadFolders === 'object')
+    ? settings.siteDownloadFolders : {};
+  const originKey = permOriginKey(url);
+  if (originKey && siteFolders[originKey]) {
+    try {
+      if (fs.existsSync(siteFolders[originKey])) return siteFolders[originKey];
+    } catch (err) { /* stat failed — fall through to the global folder */ }
+  }
+  if (settings.downloadFolder) {
+    try {
+      if (fs.existsSync(settings.downloadFolder)) return settings.downloadFolder;
+    } catch (err) { /* fall through to the system default */ }
+  }
+  return '';
+}
+
 function setupDownloadsFor(ses, priv) {
   ses.on('will-download', (_event, item) => {
     const id = randomUUID();
@@ -2281,6 +2588,16 @@ function setupDownloadsFor(ses, priv) {
       timestamp: Date.now(),
       priv: !!priv
     };
+    // Apply the resolved download folder before anything else — setSavePath
+    // only takes effect until the download starts writing. The site's own
+    // rule (Site settings) wins, then the global Location, then the system
+    // default Downloads directory when neither is usable.
+    const targetDir = downloadFolderFor(item.getURL());
+    if (targetDir) {
+      try {
+        item.setSavePath(uniqueDownloadPath(targetDir, item.getFilename()));
+      } catch (err) { /* fall back to the system default directory */ }
+    }
     downloads.push(entry);
     if (downloads.length > DOWNLOADS_MAX) downloads = downloads.slice(downloads.length - DOWNLOADS_MAX);
     saveDownloads();
@@ -2329,6 +2646,7 @@ function handleDaybreakRequest(request) {
     case 'downloads': return serveInternalPage('downloads', pages.downloadsPage);
     case 'passwords': return serveInternalPage('passwords', pages.passwordsPage);
     case 'clipboard': return serveInternalPage('clipboard', pages.clipboardPage);
+    case 'adblock': return serveInternalPage('adblock', pages.adblockPage);
     case 'about': return serveInternalPage('about', pages.aboutPage);
     case 'apps': return serveInternalPage('apps', pages.appsPage);
     case 'performance': return serveInternalPage('performance', pages.performancePage);
@@ -2366,7 +2684,8 @@ app.whenReady().then(async () => {
   // before the first window exists.
   await refreshEncryptionAvailable();
   await loadPasswordStore();
-  setAdBlockerActive(settings.adBlockEnabled);
+  refreshAdBlockSets();
+  setAdBlockerActive();
   installPermissionHandlers(session.defaultSession, false);
   installPermissionHandlers(getPrivateSes(), true);
   setupDownloadsFor(session.defaultSession, false);
@@ -4280,7 +4599,10 @@ ipcMain.handle('perm:siteState', async (_e, payload) => {
     cookieCount,
     // The site's forced website theme ('default' when none is set) — the
     // popup's Website theme section renders and edits it from here.
-    themeMode: (originKey && siteThemes[originKey]) || 'default'
+    themeMode: (originKey && siteThemes[originKey]) || 'default',
+    // The site's no-picture mode ('default' when pictures load normally) —
+    // the popup's Pictures row renders and edits it from here.
+    imageMode: (originKey && siteImageBlocks[originKey]) ? 'block' : 'default'
   };
 });
 // "Clear cookies and site data" for one origin — the site-info popup's
@@ -4515,13 +4837,16 @@ function buildFrequentTiles() {
   }
   // 3. Rank, filter, cap. Score order with the last visit as the tie-break;
   //    an origin (not just the exact URL) counts as hidden — the user hid
-  //    the SITE, not one URL of it.
+  //    the SITE, not one URL of it. A tile whose record never picked up an
+  //    icon falls back to the shared favicon cache, so the grid, the
+  //    bookmarks bar and the Passwords page always show the same picture
+  //    for the same site.
   const scored = [...byOrigin.values()].map((r) => ({
     url: r.url,
     origin: r.origin,
     host: (() => { try { return new URL(r.origin).hostname.replace(/^www\./, ''); } catch (e) { return r.origin; } })(),
     title: r.title || '',
-    favicon: r.favicon,
+    favicon: r.favicon || faviconCache.get(hostnameOf(r.origin)) || null,
     visits: r.visits,
     lastVisit: r.lastVisit,
     bookmarked: r.bookmarked,
@@ -4584,6 +4909,24 @@ ipcMain.handle('downloads:open', (_e, id) => {
   const d = downloads.find((x) => x.id === id);
   if (d && d.savePath) shell.openPath(d.savePath);
 });
+// Open the finished file INSIDE Daybreak: a new tab of the sender's own
+// window loads the file:// URL, so what a tab can view (HTML pages, images,
+// PDFs via the built-in viewer, plain text) opens in the browser instead of
+// in whatever external app the OS would pick. The entry must be completed
+// and its file must still exist on disk.
+ipcMain.handle('downloads:openInDaybreak', (e, id) => {
+  const d = downloads.find((x) => x.id === id);
+  if (!d || d.state !== 'completed' || !d.savePath) return { ok: false };
+  try {
+    if (!fs.existsSync(d.savePath)) return { ok: false, error: 'The file is no longer on disk.' };
+    const st = stateFromSender(e.sender);
+    if (!st || !winAlive(st)) return { ok: false, error: 'No window to open the file in.' };
+    createTab(st, pathToFileURL(d.savePath).href);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: (err && err.message) || 'Could not open the file.' };
+  }
+});
 ipcMain.handle('downloads:showInFolder', (_e, id) => {
   const d = downloads.find((x) => x.id === id);
   if (d && d.savePath) shell.showItemInFolder(d.savePath);
@@ -4594,15 +4937,102 @@ ipcMain.handle('downloads:clear', () => {
   return downloads;
 });
 
+// The download folder (Settings → Downloads → Location, and the toolbar
+// downloads popover's gear row). Empty string means "the system's own
+// Downloads folder" — the app's default, read through app.getPath. The
+// native picker runs HERE in the main process; the renderer never touches
+// a file path beyond what it is shown for display.
+ipcMain.handle('downloads:getFolder', () => ({
+  folder: settings.downloadFolder || '',
+  effective: settings.downloadFolder || app.getPath('downloads'),
+  isDefault: !settings.downloadFolder
+}));
+ipcMain.handle('downloads:chooseFolder', async () => {
+  let res;
+  try {
+    res = await dialog.showOpenDialog({
+      title: 'Choose download folder',
+      defaultPath: settings.downloadFolder || app.getPath('downloads'),
+      properties: ['openDirectory', 'createDirectory']
+    });
+  } catch (err) { return { ok: false, error: 'The folder picker could not be opened.' }; }
+  if (!res || res.canceled || !Array.isArray(res.filePaths) || !res.filePaths[0]) return { ok: false };
+  settings.downloadFolder = res.filePaths[0];
+  saveSettings();
+  return { ok: true, effective: settings.downloadFolder };
+});
+ipcMain.handle('downloads:resetFolder', () => {
+  settings.downloadFolder = '';
+  saveSettings();
+  return { ok: true, effective: app.getPath('downloads') };
+});
+
+// Per-site download folders (Settings → Site settings): one site gets its
+// own directory, and every file downloaded FROM that site lands there while
+// all other downloads keep using the normal Location (see downloadFolderFor,
+// which applies the rule in will-download). Rules are keyed by the site's
+// origin key — the same www-stripped shape the permission rules use — so
+// example.com and its www twin share one folder.
+function siteFolderList() {
+  const map = (settings.siteDownloadFolders && typeof settings.siteDownloadFolders === 'object')
+    ? settings.siteDownloadFolders : {};
+  return Object.keys(map).sort().map((origin) => {
+    let exists = false;
+    try { exists = !!map[origin] && fs.existsSync(map[origin]); } catch (err) { exists = false; }
+    return { origin, folder: map[origin] || '', exists };
+  });
+}
+ipcMain.handle('downloads:getSiteFolders', () => ({
+  folders: siteFolderList(),
+  defaultFolder: settings.downloadFolder || app.getPath('downloads')
+}));
+ipcMain.handle('downloads:setSiteFolder', async (e, payload) => {
+  const originKey = payload ? permOriginKey(payload.origin) : '';
+  if (!originKey) return { ok: false, error: 'That site is not a valid URL.' };
+  let res;
+  try {
+    res = await dialog.showOpenDialog({
+      title: 'Choose the folder for ' + originKey.replace(/^https?:\/\//, ''),
+      defaultPath: settings.downloadFolder || app.getPath('downloads'),
+      properties: ['openDirectory', 'createDirectory']
+    });
+  } catch (err) { return { ok: false, error: 'The folder picker could not be opened.' }; }
+  if (!res || res.canceled || !Array.isArray(res.filePaths) || !res.filePaths[0]) return { ok: false };
+  if (!settings.siteDownloadFolders || typeof settings.siteDownloadFolders !== 'object') {
+    settings.siteDownloadFolders = {};
+  }
+  settings.siteDownloadFolders[originKey] = res.filePaths[0];
+  saveSettings();
+  return { ok: true, origin: originKey, folder: res.filePaths[0] };
+});
+ipcMain.handle('downloads:removeSiteFolder', (_e, payload) => {
+  const originKey = payload ? permOriginKey(payload.origin) : '';
+  if (!originKey) return { ok: false };
+  if (settings.siteDownloadFolders && settings.siteDownloadFolders[originKey]) {
+    delete settings.siteDownloadFolders[originKey];
+    saveSettings();
+  }
+  return { ok: true };
+});
+
 // ---------------- clipboard history ----------------
 
 // The Apps hub's Clipboard history tool. The system clipboard is global —
 // anything copied anywhere on the computer lands in it — so the watcher
-// below polls it a few times a second and records every NEW text: the user
-// can then reach copies that are several steps back, which the one-slot
-// clipboard alone makes painfully hard. Entries persist in clipboard.json
-// (capped), the page at daybreak://clipboard lists them newest first and
-// puts any entry back on the clipboard with one click.
+// below polls the SYSTEM clipboard directly, twice a second, and records
+// every NEW text: the user can then reach copies that are up to a thousand
+// steps back, which the one-slot clipboard alone makes painfully hard.
+// Entries persist in clipboard.json, the page at daybreak://clipboard lists
+// them newest first and puts any entry back on the clipboard with one
+// click.
+//
+// The poll lives in the main process and runs for as long as Daybreak is
+// running — it does not care whether a window is focused or even open, and
+// it does not rely on in-app copy events at all: copies made in other
+// applications, while every Daybreak window is in the background, or in
+// quick succession all land in the store. The old 1.2 s cadence could
+// genuinely lose entries (two copies inside one interval collapsed into
+// the last one), which is why the poll now samples five times as fast.
 //
 // Two deliberate exclusions keep the store from recording things the user
 // would not expect it to keep:
@@ -4614,9 +5044,9 @@ ipcMain.handle('downloads:clear', () => {
 //     row is one entry, not two).
 // Copies made on WEB pages (context menu, Ctrl+C) are the point of the
 // feature and are always recorded.
-const CLIPBOARD_MAX = 200;            // entries kept, on disk and in memory
+const CLIPBOARD_MAX = 1000;           // entries kept, on disk and in memory
 const CLIPBOARD_TEXT_MAX = 100000;    // characters recorded per entry
-const CLIPBOARD_POLL_MS = 1200;
+const CLIPBOARD_POLL_MS = 500;        // system clipboard sampled twice a second
 const CLIPBOARD_SUPPRESS_MS = 2500;   // suppression window after the app's own writes
 
 let clipboardHistory = (() => {
@@ -4686,16 +5116,136 @@ ipcMain.handle('clipboard:clear', () => {
   return clipboardHistory;
 });
 
+// ---------------- IPC: ad blocker ----------------
+
+// The full picture the Ad blocker page (daybreak://adblock) renders: the
+// master switch, both site lists, the lifetime total and the heaviest
+// sites. Counts are lifetime (persisted across restarts) — the page offers
+// a reset for the statistics only, never for the lists.
+function adBlockState() {
+  const bySite = Object.entries(adBlockStats.bySite)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 20)
+    .map(([site, count]) => ({ site, count }));
+  return {
+    enabled: settings.adBlockEnabled !== false,
+    allowed: (Array.isArray(settings.adBlockAllowSites) ? settings.adBlockAllowSites : []).slice().sort(),
+    blocked: (Array.isArray(settings.adBlockBlockSites) ? settings.adBlockBlockSites : []).slice().sort(),
+    total: adBlockStats.total,
+    bySite
+  };
+}
+
+// Accepts "example.com", "https://example.com/checkout", "www.example.com"
+// — everything collapses to the bare registered host (www stripped), the
+// same key the request hook matches with. Anything without a plausible
+// hostname is rejected, so a typo cannot silently become a rule that
+// matches nothing.
+function adNormalizeSite(raw) {
+  if (typeof raw !== 'string') return '';
+  let v = raw.trim();
+  if (!v) return '';
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) v = 'https://' + v;
+  const host = hostnameOf(v);
+  if (!host || host.indexOf('.') === -1 || /\s/.test(host) || host.length > 253) return '';
+  return host;
+}
+
+ipcMain.handle('adblock:getState', () => adBlockState());
+
+// The shield button's popover reads this for the ACTIVE tab: whether the
+// site is currently allowed to show ads, and how many requests have been
+// blocked on it (the badge number).
+ipcMain.handle('adblock:siteState', (_e, payload) => {
+  const url = payload && typeof payload.url === 'string' ? payload.url : '';
+  // Only http(s) pages are "sites" for the shield: daybreak:// pages and
+  // local files have no hostname policy to manage (their hostname would
+  // otherwise read as e.g. "settings" and look like a real site).
+  let host = '';
+  let isWeb = false;
+  try {
+    const u = new URL(url);
+    if (/^https?:$/i.test(u.protocol)) { host = u.hostname; isWeb = true; }
+  } catch (err) { /* non-URL */ }
+  const site = isWeb ? adSiteKey(host) : '';
+  return {
+    enabled: settings.adBlockEnabled !== false,
+    site,
+    isWeb,
+    siteAllowed: site ? adAllowSiteSet.has(site) : false,
+    blockedOnSite: site ? (adBlockStats.bySite[site] || 0) : 0,
+    blockedTotal: adBlockStats.total
+  };
+});
+
+ipcMain.handle('adblock:setSiteAllowed', (_e, payload) => {
+  const site = adNormalizeSite(payload && payload.origin);
+  if (!site) return { ok: false, error: 'That is not a valid site address.' };
+  const allowed = !!(payload && payload.allowed);
+  const list = (Array.isArray(settings.adBlockAllowSites) ? settings.adBlockAllowSites : []).filter((s) => s !== site);
+  if (allowed) list.push(site);
+  settings.adBlockAllowSites = list.slice(0, 500);
+  saveSettings();
+  refreshAdBlockSets();
+  return Object.assign({ ok: true }, adBlockState());
+});
+
+ipcMain.handle('adblock:addBlockSite', (_e, raw) => {
+  const site = adNormalizeSite(raw);
+  if (!site) return { ok: false, error: 'Type a site like example.com.' };
+  // An explicit block wins over an allow: adding to the block list removes
+  // the site from the allow list, so the two lists can never contradict.
+  settings.adBlockAllowSites = (Array.isArray(settings.adBlockAllowSites) ? settings.adBlockAllowSites : []).filter((s) => s !== site);
+  const list = (Array.isArray(settings.adBlockBlockSites) ? settings.adBlockBlockSites : []).filter((s) => s !== site);
+  list.push(site);
+  settings.adBlockBlockSites = list.slice(0, 500);
+  saveSettings();
+  refreshAdBlockSets();
+  return Object.assign({ ok: true }, adBlockState());
+});
+
+ipcMain.handle('adblock:removeBlockSite', (_e, raw) => {
+  const site = adNormalizeSite(raw);
+  if (!site) return { ok: false };
+  settings.adBlockBlockSites = (Array.isArray(settings.adBlockBlockSites) ? settings.adBlockBlockSites : []).filter((s) => s !== site);
+  saveSettings();
+  refreshAdBlockSets();
+  return Object.assign({ ok: true }, adBlockState());
+});
+
+ipcMain.handle('adblock:removeAllowedSite', (_e, raw) => {
+  const site = adNormalizeSite(raw);
+  if (!site) return { ok: false };
+  settings.adBlockAllowSites = (Array.isArray(settings.adBlockAllowSites) ? settings.adBlockAllowSites : []).filter((s) => s !== site);
+  saveSettings();
+  refreshAdBlockSets();
+  return Object.assign({ ok: true }, adBlockState());
+});
+
+ipcMain.handle('adblock:resetStats', () => {
+  if (adStatsSaveTimer) { clearTimeout(adStatsSaveTimer); adStatsSaveTimer = null; }
+  adBlockStats = { total: 0, bySite: {} };
+  saveJSON('adblock-stats.json', adBlockStats);
+  broadcastStore('adblock');
+  return adBlockState();
+});
+
 // ---------------- IPC: settings ----------------
 
 ipcMain.handle('settings:get', () => settings);
 ipcMain.handle('settings:set', (_e, partial) => {
   // adBlockEnabled lives in here too — when it flips, attach/detach the
-  // webRequest listener to match (see setAdBlockerActive).
+  // webRequest listener to match (see setAdBlockerActive, which evaluates
+  // the ad-blocker switch AND the per-site no-picture map together). The
+  // per-site allow/block lists live in settings too; they are usually
+  // written through their own dedicated handlers, but a wholesale settings
+  // write still rebuilds the decision Sets so they can never drift from
+  // the file.
   const adBlockWas = settings.adBlockEnabled;
   settings = Object.assign({}, settings, partial);
   saveSettings();
-  if (settings.adBlockEnabled !== adBlockWas) setAdBlockerActive(settings.adBlockEnabled);
+  refreshAdBlockSets();
+  if (settings.adBlockEnabled !== adBlockWas) setAdBlockerActive();
   // showBookmarksBar changes every window's toolbar height, and every
   // window renders settings/bookmarks from its state push — so all
   // windows relayout and resync, not just the sender's.

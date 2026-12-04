@@ -29,10 +29,11 @@ about) served from a genuine registered `daybreak://` protocol, and private
   (hide/restore/reorder) and the store-change notices that drive the
   internal pages' auto-sync, back from and to the main process
 - `pages.js` — HTML generators for the internal pages: new tab, bookmarks,
-  history, downloads, passwords, clipboard history, settings, about, apps,
-  performance, view source, error pages
+  history, downloads, ad blocker, passwords, clipboard history, settings,
+  about, apps, performance, view source, error pages
 - `index.html` — the overlay UI itself: tab strip (with tab groups),
-  address bar, bookmarks bar, menus, find bar
+  address bar (page-info button, downloads tray button, ad-block shield),
+  bookmarks bar, menus, find bar
 - `2FA.html` — a self-contained bundled app (local TOTP authenticator),
   served as-is at `daybreak://2FA`; the first entry in the Apps hub
 - `CHANGELOG.md` — version history
@@ -278,8 +279,9 @@ mechanism available to build a custom set of edge/corner handles.
 ### Internal pages
 
 `daybreak://` is registered as a real, privileged scheme (`newtab`,
-`bookmarks`, `history`, `downloads`, `passwords`, `settings`, `about`,
-`apps`, `performance`, `view-source`, `2FA`), handled by `protocol.handle`
+`bookmarks`, `history`, `downloads`, `passwords`, `settings`, `adblock`,
+`clipboard`, `about`, `apps`, `performance`, `view-source`, `2FA`),
+handled by `protocol.handle`
 in the main process — the same mechanism a browser uses for its own
 built-in pages, not a special-cased string inside a tab. The
 handler is attached to the default session *and* the private session, so
@@ -404,7 +406,10 @@ from plain `.json` files — a small, fully local backup and transfer story.
 
 ### Password manager
 
-Daybreak offers to save the logins you submit on websites. When a form
+Daybreak offers to save the logins you submit on websites. The vault page
+runs slim on purpose — compact rows with small avatars, tight rail and
+detail spacing — close to the density of a dedicated password manager,
+so the list reads as content instead of a wall of boxes. When a form
 with a password field is sent on an http(s) page, a slim bar appears under
 the toolbar: "Save password for example.com (username)?" with Save, Never
 and Dismiss — and it shows the site's own favicon in place of the generic
@@ -454,11 +459,21 @@ nothing is written until you answer it.
   borders — the category rail, the item list, and the detail card — with
   no Daybreak sidebar column, no centered card and no outer margins; each
   pane scrolls on its own, and below ~980px of width the panes stack and
-  the page scrolls again. The rail carries the categories — All items,
-  Favorites, Logins, Secure notes, Pass monitor, Generator, Never save
-  and Trash, each with a live count — plus "New item" on top and the
-  utilities at the bottom (Import JSON, Export JSON, Delete all data and
-  a Settings link back to the rest of Daybreak). The list pane has the
+  the page scrolls again. The layout keeps its distance from the busy
+  tool look: roomy row heights, one-notch-round controls, tall pill
+  buttons, soft hover tints and hairline dividers, so the vault reads
+  light and quiet rather than dense. The rail carries the categories —
+  All items, Favorites, Logins, Secure notes, Pass monitor, Generator,
+  Never save and Trash, each with a live count — plus "New item" on top,
+  a **Theme** row in the middle and the utilities at the bottom (Import
+  JSON, Export JSON, Delete all data and a Settings link back to the rest
+  of Daybreak). **Theme** is the vault's own accent color, independent of
+  the browser theme: blue out of the box, with purple, green, rose,
+  orange and teal one click away — each tint ships a light and a dark
+  variant so the whole vault (list, detail card, modals, focus rings and
+  progress bars included) re-colors with it. The choice persists in
+  `settings.json` (`pwAccent`) and every window's vault follows it live.
+  The list pane has the
   search box on top: typing filters the active category live (items match
   on title, username and site) and `Escape` clears it. Item rows show the
   account's picture, or the site's own favicon (captured when the login
@@ -596,34 +611,48 @@ the way a desktop browser manages them:
 - **The page-info button in front of the address bar** — always visible at
   the left edge of the address bar, and it reads like the mainstream
   page-info chip: a red "Not secure" warning on plain http sites, the
-  Daybreak mark on internal pages, and a tune icon everywhere else.
-  Clicking it opens the full page-info popup: the connection status
-  ("Connection is secure" / "Connection is not secure" / "Daybreak
-  internal page" / "Local file") with the site's name, a **Cookies and
-  site data** row counting the cookies the tab's own session holds for the
-  site (a private window reports its own jar) with a one-click **Clear**
-  that wipes the site's cookies and its storage (local storage, indexed
-  databases, service workers) for that window's session, and one
-  Ask / Allow / Block row per permission showing the setting that applies
-  right now — a row carrying a site exception is marked "(site rule)" —
-  plus **Reset permissions**, which clears every exception for the site
-  so the defaults apply again, and **Manage in Settings**, which opens
-  the Site settings section directly. Internal pages and local files get
-  an honest "nothing to manage here" panel instead of permission rows.
-  Changes apply at once, persist in `permissions.json`, and the popup
-  never follows the tab onto a different site — navigating away or
-  switching tabs closes it.
-- **Website theme in the popup** — a Default / Dark / Light control that
-  forces how the WEBSITE renders, separate from the browser's own theme.
-  Dark pins the site's `prefers-color-scheme` media query (sites with
-  their own dark styling follow it) and switches on auto-darkening for
-  sites that have none, so "Dark" actually darkens them; Light pins the
-  light look; Default restores the site's own behavior. The choice is
-  per site (one origin, `www` stripped like the permission rules),
-  persists in `site-themes.json`, applies live to every open tab of that
-  site in every window the moment it is picked, rides every navigation,
-  follows the tab through window moves, and never touches internal
-  `daybreak://` pages or local files.
+  Daybreak mark on internal pages, and a tune icon everywhere else (drawn
+  with heavy, round-capped strokes so it stays crisp at toolbar size).
+  Clicking it opens the page-info popup — a roomy bubble laid out the way
+  the mainstream browsers lay theirs out: nothing squeezed, one dropdown
+  per setting, four compact sections:
+  - **Cookies and site data** — one row counting the cookies the tab's own
+    session holds for the site (a private window reports its own jar) with
+    a one-click **Clear** that wipes the site's cookies and its storage
+    (local storage, indexed databases, service workers) for that window's
+    session.
+  - **Permissions** — the mainstream two-column grid: one cell per managed
+    kind, a small label above a full-width Ask / Allow / Block dropdown
+    showing the setting that applies right now (a cell carrying a site
+    exception is marked "site rule"). Every setting is visible at once —
+    no hidden accordion, no scrolling wall.
+  - **Website theme** — a dropdown forcing how the WEBSITE renders,
+    separate from the browser's own theme. Dark pins the site's
+    `prefers-color-scheme` media query (sites with their own dark styling
+    follow it) and switches on auto-darkening for sites that have none, so
+    "Dark" actually darkens them; Light pins the light look; Site default
+    restores the site's own behavior. The choice is per site (one origin,
+    `www` stripped like the permission rules), persists in
+    `site-themes.json`, applies live to every open tab of that site in
+    every window the moment it is picked, rides every navigation, follows
+    the tab through window moves, and never touches internal
+    `daybreak://` pages or local files.
+  - **Pictures** — the per-site no-picture mode. **Blocked** cancels every
+    image request a page on that site makes at the network layer: text and
+    layout stay, photos, thumbnails and banner graphics never load — handy
+    for slow or metered connections and for sites where the pictures are
+    the noise. The choice persists in `site-images.json`, applies to new
+    pages right away (the open page picks it up on reload), never touches
+    internal pages or local files, and works independently of the ad
+    blocker — both filters share one request hook, so a picture-less site
+    costs nothing extra when the blocker is off.
+  Below the sections: **Reset permissions** (clears every exception for
+  the site so the defaults apply again, disabled while there are none) and
+  **Manage in Settings**, which opens the Site settings section directly.
+  Internal pages and local files get an honest "nothing to manage here"
+  panel instead of the sections. Changes apply at once, persist in
+  `permissions.json`, and the popup never follows the tab onto a different
+  site — navigating away or switching tabs closes it.
 - **Site rules** — every remembered site rule is listed with the site,
   the permission and the choice, each with a Remove button (the site
   falls back to the default). The add-rule form takes a site, a
@@ -651,15 +680,19 @@ hub is reachable from the new tab page and from the main menu.
 ### Clipboard history
 
 The second app in the hub (`daybreak://clipboard`, also "Clipboard
-history" in the main menu) keeps every copy made anywhere on the computer
-while Daybreak is running: the system clipboard is watched a few times a
-second, and each new text lands in a searchable list, newest first — so
-an earlier copy is one click away again no matter how many copies happened
-since. Clicking a row (or its Copy button) writes that entry back to the
+history" in the main menu) keeps the last 1,000 copies made anywhere on
+the computer while Daybreak is running: the main process reads the SYSTEM
+clipboard directly, twice a second, and each new text lands in a
+searchable list, newest first — so an earlier copy is one click away again
+no matter how many copies happened since. The poll does not care whether a
+Daybreak window is focused or even open, and it does not rely on in-app
+copy events: copies made in other applications, while every Daybreak
+window sits in the background, or in quick succession all land in the
+store. Clicking a row (or its Copy button) writes that entry back to the
 clipboard behind a confirmation toast; Remove drops one row; Clear all
 asks first and then empties the recorded history, leaving the clipboard's
 current content alone. The store persists in `clipboard.json`, capped at
-200 entries with the last 100,000 characters per entry; consecutive
+1,000 entries with the last 100,000 characters per entry; consecutive
 duplicates collapse, and re-copying an older entry records it again as a
 new copy. The page is an auto-sync surface — copies made in another window
 appear in the open page at once. Two things are deliberately never
@@ -706,7 +739,10 @@ tears off instead), the moved tab never enters the reopen list, and it
 arrives ungrouped. Dragging the last tab out closes the emptied window;
 dragging within the strip still reorders; releasing back over the own
 toolbar stays an ordinary reorder — no accidental windows; and the dimmed
-tab previews when a drag has left the strip.
+tab previews when a drag has left the strip. The torn-off window is shown
+only after its toolbar has finished loading, so the first frame already
+carries the complete toolbar — no flash at the tab bar, the URL bar or the
+bookmarks bar when a tab is dragged out.
 
 #### Tab groups
 
@@ -806,16 +842,77 @@ to a tab are labelled with that tab's title and URL. GPU rasterization and
 zero-copy are enabled at startup. No benchmark numbers are claimed here;
 measure on your own hardware.
 
+### Downloads tray and save folder
+
+The download button sits in the toolbar's first slot right of the address
+bar and opens the downloads tray: the newest downloads newest-first with
+live progress bars on the running ones, plus three actions — **Show all**
+(the Downloads page), **Clear list**, and the folder picker. The button
+carries a count badge while downloads are running, and the tray is fed by
+the same store broadcasts as the Downloads page, so a download started in
+any window updates every other window at once.
+
+A finished download carries its own quick actions, in the tray and on the
+Downloads page alike:
+
+- **Open** — the file opens with whatever app the OS picks for its type
+  (the row's click action).
+- **Open in Daybreak** — the file opens as a tab of the current window
+  instead: HTML pages, images, PDFs and plain text render in the built-in
+  viewer, so a download can be inspected without leaving the browser.
+- **Show in folder** — the OS file manager reveals the file with it
+  selected.
+
+Where downloads land is a setting: **Settings → Downloads → Location**
+opens the native directory picker (the tray's folder button opens the same
+picker). The default is the system's own Downloads folder — the empty
+choice — and a chosen folder is applied to every download automatically,
+without a save dialog, with duplicate names getting " (1)", " (2)"
+appended. A folder that no longer exists on disk (unplugged drive,
+cleaned-up profile) falls back to the system default instead of failing
+every download.
+
+**Per-site download folders** live in **Settings → Site settings →
+Download folders**: give one site its own directory and everything
+downloaded from that site lands there, while every other download keeps
+going to the general Location. The site's rule always wins over the
+global folder, rules are keyed by the site's origin (a site and its www
+twin share one folder), and a rule whose folder vanished from disk falls
+back like any other missing folder. Rules can be changed or removed per
+site, and a change made in one window appears in the others immediately.
+
 ### Ad blocking
 
 Network-level blocking runs through `session.webRequest` on both the
 default session and the private partition, matching request hostnames
 against a curated list of ad and tracking domains, toggleable from
-Settings. A request blocklist alone does not stop a page from opening a
-new window via `window.open()`, which is a separate code path, so each tab
-also has a `setWindowOpenHandler`: known ad hosts are denied, and any other
+Settings. The engine is per-site aware:
+
+- **Sites where ads are allowed** (`adblock` page, and the shield
+  button's popover): while a tab sits on one of these sites nothing is
+  blocked for it — no requests canceled and no cosmetic CSS injected —
+  the equivalent of the mainstream "turn off for this site".
+- **Always blocked sites**: extra hosts blocked by hand on top of the
+  built-in list; a site covers its subdomains and wins over the allow
+  list, so the two lists can never contradict.
+- **Statistics**: every blocked request is counted — a lifetime total and
+  a per-top-site breakdown persisted in `adblock-stats.json` (pruned to
+  the heaviest sites on save), reset from the Ad blocker page.
+
+The **shield button right of the URL bar** shows the picture for the
+current site: a count badge of requests blocked on this site while ads
+are blocked, an amber look while the site is allowed to show ads, and a
+popover with the one-click "always allow ads on this site" switch, the
+blocked-here count, and a link to the Ad blocker page
+(`daybreak://adblock`) — the control center with the master switch, the
+statistics table and both site lists.
+
+A request blocklist alone does not stop a page from opening a new window
+via `window.open()`, which is a separate code path, so each tab also has
+a `setWindowOpenHandler`: known ad hosts are denied, and any other
 `window.open()` opens as a normal Daybreak tab instead of a separate
-native window. A small set of CSS rules also hides common ad containers.
+native window. A small set of CSS rules also hides common ad containers
+— skipped on allowed sites for the same reason.
 
 ---
 
@@ -976,14 +1073,19 @@ targets a specific layer, so a failure narrows down where to look.
 | 78 | Rename the vault folder on hover, then delete it and confirm; open a folder view in one window and delete the folder in another | Vault folder rename/delete + auto-sync | Rename updates the rail, the list title and the editor dropdown at once; deleting the folder moves its items back to the top level (nothing is deleted) and drops a folder view back to All items; the whole rail updates in the other window without a reload. |
 | 79 | Open `daybreak://settings` → Site settings; set Camera to Block and Screen sharing to Allow; then visit a site that requests the camera | Site settings defaults | The Site settings section lists every permission with its dropdown; the camera request is denied silently (no bubble), while a screen-share request is granted — and the changed defaults survive **restart**. |
 | 80 | With Camera back on Ask, visit a site that asks for it; answer Allow; then answer Block on another site; dismiss on a third | Permission prompt bubble | A bubble appears under the toolbar naming the site and what it wants; Allow lets the site use it and adds a remembered rule (listed under Site settings with a Remove button); Block denies and remembers; the X denies once only and remembers nothing; switching tabs hides the bubble, switching back shows it. |
-| 81 | On an https site, click the page-info button in front of the address bar; then on an http site; then on `daybreak://settings` | Page-info popup | The button is always visible — red "Not secure" on http, the Daybreak mark on internal pages, the tune icon otherwise. The popup shows the connection status, a "Cookies and site data" count with a working Clear, one Ask/Allow/Block row per permission (site rules marked), Reset permissions (disabled with no site rules) and Manage in Settings, which deep-links to the Site settings section. Internal pages show the "part of Daybreak" note instead. |
+| 81 | On an https site, click the page-info button in front of the address bar; then on an http site; then on `daybreak://settings` | Page-info popup | The button is always visible — red "Not secure" on http, the Daybreak mark on internal pages, the crisp tune icon otherwise. The popup is the roomy mainstream bubble, four sections: a "Cookies and site data" count with a working Clear, the two-column Permissions grid (one labeled Ask/Allow/Block dropdown per kind, site rules marked), the Website theme dropdown and the Pictures dropdown; below them Reset permissions (disabled with no site rules) and Manage in Settings, which deep-links to the Site settings section. Internal pages show the "part of Daybreak" note instead. |
 | 82 | In the private window, click the Private badge (and the menu item "Use light theme in this private window"); open the New Tab page there; toggle back | Private-window theme | The window starts dark regardless of the global theme; the badge click or the menu item flips the whole window — toolbar and open internal pages — to light live, per window (a second private window keeps its own look); normal windows are never affected; the global theme choice in Settings is untouched. |
-| 83 | Scroll a site halfway down, drag its tab out of the strip and release below the toolbar | Tab tear-off, no reload | A new window opens at the drop point holding the SAME page, still scrolled — no reload; Back/Forward history is intact; logins survive; the emptied source window closes when the last tab is dragged out. |
+| 83 | Scroll a site halfway down, drag its tab out of the strip and release below the toolbar | Tab tear-off, no reload | A new window opens at the drop point holding the SAME page, still scrolled — no reload; Back/Forward history is intact; logins survive; the emptied source window closes when the last tab is dragged out. The new window's first frame already carries the full toolbar — no flash at the tab bar, URL bar or bookmarks bar. |
 | 84 | Drag the detached window's tab over the source window's tab strip and release between two tabs | Drag-back with insertion line | The source strip shows a blue insertion line while hovering; on release the tab sits exactly at the hovered position; the detached window closes itself; the page never reloaded. Drag over the window's page area instead — the tab appends; over the desktop — a new window tears off at the cursor. |
 | 85 | Drag a tab slightly below the toolbar and release back inside the strip; drag a normal window's tab over a private window's strip | Drag boundaries | Back over the own toolbar the gesture ends as an ordinary reorder (no window appears); a cross-privacy drop is refused and tears off a new window of the tab's own privacy kind instead. |
-| 86 | Copy text in another app, then again on a web page; open `daybreak://clipboard` | Clipboard history records copies | Both copies appear newest-first within a couple of seconds with time and length; copying the same text twice in a row records one entry; re-copying an older entry records it again at the top; the page updates live while open. |
+| 86 | Copy text in another app, then again on a web page; open `daybreak://clipboard` | Clipboard history records copies | Both copies appear newest-first within a second with time and length (the store keeps the last 1,000 copies and samples the system clipboard twice a second, whatever app holds focus); copying the same text twice in a row records one entry; re-copying an older entry records it again at the top; the page updates live while open. |
 | 87 | Click a clipboard row; Remove one; Clear all; search from the sidebar | Clipboard history actions | Clicking a row (or Copy) writes it back behind a "Copied" toast; Remove drops one row; Clear all asks for confirmation, then empties the list; the sidebar search filters rows and Escape clears. Copy a password from the Passwords page — it never appears in the history. |
-| 88 | On a site, open the page-info popup and pick Website theme Dark (then Light, then Default) on a site with its own dark mode and one without | Per-site website theme | With Dark, a site with its own dark styling switches to it at once and a site without it is auto-darkened; Light forces the light look; Default restores the site's own behavior; the choice persists across restart in `site-themes.json`, applies per site, follows the tab through window moves, and never touches internal pages or local files (no theme control in the popup there). |
+| 88 | On a site, open the page-info popup and pick Website theme Dark (then Light, then Site default) in the dropdown, on a site with its own dark mode and one without; then flip Pictures to Blocked and reload | Per-site website theme + no-picture mode | With Dark, a site with its own dark styling switches to it at once and a site without it is auto-darkened; Light forces the light look; Site default restores the site's own behavior; the choice persists across restart in `site-themes.json`, applies per site, follows the tab through window moves, and never touches internal pages or local files (no theme control in the popup there). With Pictures blocked, new pages of that site load with text and layout only — no image requests leave the browser; the choice persists in `site-images.json` and works even with the ad blocker off. |
+| 89 | Download a file from a web page; watch the download button at the right of the URL bar | Downloads tray + badge + quick actions | The first button right of the address bar shows a count badge while the download runs; the popover lists the newest downloads with a live progress bar; a finished file opens with the OS default on click, or via its two quick actions: Open in Daybreak (a viewer tab of the current window) and Show in folder; Show all jumps to the Downloads page; Clear list empties the tray list only. |
+| 90 | Open Settings → Downloads → Location and pick a folder (then Use default); download again | Download folder | The chosen folder is applied with no save dialog and duplicate names get " (1)" appended; the tray's folder row names the effective folder; Use default returns to the system Downloads folder; a folder that no longer exists falls back to the default. |
+| 91 | Open Settings → Site settings → Download folders, type a site, pick its folder; download something from that site and something from another site | Per-site download folders | The site's own downloads land in its folder, everything else keeps the general Location; Change and Remove work per rule; a removed rule puts the site back on the general folder; the change is visible in every window at once. |
+| 92 | Visit an ad-heavy site, then click the shield right of the URL bar | Ad-block shield | The shield carries the count of requests blocked on THIS site; the popover shows the site and the one-click "Always allow ads on this site" switch; allowing stops all blocking on that site immediately (badge disappears, page's ads load after a reload) and the switch flips back to "Block ads on this site again". |
+| 93 | Open `daybreak://adblock` from the shield popover or the settings | Ad blocker control center | The page shows the master switch, the lifetime total and the per-site blocked table, the sites where ads are allowed and the always-blocked sites, each with Remove; the add forms accept bare domains and normalize them; Reset statistics clears the counters but never the lists; a hand-added block wins over an allow and covers subdomains. |
 
 ---
 
@@ -992,11 +1094,16 @@ targets a specific layer, so a failure narrows down where to look.
 ```
 main.js
 ├─ persisted data          → bookmarks.json (folders + items), history.json,
-│                             downloads.json, settings.json, passwords.json
+│                             downloads.json, settings.json (site download
+│                             folders and the vault accent included),
+│                             passwords.json
 │                             (folders + encrypted items),
 │                             permissions.json (site permission defaults
 │                             and per-site rules), site-themes.json
-│                             (per-site forced website theme),
+│                             (per-site website theme), site-images.json
+│                             (per-site no-picture mode),
+│                             adblock-stats.json (lifetime blocked-request
+│                             counters, pruned to the heaviest sites),
 │                             clipboard.json (clipboard history, capped),
 │                             favicon-cache.json
 │                             (host → favicon URL, capped)

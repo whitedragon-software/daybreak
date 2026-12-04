@@ -99,6 +99,41 @@ contextBridge.exposeInMainWorld('api', {
   getSettings: () => ipcRenderer.invoke('settings:get'),
   setSettings: (partial) => ipcRenderer.invoke('settings:set', partial),
 
+  // downloads — the toolbar button's badge and popover read the same store
+  // the Downloads page uses; the folder calls open the main process's
+  // native directory picker and return the effective folder.
+  getDownloads: () => ipcRenderer.invoke('downloads:list'),
+  clearDownloads: () => ipcRenderer.invoke('downloads:clear'),
+  openDownload: (id) => ipcRenderer.invoke('downloads:open', id),
+  // Open a finished download as a tab of THIS window (file:// in the
+  // built-in viewer) instead of handing it to the OS default app.
+  openDownloadInDaybreak: (id) => ipcRenderer.invoke('downloads:openInDaybreak', id),
+  showDownloadInFolder: (id) => ipcRenderer.invoke('downloads:showInFolder', id),
+  getDownloadFolder: () => ipcRenderer.invoke('downloads:getFolder'),
+  chooseDownloadFolder: () => ipcRenderer.invoke('downloads:chooseFolder'),
+  resetDownloadFolder: () => ipcRenderer.invoke('downloads:resetFolder'),
+
+  // ad blocker — the shield button in the URL bar: per-site state (allowed
+  // ads? how many requests blocked here?), the per-site allow flip, and
+  // links into the Ad blocker page's lists. Global on/off reuses
+  // setSettings({ adBlockEnabled }).
+  getAdblockState: () => ipcRenderer.invoke('adblock:getState'),
+  getAdblockSiteState: (url) => ipcRenderer.invoke('adblock:siteState', { url }),
+  setAdblockSiteAllowed: (origin, allowed) => ipcRenderer.invoke('adblock:setSiteAllowed', { origin, allowed }),
+  addBlockedSite: (site) => ipcRenderer.invoke('adblock:addBlockSite', site),
+  removeBlockedSite: (site) => ipcRenderer.invoke('adblock:removeBlockSite', site),
+  removeAllowedSite: (site) => ipcRenderer.invoke('adblock:removeAllowedSite', site),
+  resetAdblockStats: () => ipcRenderer.invoke('adblock:resetStats'),
+
+  // main.js announces every store change (bookmarks, downloads, settings,
+  // adblock, favicons, clipboard…) on this channel; the overlay's badges
+  // subscribe the same way the internal pages do.
+  onStoreChanged: (callback) => {
+    const listener = (_event, kind) => callback(kind);
+    ipcRenderer.on('store:changed', listener);
+    return () => ipcRenderer.removeListener('store:changed', listener);
+  },
+
   // push events from main
   onUpdate: (callback) => {
     const listener = (_event, state) => callback(state);
@@ -178,6 +213,10 @@ contextBridge.exposeInMainWorld('api', {
   clearSiteData: (origin) => ipcRenderer.invoke('perm:clearSiteData', { origin }),
   resetPermissionSite: (origin) => ipcRenderer.invoke('perm:resetSite', { origin }),
   setSiteTheme: (origin, mode) => ipcRenderer.invoke('site:setTheme', { origin, mode }),
+  // Per-site no-picture mode: the popup's Pictures row flips a site between
+  // its normal images ('default') and a picture-less page ('block'). The
+  // map lives in site-images.json in the main process.
+  setSiteImages: (origin, mode) => ipcRenderer.invoke('site:setImages', { origin, mode }),
 
   // Private-window theme: the window is the private unit, so the dark-look
   // override (and the way back to the light chrome) is per window.

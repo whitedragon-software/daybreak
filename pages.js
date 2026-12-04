@@ -803,13 +803,15 @@ function newTabPage() {
     });
 
     // Auto-sync: the tiles are a view of the visit history (the frequency
-    // model), the bookmarks tree (the boost + entry points) and the tile
-    // preferences, so a change to any of the three — made here, by browsing,
-    // or in any other tab or window — re-renders the grid without a manual
-    // reload.
+    // model), the bookmarks tree (the boost + entry points), the tile
+    // preferences and the shared favicon cache (a tile with no stored icon
+    // borrows the site's learned favicon), so a change to any of the four —
+    // made here, by browsing, or in any other tab or window — re-renders
+    // the grid without a manual reload.
     onStoreSync('bookmarks', refreshTiles);
     onStoreSync('history', refreshTiles);
     onStoreSync('settings', refreshTiles);
+    onStoreSync('favicons', refreshTiles);
 
     refreshTiles().catch(function () {});
   `;
@@ -1625,6 +1627,16 @@ function settingsPage() {
               <h2>Downloads</h2>
               <div class="srow">
                 <div class="s-main">
+                  <div class="s-title">Location</div>
+                  <div class="s-desc" id="dlFolderPath">Each download is saved here automatically — no save dialog, duplicate names get " (1)" appended</div>
+                </div>
+                <div class="s-ctl">
+                  <button class="secondary" id="dlFolderChange">Change…</button>
+                  <button class="secondary" id="dlFolderReset" title="Use the system's Downloads folder again">Use default</button>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="s-main">
                   <div class="s-title">Download list</div>
                   <div class="s-desc">Live progress and past downloads, on its own page</div>
                 </div>
@@ -1719,6 +1731,22 @@ function settingsPage() {
                     <select id="permAddKind" aria-label="Permission"></select>
                     <select id="permAddValue" aria-label="Setting"><option value="allow">Allow</option><option value="block">Block</option></select>
                     <button class="secondary" id="permAddBtn">Add</button>
+                  </div>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Download folders</div>
+                  <div class="s-desc">Give one site its own download folder — everything downloaded from that site lands there, while every other download keeps going to the folder chosen under Downloads &rarr; Location. The site's own folder always wins over the general one.</div>
+                </div>
+              </div>
+              <div id="dlSiteFolders"></div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-desc">Add a site folder rule — pick the site, then its folder</div>
+                  <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+                    <input type="text" id="dlSiteOrigin" placeholder="https://example.com" spellcheck="false" aria-label="Site for the download folder" style="flex:1;min-width:170px;padding:6px 9px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font-size:12.5px;outline:none">
+                    <button class="secondary" id="dlSiteAddBtn">Choose folder&hellip;</button>
                   </div>
                 </div>
               </div>
@@ -1818,6 +1846,42 @@ function settingsPage() {
       API.clearHistory().then(function () { showToast('Browsing history deleted'); });
     });
 
+    // ---------- Downloads: the save location ----------
+    // The folder picker runs in the main process (native dialog); the page
+    // only ever shows the resulting path. Empty = the system's own
+    // Downloads folder, which is also the out-of-the-box default.
+    function fmtDlFolder(res) {
+      var pathEl = document.getElementById('dlFolderPath');
+      var resetBtn = document.getElementById('dlFolderReset');
+      if (!pathEl || !res) return;
+      var eff = String(res.effective || '');
+      var tail = eff.split(/[\\\\/]/).pop() || eff;
+      pathEl.innerHTML = (res.isDefault
+        ? '<b>' + escapeHtml(tail) + '</b> \u2014 the system default Downloads folder'
+        : '<b>' + escapeHtml(tail) + '</b>') +
+        '<br><span style="word-break:break-all">' + escapeHtml(eff) + '</span>';
+      if (resetBtn) resetBtn.style.display = res.isDefault ? 'none' : '';
+    }
+    function loadDlFolder() {
+      if (API && typeof API.getDownloadFolder === 'function') {
+        API.getDownloadFolder().then(fmtDlFolder).catch(function () {});
+      }
+    }
+    loadDlFolder();
+    document.getElementById('dlFolderChange').addEventListener('click', function () {
+      if (API && typeof API.chooseDownloadFolder !== 'function') return;
+      API.chooseDownloadFolder().then(function (res) {
+        if (res && res.ok) { fmtDlFolder(res); showToast('Download folder updated'); }
+      }).catch(function () {});
+    });
+    document.getElementById('dlFolderReset').addEventListener('click', function () {
+      if (API && typeof API.resetDownloadFolder !== 'function') return;
+      API.resetDownloadFolder().then(function (res) {
+        if (res && res.ok) { fmtDlFolder(res); showToast('Back to the default Downloads folder'); }
+      }).catch(function () {});
+    });
+    onStoreSync('settings', loadDlFolder);
+
     // ---------- Site settings: permission defaults + site exceptions ----------
     // One row per permission kind (the Ask/Allow/Block default), then every
     // remembered site rule, then the add form. All values live in the main
@@ -1898,6 +1962,66 @@ function settingsPage() {
     });
     document.getElementById('permOrigin').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); document.getElementById('permAddBtn').click(); }
+    });
+
+    // ---------- Site settings: per-site download folders ----------
+    // One site, one folder: every file downloaded FROM that site lands in
+    // its own directory, everything else keeps the folder chosen under
+    // Downloads → Location. The rules live in settings.json in the main
+    // process (settings.siteDownloadFolders); the picker runs THERE, so
+    // this page only ever sees the folder path for display.
+    function renderSiteFolders(res) {
+      var el = document.getElementById('dlSiteFolders');
+      if (!el) return;
+      var rows = (res && res.folders) || [];
+      if (!rows.length) {
+        el.innerHTML = '<div class="srow"><div class="s-main"><div class="s-desc">No site folders yet — every download goes to the general Location until a rule is added below.</div></div></div>';
+        return;
+      }
+      el.innerHTML = rows.map(function (r) {
+        return '<div class="srow"><div class="s-main"><div class="s-title">' + escapeHtml(r.origin) + '</div>' +
+          '<div class="s-desc">' + escapeHtml(r.folder) + (r.exists ? '' : ' — this folder no longer exists; downloads fall back to the general Location') + '</div></div>' +
+          '<div class="s-ctl"><button class="icon-btn" data-sfchange="' + escapeHtml(r.origin) + '">Change</button>' +
+          '<button class="icon-btn" data-sfremove="' + escapeHtml(r.origin) + '">Remove</button></div></div>';
+      }).join('');
+      el.querySelectorAll('button[data-sfchange]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          API.setSiteDownloadFolder(btn.getAttribute('data-sfchange')).then(function (out) {
+            if (out && out.ok === false && out.error) showToast(out.error);
+            loadSiteFolders();
+          }).catch(function () { showToast('Could not change the folder'); });
+        });
+      });
+      el.querySelectorAll('button[data-sfremove]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          API.removeSiteDownloadFolder(btn.getAttribute('data-sfremove')).then(function () {
+            showToast('The site uses the general download folder again');
+            loadSiteFolders();
+          }).catch(function () { showToast('Could not remove the rule'); });
+        });
+      });
+    }
+    function loadSiteFolders() {
+      if (!API || typeof API.getSiteDownloadFolders !== 'function') return;
+      API.getSiteDownloadFolders().then(renderSiteFolders).catch(function () {});
+    }
+    loadSiteFolders();
+    document.getElementById('dlSiteAddBtn').addEventListener('click', function () {
+      var origin = document.getElementById('dlSiteOrigin').value.trim();
+      if (!origin) { showToast('Type a site first, e.g. https://example.com'); return; }
+      if (!/^https?:\\/\\//i.test(origin)) origin = 'https://' + origin;
+      API.setSiteDownloadFolder(origin).then(function (out) {
+        if (out && out.ok) {
+          document.getElementById('dlSiteOrigin').value = '';
+          showToast('Downloads from ' + out.origin + ' will go to their own folder');
+          loadSiteFolders();
+        } else if (out && out.error) {
+          showToast(out.error);
+        }
+      }).catch(function () { showToast('Could not set the folder'); });
+    });
+    document.getElementById('dlSiteOrigin').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); document.getElementById('dlSiteAddBtn').click(); }
     });
 
     // ---------- sidebar: click-to-jump + highlight while scrolling ----------
@@ -2032,8 +2156,9 @@ function settingsPage() {
       // Permission rules ride the same broadcast (main.js announces them
       // through the settings kind): defaults and site rules changed in
       // another window re-render here, and a dropdown the user is NOT
-      // holding follows along.
+      // holding follows along. Per-site download folders ride it too.
       loadPermRules();
+      loadSiteFolders();
     });
   `;
   return shell('Settings', body, script);
@@ -2062,7 +2187,9 @@ function downloadsPage() {
       var size = d.total ? (fmt(d.received) + ' of ' + fmt(d.total)) : fmt(d.received);
       var status = d.state === 'completed' ? 'Completed' : d.state === 'cancelled' ? 'Cancelled' : d.state === 'interrupted' ? 'Failed' : (pct + '%');
       var actions = d.state === 'completed'
-        ? '<button class="icon-btn" data-open="' + escapeHtml(d.id) + '">Open</button><button class="icon-btn" data-show="' + escapeHtml(d.id) + '">Show in folder</button>'
+        ? '<button class="icon-btn" data-open="' + escapeHtml(d.id) + '">Open</button>' +
+          '<button class="icon-btn" data-inapp="' + escapeHtml(d.id) + '">Open in Daybreak</button>' +
+          '<button class="icon-btn" data-show="' + escapeHtml(d.id) + '">Show in folder</button>'
         : '';
       // filename/url come from the remote server (Content-Disposition, the
       // download URL) — page-controlled, so escaped.
@@ -2078,6 +2205,9 @@ function downloadsPage() {
         el.innerHTML = list.slice().reverse().map(row).join('');
         el.querySelectorAll('[data-open]').forEach(function (b) {
           b.addEventListener('click', function () { window.internalAPI.openDownload(b.getAttribute('data-open')); });
+        });
+        el.querySelectorAll('[data-inapp]').forEach(function (b) {
+          b.addEventListener('click', function () { window.internalAPI.openDownloadInDaybreak(b.getAttribute('data-inapp')); });
         });
         el.querySelectorAll('[data-show]').forEach(function (b) {
           b.addEventListener('click', function () { window.internalAPI.showDownloadInFolder(b.getAttribute('data-show')); });
@@ -2105,6 +2235,181 @@ function downloadsPage() {
   return panelShell({ title: 'Downloads', active: 'downloads', search: 'Search downloads', body: body, script: script });
 }
 
+// Ad blocker control center (daybreak://adblock). One page for the whole
+// engine: the master switch, the lifetime statistics (total + the sites the
+// blocker actually fired on), and the two per-site lists — sites where ads
+// are allowed (the shield button's "always allow on this site" lands here)
+// and extra hosts blocked by hand on top of the built-in list. All values
+// live in the main process (settings.json + adblock-stats.json); every
+// bridge call validates there, so this page never touches the stores
+// directly and re-renders on the adblock/settings broadcasts.
+function adblockPage() {
+  const body = `
+    <style>
+      .ab-switch { position: relative; display: inline-block; width: 38px; height: 20px; flex-shrink: 0; }
+      .ab-switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+      .ab-switch .track {
+        position: absolute; inset: 0; border-radius: 10px; background: var(--border);
+        transition: background .14s ease; pointer-events: none;
+      }
+      .ab-switch .track::after {
+        content: ""; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px;
+        border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25);
+        transition: transform .14s ease;
+      }
+      .ab-switch input:checked + .track { background: var(--accent); }
+      .ab-switch input:checked + .track::after { transform: translateX(18px); }
+      .ab-total { display: flex; align-items: baseline; gap: 10px; padding: 12px 20px 4px; }
+      .ab-total .num { font-size: 26px; font-weight: 600; color: var(--text); letter-spacing: -.01em; }
+      .ab-total .lbl { font-size: 12px; color: var(--text-dim); }
+      .ab-addrow { display: flex; gap: 8px; padding: 10px 20px 14px; flex-wrap: wrap; }
+      .ab-addrow input {
+        flex: 1; min-width: 180px; padding: 7px 10px; border: 1px solid var(--border);
+        border-radius: 6px; background: var(--bg); color: var(--text); font-size: 12.5px; outline: none;
+      }
+      .ab-addrow input:focus { border-color: var(--accent); }
+      .ab-site { font-size: 13px; }
+      .ab-offnote { color: var(--text-dim); }
+    </style>
+    <section class="p-card" data-filtergroup>
+      <div class="p-head">
+        <h2>Ad blocker</h2>
+        <div class="p-actions"><span class="p-ctl" id="abStateLabel"></span></div>
+      </div>
+      <div class="p-lede">Blocks requests to known ad and tracker domains before they load, and hides leftover ad containers on the page — in every window, private ones included. Turn it off globally here, or let ads through on individual sites with the lists below.</div>
+      <div class="p-row si-row-switch">
+        <div class="p-main">
+          <div class="p-title ab-site">Block ads and trackers</div>
+          <div class="p-sub">The master switch for the whole engine</div>
+        </div>
+        <label class="ab-switch"><input type="checkbox" id="abEnabled" aria-label="Block ads and trackers"><span class="track"></span></label>
+      </div>
+    </section>
+    <section class="p-card" data-filtergroup>
+      <div class="p-head">
+        <h2>Statistics</h2>
+        <div class="p-actions"><button class="secondary danger-text" id="abResetStats">Reset statistics</button></div>
+      </div>
+      <div class="ab-total"><span class="num" id="abTotal">0</span><span class="lbl">ad and tracker requests blocked in total</span></div>
+      <div id="abBySite"><div class="empty">Nothing blocked yet</div></div>
+    </section>
+    <section class="p-card" data-filtergroup>
+      <div class="p-head"><h2>Sites where ads are allowed</h2></div>
+      <div class="p-lede">On these sites nothing is blocked at all — the ad blocker steps aside completely, exactly like the shield button's "always allow on this site".</div>
+      <div id="abAllowList"></div>
+      <div class="ab-addrow">
+        <input type="text" id="abAllowInput" placeholder="example.com" spellcheck="false" aria-label="Site to allow ads on">
+        <button class="secondary" id="abAllowAdd">Allow ads</button>
+      </div>
+    </section>
+    <section class="p-card" data-filtergroup>
+      <div class="p-head"><h2>Always blocked sites</h2></div>
+      <div class="p-lede">Extra hosts blocked by hand on top of the built-in ad list. A site here also covers its subdomains (example.com blocks cdn.example.com), and it wins over the allow list above.</div>
+      <div id="abBlockList"></div>
+      <div class="ab-addrow">
+        <input type="text" id="abBlockInput" placeholder="ads.example.com" spellcheck="false" aria-label="Site to block ads on">
+        <button class="secondary" id="abBlockAdd">Block site</button>
+      </div>
+    </section>
+    <div class="empty pn-hide" id="pnNoResults">No matching rows</div>
+  `;
+  const script = `
+    var state = null;
+    function siteRow(site, btnLabel, action, cls) {
+      return '<div class="p-row" data-filter><div class="p-main"><div class="p-title ab-site">' + escapeHtml(site) + '</div></div>' +
+        '<button class="icon-btn ' + (cls || '') + '" data-site="' + escapeHtml(site) + '" data-act="' + action + '">' + btnLabel + '</button></div>';
+    }
+    function render() {
+      var s = state || { enabled: true, allowed: [], blocked: [], total: 0, bySite: [] };
+      var sw = document.getElementById('abEnabled');
+      if (sw) sw.checked = s.enabled !== false;
+      var lbl = document.getElementById('abStateLabel');
+      if (lbl) {
+        lbl.textContent = s.enabled !== false ? 'Blocking' : 'Off';
+        lbl.className = 'p-ctl' + (s.enabled !== false ? '' : ' ab-offnote');
+      }
+      var totalEl = document.getElementById('abTotal');
+      if (totalEl) totalEl.textContent = String(s.total || 0);
+      var byEl = document.getElementById('abBySite');
+      if (byEl) {
+        if (!s.bySite || !s.bySite.length) byEl.innerHTML = '<div class="empty">Nothing blocked yet</div>';
+        else byEl.innerHTML = s.bySite.map(function (r) {
+          return '<div class="p-row" data-filter><div class="p-main"><div class="p-title ab-site">' + escapeHtml(r.site) + '</div></div>' +
+            '<span class="p-meta">' + Number(r.count).toLocaleString() + ' blocked</span></div>';
+        }).join('');
+      }
+      var allowEl = document.getElementById('abAllowList');
+      if (allowEl) {
+        allowEl.innerHTML = (!s.allowed || !s.allowed.length)
+          ? '<div class="p-row"><div class="p-main"><div class="p-sub">No exceptions — the blocker runs everywhere.</div></div></div>'
+          : s.allowed.map(function (site) { return siteRow(site, 'Remove', 'unallow', 'danger-text'); }).join('');
+      }
+      var blockEl = document.getElementById('abBlockList');
+      if (blockEl) {
+        blockEl.innerHTML = (!s.blocked || !s.blocked.length)
+          ? '<div class="p-row"><div class="p-main"><div class="p-sub">No hand-added sites — the built-in list is doing the work.</div></div></div>'
+          : s.blocked.map(function (site) { return siteRow(site, 'Remove', 'unblock', 'danger-text'); }).join('');
+      }
+      panelFilter();
+    }
+    function applyState(s) { state = s; render(); }
+    function load() {
+      window.internalAPI.getAdblockState().then(applyState).catch(function () {});
+    }
+    load();
+    onStoreSync('adblock', load);
+    onStoreSync('settings', load);
+    document.getElementById('abEnabled').addEventListener('change', function (e) {
+      window.internalAPI.setSettings({ adBlockEnabled: e.target.checked }).then(applyState);
+    });
+    document.getElementById('abAllowAdd').addEventListener('click', function () {
+      var input = document.getElementById('abAllowInput');
+      var v = (input.value || '').trim();
+      if (!v) { showToast('Type a site first, e.g. example.com'); return; }
+      // Allow = the per-site allow list; main.js validates and normalizes
+      // the input ("https://example.com/x" collapses to example.com).
+      window.internalAPI.allowSiteAds(v).then(function (res) {
+        if (res && res.ok === false) { showToast(res.error || 'That is not a valid site address'); return; }
+        input.value = '';
+        showToast('Ads are allowed on ' + v.trim());
+        applyState(res);
+      }).catch(function () { showToast('Could not save the site'); });
+    });
+    document.getElementById('abBlockAdd').addEventListener('click', function () {
+      var input = document.getElementById('abBlockInput');
+      var v = (input.value || '').trim();
+      if (!v) { showToast('Type a site first, e.g. ads.example.com'); return; }
+      window.internalAPI.addBlockedSite(v).then(function (res) {
+        if (res && res.ok === false) { showToast(res.error || 'That is not a valid site address'); return; }
+        input.value = '';
+        showToast('Blocking ' + v.trim() + ' and its subdomains');
+        applyState(res);
+      }).catch(function () { showToast('Could not save the site'); });
+    });
+    document.getElementById('abAllowInput').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); document.getElementById('abAllowAdd').click(); }
+    });
+    document.getElementById('abBlockInput').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); document.getElementById('abBlockAdd').click(); }
+    });
+    document.getElementById('abResetStats').addEventListener('click', function () {
+      if (!window.confirm('Reset the blocked-request statistics? The site lists are not touched.')) return;
+      window.internalAPI.resetAdblockStats().then(applyState);
+    });
+    document.body.addEventListener('click', function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest('button[data-act]') : null;
+      if (!btn) return;
+      var site = btn.getAttribute('data-site');
+      if (btn.getAttribute('data-act') === 'unallow') {
+        window.internalAPI.removeAllowedSite(site).then(applyState);
+      } else if (btn.getAttribute('data-act') === 'unblock') {
+        window.internalAPI.removeBlockedSite(site).then(applyState);
+      }
+    });
+  `;
+  return panelShell({ title: 'Ad blocker', active: '', search: 'Search sites and stats', body: body, script: script });
+}
+
 // Saved logins (daybreak://passwords). Renders the main-process store's
 // metadata only — the payload from pw:list never contains passwords, and a
 // revealed password is written into its row with textContent, never markup.
@@ -2130,25 +2435,29 @@ function passwordsPage() {
       }
       .pwpro {
         flex: 1; min-height: 0;
-        display: grid; grid-template-columns: 236px minmax(300px, 400px) minmax(0, 1fr);
+        display: grid; grid-template-columns: 236px minmax(320px, 400px) minmax(0, 1fr);
       }
+      /* The rail carries a whisper of tint, the way a dedicated vault's
+         sidebar reads as its own surface without any hard color blocks. */
       .pwpro-side {
         border-right: 1px solid var(--border); padding: 14px 10px 12px;
         display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow: hidden;
+        background: color-mix(in srgb, var(--panel) 55%, var(--bg));
       }
-      .pwpro-brand { display: flex; align-items: center; gap: 9px; padding: 0 10px; font-size: 14px; font-weight: 600; color: var(--text); flex-shrink: 0; }
+      .pwpro-brand { display: flex; align-items: center; gap: 9px; padding: 0 9px; font-size: 13.5px; font-weight: 600; color: var(--text); flex-shrink: 0; letter-spacing: -.01em; }
       .pwpro-mark {
         width: 16px; height: 16px; border-radius: 50%; flex-shrink: 0;
         border: 2px solid var(--accent); border-bottom-color: transparent;
         transform: rotate(-45deg);
       }
-      .pwpro-new { width: 100%; text-align: center; flex-shrink: 0; }
+      .pwpro-new { width: 100%; text-align: center; flex-shrink: 0; height: 34px; border-radius: 8px; }
       .pwpro-cats { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
       .pcat {
         display: flex; align-items: center; gap: 9px;
         padding: 7px 10px; border-radius: 8px; font-size: 12.5px;
         color: var(--text); cursor: pointer; border: none;
         background: transparent; text-align: left; width: 100%; flex-shrink: 0;
+        transition: background-color .1s ease;
       }
       .pcat:hover { background: var(--hover); }
       .pcat.active {
@@ -2156,7 +2465,7 @@ function passwordsPage() {
         color: var(--accent); font-weight: 600;
       }
       .pcat.danger { color: var(--danger); }
-      .pcat svg { width: 15px; height: 15px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+      .pcat svg { width: 15px; height: 15px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
       .pcat svg .f { fill: currentColor; stroke: none; }
       .pcat-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .pcat-count { font-size: 10.5px; color: var(--text-dim); flex-shrink: 0; }
@@ -2181,6 +2490,33 @@ function passwordsPage() {
       .pcat-new svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; flex-shrink: 0; }
       .pcat-sep { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); padding: 8px 10px 2px; flex-shrink: 0; }
       .pwpro-side-foot { border-top: 1px solid var(--border); padding-top: 10px; display: flex; flex-direction: column; gap: 2px; flex-shrink: 0; }
+      /* Accent theme: the vault's own color choice, independent of the
+         browser theme. Six tints, each with a dark-mode variant; "blue" is
+         the out-of-the-box look and needs no override. The attribute sits
+         on <body>, so the modals outside the three panes follow too. */
+      body[data-pwaccent="purple"] { --accent: #7c5bff; }
+      body.dark[data-pwaccent="purple"] { --accent: #ab99ff; }
+      body[data-pwaccent="green"] { --accent: #12855c; }
+      body.dark[data-pwaccent="green"] { --accent: #4ec48f; }
+      body[data-pwaccent="rose"] { --accent: #d23b6d; }
+      body.dark[data-pwaccent="rose"] { --accent: #ef8aab; }
+      body[data-pwaccent="orange"] { --accent: #d96c0f; }
+      body.dark[data-pwaccent="orange"] { --accent: #f2a35c; }
+      body[data-pwaccent="teal"] { --accent: #0d7f95; }
+      body.dark[data-pwaccent="teal"] { --accent: #56c0d4; }
+      .pwpro-theme { padding: 8px 9px 4px; flex-shrink: 0; }
+      .pwpro-theme-label {
+        font-size: 10px; letter-spacing: .08em; text-transform: uppercase;
+        color: var(--text-dim); margin-bottom: 7px; font-weight: 600;
+      }
+      .pwpro-swatches { display: flex; gap: 7px; flex-wrap: wrap; }
+      .pw-swatch {
+        width: 18px; height: 18px; border-radius: 50%; cursor: pointer;
+        border: none; padding: 0; flex-shrink: 0; position: relative;
+        transition: transform .1s ease;
+      }
+      .pw-swatch:hover { transform: scale(1.15); }
+      .pw-swatch.active { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--text-dim); }
       .pwpro-footbtn {
         border: none; background: transparent; cursor: pointer;
         font-size: 12px; color: var(--text); text-align: left;
@@ -2197,16 +2533,16 @@ function passwordsPage() {
         display: flex; flex-direction: column; min-width: 0; min-height: 0;
         border-right: 1px solid var(--border);
       }
-      .pwpro-listhead { display: flex; align-items: center; gap: 8px; padding: 14px 16px 10px; flex-shrink: 0; }
+      .pwpro-listhead { display: flex; align-items: center; gap: 8px; padding: 14px 16px 8px; flex-shrink: 0; }
       .pwpro-listtitlewrap { flex: 1; min-width: 0; }
-      .pwpro-listtitle { font-size: 15px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .pwpro-listcount { font-size: 11px; color: var(--text-dim); margin-top: 1px; }
-      .pwpro-searchrow { padding: 0 12px 10px; flex-shrink: 0; }
+      .pwpro-listtitle { font-size: 15px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: -.01em; }
+      .pwpro-listcount { font-size: 11px; color: var(--text-dim); margin-top: 2px; }
+      .pwpro-searchrow { padding: 0 10px 8px; flex-shrink: 0; }
       .pwpro-search { position: relative; }
       .pwpro-search input {
-        width: 100%; padding: 8px 12px 8px 32px; border: 1px solid var(--border);
+        width: 100%; padding: 8px 11px 8px 30px; border: 1px solid var(--border);
         border-radius: 8px; background: var(--bg); color: var(--text);
-        font-size: 12.5px; outline: none;
+        font-size: 12.5px; outline: none; transition: border-color .12s ease;
       }
       .pwpro-search input:focus { border-color: var(--accent); }
       .pwpro-search svg {
@@ -2214,10 +2550,11 @@ function passwordsPage() {
         width: 13px; height: 13px; fill: none; stroke: var(--text-dim); stroke-width: 2;
         stroke-linecap: round;
       }
-      .pwmon-chips { display: flex; gap: 8px; padding: 0 14px 8px; flex-wrap: wrap; flex-shrink: 0; }
+      .pwmon-chips { display: flex; gap: 8px; padding: 0 16px 10px; flex-wrap: wrap; flex-shrink: 0; }
       .pwmon-chip {
         border: 1px solid var(--border); background: transparent; color: var(--text);
-        border-radius: 16px; padding: 4px 12px; font-size: 12px; cursor: pointer;
+        border-radius: 16px; padding: 5px 13px; font-size: 12px; cursor: pointer;
+        transition: background-color .1s ease, border-color .1s ease, color .1s ease;
       }
       .pwmon-chip:hover { background: var(--hover); }
       .pwmon-chip.active {
@@ -2227,40 +2564,41 @@ function passwordsPage() {
       .pwmon-chip b { font-weight: 600; }
       .pwpro-items { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 12px; }
       .pwrow {
-        display: flex; align-items: center; gap: 10px;
-        padding: 9px 10px; border-radius: 8px; cursor: pointer;
+        display: flex; align-items: center; gap: 11px;
+        padding: 8px 10px; border-radius: 8px; cursor: pointer;
+        transition: background-color .1s ease;
       }
       .pwrow:hover { background: var(--hover); }
-      .pwrow.sel { background: color-mix(in srgb, var(--accent) 13%, transparent); }
+      .pwrow.sel { background: color-mix(in srgb, var(--accent) 11%, transparent); }
       .pwrow.row-dragging { opacity: 0.5; }
       .pw-avatar {
-        width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
+        width: 28px; height: 28px; border-radius: 50%; flex-shrink: 0;
         object-fit: cover; display: inline-block;
       }
-      .pw-avatar.pw-avatar-lg { width: 42px; height: 42px; }
+      .pw-avatar.pw-avatar-lg { width: 38px; height: 38px; }
       span.pw-avatar {
-        color: #fff; font-size: 12px; font-weight: 600;
+        color: #fff; font-size: 11.5px; font-weight: 600;
         display: inline-flex; align-items: center; justify-content: center;
       }
-      span.pw-avatar.pw-avatar-lg { font-size: 16px; }
-      #iconPreview { width: 34px; height: 34px; border-radius: 50%; object-fit: cover; border: 1px solid var(--border); background: var(--hover); flex-shrink: 0; }
+      span.pw-avatar.pw-avatar-lg { font-size: 14px; }
+      #iconPreview { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; border: 1px solid var(--border); background: var(--hover); flex-shrink: 0; }
       .pwrow-main { flex: 1; min-width: 0; }
       .pwrow-title { font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .pwrow-sub { font-size: 11px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
       .pw-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
       .pw-star { width: 13px; height: 13px; flex-shrink: 0; fill: var(--accent); stroke: none; }
       .pw-meta { font-size: 10.5px; color: var(--text-dim); flex-shrink: 0; }
-      .pwpro-detail { min-width: 0; min-height: 0; overflow-y: auto; padding: 24px 30px 30px; }
-      #pwDetail > * { max-width: 640px; }
-      .pw-empty-detail { color: var(--text-dim); font-size: 12.5px; text-align: center; padding: 34vh 10px 0; margin: 0 auto; }
+      .pwpro-detail { min-width: 0; min-height: 0; overflow-y: auto; padding: 22px 30px 32px; }
+      #pwDetail > * { max-width: 620px; }
+      .pw-empty-detail { color: var(--text-dim); font-size: 12.5px; text-align: center; padding: 30vh 10px 0; margin: 0 auto; }
       .pw-detail-head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
       .pw-detail-headtext { min-width: 0; }
-      .pw-detail-title { font-size: 17px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .pw-detail-sub { font-size: 12px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
-      .pw-lede { font-size: 12.5px; color: var(--text-dim); line-height: 1.6; margin: 10px 0 0; }
-      .pw-field { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border); }
+      .pw-detail-title { font-size: 16.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: -.01em; }
+      .pw-detail-sub { font-size: 12px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 3px; }
+      .pw-lede { font-size: 12.5px; color: var(--text-dim); line-height: 1.65; margin: 12px 0 0; }
+      .pw-field { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
       .pw-field.pw-field-top { align-items: flex-start; }
-      .pw-field-label { width: 86px; font-size: 11px; color: var(--text-dim); flex-shrink: 0; padding-top: 1px; }
+      .pw-field-label { width: 88px; font-size: 11px; color: var(--text-dim); flex-shrink: 0; padding-top: 1px; }
       .pw-field-value { flex: 1; min-width: 0; font-size: 13px; word-break: break-all; }
       .pw-folder-tag {
         display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 9px;
@@ -2281,8 +2619,15 @@ function passwordsPage() {
         font: 12px/1.55 ui-monospace, Consolas, Menlo, monospace;
         background: var(--hover); border-radius: 8px; padding: 12px; margin: 10px 0 0;
       }
-      .pw-meta-line { font-size: 11px; color: var(--text-dim); margin-top: 12px; }
-      .pw-detail-actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+      .pw-meta-line { font-size: 11px; color: var(--text-dim); margin-top: 14px; }
+      .pw-detail-actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+      /* The vault's own button geometry: one notch rounder and slightly
+         taller than the shared pages' buttons, so nothing here reads as a
+         slab. Applies page-wide (the modals included). */
+      .pwpro-root ~ #pwBackdrop button.action, .pwpro-root ~ #pwFolderBackdrop button.action, button.action,
+      button.secondary { border-radius: 8px; }
+      button.action { padding: 8px 16px; height: 34px; }
+      button.secondary { height: 34px; padding: 7px 14px; }
       /* ---- generator ---- */
       .pw-gen-ctl { padding: 4px 10px 14px; display: flex; flex-direction: column; gap: 10px; }
       .pw-gen-row { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--text); }
@@ -2296,11 +2641,11 @@ function passwordsPage() {
       input[type="range"] { accent-color: var(--accent); flex: 1.4; }
       input[type="checkbox"] { accent-color: var(--accent); }
       /* ---- editor modal ---- */
-      .pw-ed-kind { display: flex; gap: 8px; margin-bottom: 12px; }
-      .pw-ed-kind button { flex: 1; }
-      .pw-ed-kind button.active { border-color: var(--accent); color: var(--accent); }
-      .pw-ed-label { font-size: 11px; color: var(--text-dim); margin-bottom: 4px; }
-      .pw-editor { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 18px; width: 430px; max-width: 92vw; max-height: 86vh; overflow-y: auto; box-shadow: 0 10px 34px rgba(0,0,0,.22); }
+      .pw-ed-kind { display: flex; gap: 8px; margin-bottom: 14px; }
+      .pw-ed-kind button { flex: 1; height: 34px; }
+      .pw-ed-kind button.active { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, transparent); }
+      .pw-ed-label { font-size: 11px; color: var(--text-dim); margin-bottom: 5px; }
+      .pw-editor { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 20px; width: 440px; max-width: 92vw; max-height: 86vh; overflow-y: auto; box-shadow: 0 12px 40px rgba(0,0,0,.18); }
       textarea {
         width: 100%; min-height: 110px; padding: 8px 10px; border: 1px solid var(--border);
         border-radius: 6px; background: var(--bg); color: var(--text);
@@ -2338,6 +2683,10 @@ function passwordsPage() {
           <div class="pwpro-brand"><span class="pwpro-mark" aria-hidden="true"></span>Passwords</div>
           <button class="action pwpro-new" id="newItemBtn">+ New item</button>
           <nav class="pwpro-cats" id="pwCats" aria-label="Password categories"></nav>
+          <div class="pwpro-theme">
+            <div class="pwpro-theme-label">Theme</div>
+            <div class="pwpro-swatches" id="pwSwatches"></div>
+          </div>
           <div class="pwpro-side-foot">
             <button class="pwpro-footbtn" id="importBtn" type="button">Import JSON</button>
             <button class="pwpro-footbtn" id="exportBtn" type="button">Export JSON</button>
@@ -3626,6 +3975,49 @@ function passwordsPage() {
       if (e.key === 'Escape') { e.preventDefault(); closeFolderDialog(); }
     });
 
+    // ---- vault accent theme ----
+    // The vault carries its own color choice, independent of the browser
+    // theme: blue out of the box, five further tints one click away. The
+    // choice persists in settings.json (settings.pwAccent) and every
+    // passwords page follows it live through the settings broadcast.
+    var PW_ACCENTS = [
+      { key: 'blue', swatch: '#1a73e8' },
+      { key: 'purple', swatch: '#7c5bff' },
+      { key: 'green', swatch: '#12855c' },
+      { key: 'rose', swatch: '#d23b6d' },
+      { key: 'orange', swatch: '#d96c0f' },
+      { key: 'teal', swatch: '#0d7f95' }
+    ];
+    function applyPwAccent(key) {
+      var wanted = PW_ACCENTS.some(function (a) { return a.key === key; }) ? key : 'blue';
+      if (wanted === 'blue') delete document.body.dataset.pwaccent;
+      else document.body.dataset.pwaccent = wanted;
+      var sw = document.getElementById('pwSwatches');
+      if (sw) sw.querySelectorAll('.pw-swatch').forEach(function (s) {
+        s.classList.toggle('active', s.getAttribute('data-accent') === wanted);
+      });
+    }
+    function renderPwSwatches() {
+      var el = document.getElementById('pwSwatches');
+      if (!el) return;
+      el.innerHTML = PW_ACCENTS.map(function (a) {
+        return '<button type="button" class="pw-swatch" data-accent="' + a.key + '" title="' + a.key.charAt(0).toUpperCase() + a.key.slice(1) + ' theme" style="background:' + a.swatch + '" aria-label="' + a.key + ' theme"></button>';
+      }).join('');
+      el.querySelectorAll('.pw-swatch').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var key = btn.getAttribute('data-accent');
+          applyPwAccent(key);
+          if (api && typeof api.setSettings === 'function') {
+            api.setSettings({ pwAccent: key }).catch(function () { showToast('Could not save the theme'); });
+          }
+        });
+      });
+    }
+    renderPwSwatches();
+    if (api && typeof api.getSettings === 'function') {
+      api.getSettings().then(function (s) { applyPwAccent(s && s.pwAccent); }).catch(function () {});
+    }
+
     // No bridge at all (page viewed outside Daybreak) throws synchronously —
     // the shells must still render instead of hanging on "Loading…".
     try {
@@ -3637,7 +4029,20 @@ function passwordsPage() {
     // Auto-sync: a login saved from the save bar, edited in another window
     // or imported elsewhere appears here without a manual reload. The
     // revealed state survives the refresh (it lives outside the render).
+    // The 'favicons' kind keeps the avatars in step with every other
+    // surface: pw:list fills entries without their own stored icon from the
+    // shared favicon cache, so a site visited for the first time AFTER its
+    // login was saved picks up the real icon here the moment any tab
+    // learns it (main.js debounces the announcement).
     onStoreSync('passwords', function () { load(); });
+    onStoreSync('favicons', function () { load(); });
+    // An accent picked on another window's passwords page re-colors this
+    // one the same way.
+    onStoreSync('settings', function () {
+      if (api && typeof api.getSettings === 'function') {
+        api.getSettings().then(function (s) { applyPwAccent(s && s.pwAccent); }).catch(function () {});
+      }
+    });
   `;
   return `<!doctype html>
 <html>
@@ -3777,7 +4182,7 @@ function clipboardPage() {
           <button class="secondary danger-text" id="clearBtn">Clear all</button>
         </div>
       </div>
-      <div class="p-lede">Daybreak keeps the last 200 things you copy on this computer while it is running. Click a row to copy it again. Copies made from the Passwords page are never recorded.</div>
+      <div class="p-lede">Daybreak keeps the last 1,000 things you copy anywhere on this computer, from any app, for the whole time Daybreak is running. Click a row to copy it again. Copies made from the Passwords page are never recorded.</div>
       <div id="list"><div class="empty">Loading&#8230;</div></div>
     </section>
     <div class="empty pn-hide" id="pnNoResults">No matching copies</div>
@@ -4119,4 +4524,4 @@ function errorPage(params) {
   return panelShell({ title: 'Error', active: '', body: body, script: script });
 }
 
-module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, appsPage, performancePage, errorPage, APPS };
+module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, adblockPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, appsPage, performancePage, errorPage, APPS };

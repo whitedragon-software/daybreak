@@ -574,8 +574,33 @@ if (window.location.protocol === 'daybreak:') {
 
     getDownloads: () => ipcRenderer.invoke('downloads:list'),
     openDownload: (id) => ipcRenderer.invoke('downloads:open', id),
+    // Open a finished download as a tab of the sender's window (file:// in
+    // the built-in viewer) instead of handing it to the OS default app.
+    openDownloadInDaybreak: (id) => ipcRenderer.invoke('downloads:openInDaybreak', id),
     showDownloadInFolder: (id) => ipcRenderer.invoke('downloads:showInFolder', id),
     clearDownloads: () => ipcRenderer.invoke('downloads:clear'),
+    // The download folder (Settings → Downloads → Location). choose opens
+    // the native directory picker in the main process; the page only ever
+    // sees the folder path for display.
+    getDownloadFolder: () => ipcRenderer.invoke('downloads:getFolder'),
+    chooseDownloadFolder: () => ipcRenderer.invoke('downloads:chooseFolder'),
+    resetDownloadFolder: () => ipcRenderer.invoke('downloads:resetFolder'),
+    // Per-site download folders (Settings → Site settings): one site gets
+    // its own directory for everything downloaded from it. set opens the
+    // same native picker; remove clears the rule so the site falls back to
+    // the normal Location.
+    getSiteDownloadFolders: () => ipcRenderer.invoke('downloads:getSiteFolders'),
+    setSiteDownloadFolder: (origin) => ipcRenderer.invoke('downloads:setSiteFolder', { origin }),
+    removeSiteDownloadFolder: (origin) => ipcRenderer.invoke('downloads:removeSiteFolder', { origin }),
+
+    // Ad blocker page (daybreak://adblock): master switch rides setSettings,
+    // the per-site allow/block lists and the statistics live here.
+    getAdblockState: () => ipcRenderer.invoke('adblock:getState'),
+    allowSiteAds: (site) => ipcRenderer.invoke('adblock:setSiteAllowed', { origin: site, allowed: true }),
+    addBlockedSite: (site) => ipcRenderer.invoke('adblock:addBlockSite', site),
+    removeBlockedSite: (site) => ipcRenderer.invoke('adblock:removeBlockSite', site),
+    removeAllowedSite: (site) => ipcRenderer.invoke('adblock:removeAllowedSite', site),
+    resetAdblockStats: () => ipcRenderer.invoke('adblock:resetStats'),
 
     // Clipboard history app (daybreak://clipboard). The store lives in the
     // main process (it watches the system clipboard there); the page reads
