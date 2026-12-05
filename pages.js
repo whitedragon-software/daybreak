@@ -1432,13 +1432,15 @@ function historyPage() {
 }
 
 // Settings — built like a desktop browser's settings home: a fixed left
-// navigation (search box on top, one link per section) next to a single
-// scrolling column of section cards. Sections: Appearance, Search engine,
-// On startup, Downloads, Privacy and security, Performance, About Daybreak.
+// navigation (search box on top, one link per section) next to the ACTIVE
+// section's card. Clicking a nav item shows ONLY that section — the page
+// never scrolls top-to-bottom through the whole settings document anymore.
+// Sections: Appearance, Search engine, On startup, Downloads, Privacy and
+// security, Site settings, Performance, About Daybreak.
 // Every other internal page (except the New Tab page and the 2FA app)
 // shares the same visual language through panelShell() — sidebar with a
 // search box and page links on the left, section cards on the right — but
-// only Settings' sidebar links jump between its own sections.
+// only Settings' sidebar links swap its own sections in and out.
 // Every control saves the instant it changes (there is no Save button) —
 // main.js re-layouts every window and re-pushes state on settings:set, so
 // theme, bookmarks-bar and ad-blocker changes land everywhere at once.
@@ -1511,6 +1513,12 @@ function settingsPage() {
          links below) would fall back to the browser's default font size and
          render visibly larger than the text around it. */
       .s-ctl { flex-shrink: 0; display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+      .s-ctl .s-unit { color: var(--text-dim); font-size: 12px; white-space: nowrap; }
+      .s-ctl input[type="number"] {
+        padding: 6px 9px; border: 1px solid var(--border); border-radius: 6px;
+        background: var(--bg); color: var(--text); font-size: 12.5px; outline: none;
+      }
+      .s-ctl input[type="number"]:focus { border-color: var(--accent); }
       .st-home input[type="text"] { width: 240px; }
       .se-option {
         display: flex; align-items: flex-start; gap: 14px;
@@ -1703,11 +1711,55 @@ function settingsPage() {
               <div class="srow">
                 <div class="s-main">
                   <div class="s-title">Memory Saver</div>
-                  <div class="s-desc">Frees background tabs left unused for a while; they reload automatically when revisited. Active, pinned and playing tabs are never freed.</div>
+                  <div class="s-desc">A three-tier lifecycle for background tabs. After 30&nbsp;seconds hidden, timers and animations throttle. After the freeze delay below, a tab with no media or live connection is frozen — JavaScript pauses, everything else stays in memory, and returning to the tab resumes it instantly. The renderer is only ever killed (a reload on revisit) when the system runs short of memory or too many tabs are frozen. Active tabs, pinned tabs, anything playing audio, pages using the camera or a live connection, and pages you typed into are never touched.</div>
                 </div>
                 <div class="s-ctl">
                   <label class="switch"><input type="checkbox" id="memorySaverEnabled" aria-label="Memory Saver"><span class="track"></span></label>
                 </div>
+              </div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Freeze inactive tabs after</div>
+                  <div class="s-desc">How long a hidden tab keeps running before it is frozen in place — any value from 1 to 60 minutes</div>
+                </div>
+                <div class="s-ctl">
+                  <input type="number" id="freezeDelayMin" min="1" max="60" step="1" aria-label="Freeze delay in minutes" style="width:76px">
+                  <span class="s-unit">minutes</span>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Discard tabs when free memory falls below</div>
+                  <div class="s-desc">The last resort: a discarded tab reloads when you return to it. Any value from 0 (never discard) to 16384 MB. Never applies to protected tabs or the sites below.</div>
+                </div>
+                <div class="s-ctl">
+                  <input type="number" id="discardRamMB" min="0" max="16384" step="128" aria-label="Free memory threshold in megabytes" style="width:92px">
+                  <span class="s-unit">MB free</span>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Frozen tab cap</div>
+                  <div class="s-desc">Once this many tabs sit frozen, the oldest ones are discarded to make room — 0 to 500, where 0 means no cap</div>
+                </div>
+                <div class="s-ctl">
+                  <input type="number" id="frozenTabCap" min="0" max="500" step="1" aria-label="Frozen tab cap" style="width:76px">
+                  <span class="s-unit">tabs</span>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Never discard these sites</div>
+                  <div class="s-desc">One host per line, subdomains included automatically — <span style="font-family:ui-monospace,Consolas,monospace">mail.example.com</span> covers <span style="font-family:ui-monospace,Consolas,monospace">calendar.mail.example.com</span>. These tabs may still be throttled or frozen, but they are never discarded.</div>
+                  <textarea id="neverDiscardSites" rows="4" spellcheck="false" aria-label="Sites that are never discarded" style="width:100%;max-width:560px;margin-top:8px;padding:7px 9px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font-size:12.5px;font-family:ui-monospace,Consolas,monospace;outline:none;resize:vertical"></textarea>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Live picture</div>
+                  <div class="s-desc">See every process, the live tier counts and the archived-tab list on the Performance page</div>
+                </div>
+                <div class="s-ctl"><button class="secondary" id="openPerformance">Open page</button></div>
               </div>
             </div>
           </section>
@@ -1774,6 +1826,19 @@ function settingsPage() {
   const script = `
     var API = window.internalAPI;
 
+    // Clamp for the free-form Memory Saver numbers. null/undefined/empty/
+    // non-numeric input falls back to that control's shipped default; an
+    // explicit number (0 included) is clamped to the nearest legal value —
+    // typing 0 minutes lands on 1, -5 MB on 0, 99999 on the ceiling. The
+    // same rules live in main.js's settings:set so a hand-edited file can
+    // never disagree with what the page shows.
+    function clampNum(raw, lo, hi, fb) {
+      if (raw === null || raw === undefined || raw === '') return fb;
+      var n = Number(raw);
+      if (n !== n) return fb; // a non-numeric raw never equals itself
+      return Math.max(lo, Math.min(hi, Math.round(n)));
+    }
+
     // ---------- load current values ----------
     API.getSettings().then(function (s) {
       s = s || {};
@@ -1781,6 +1846,13 @@ function settingsPage() {
       document.getElementById('showBookmarksBar').checked = !!s.showBookmarksBar;
       document.getElementById('adBlockEnabled').checked = s.adBlockEnabled !== false;
       document.getElementById('memorySaverEnabled').checked = s.memorySaverEnabled === true;
+      // Free-form number inputs, through the shared clamp: a missing or
+      // junk stored value lands on the shipped default, a real number is
+      // clamped to its legal range (mirroring main.js's settings:set).
+      document.getElementById('freezeDelayMin').value = String(clampNum(s.freezeDelayMin, 1, 60, 3));
+      document.getElementById('discardRamMB').value = String(clampNum(s.discardRamMB, 0, 16384, 1024));
+      document.getElementById('frozenTabCap').value = String(clampNum(s.frozenTabCap, 0, 500, 12));
+      document.getElementById('neverDiscardSites').value = s.neverDiscardSites || '';
       document.getElementById('savePasswords').checked = s.savePasswords !== false;
       document.getElementById('autoFillPasswords').checked = s.autoFillPasswords !== false;
       document.getElementById('homepage').value = s.homepage || 'daybreak://newtab';
@@ -1807,6 +1879,30 @@ function settingsPage() {
     });
     document.getElementById('memorySaverEnabled').addEventListener('change', function (e) {
       save({ memorySaverEnabled: e.target.checked });
+    });
+    document.getElementById('freezeDelayMin').addEventListener('change', function (e) {
+      var v = clampNum(e.target.value, 1, 60, 3);
+      e.target.value = String(v);
+      save({ freezeDelayMin: v });
+    });
+    document.getElementById('discardRamMB').addEventListener('change', function (e) {
+      var v = clampNum(e.target.value, 0, 16384, 1024);
+      e.target.value = String(v);
+      save({ discardRamMB: v });
+    });
+    document.getElementById('frozenTabCap').addEventListener('change', function (e) {
+      var v = clampNum(e.target.value, 0, 500, 12);
+      e.target.value = String(v);
+      save({ frozenTabCap: v });
+    });
+    var neverDiscardInput = document.getElementById('neverDiscardSites');
+    var neverDiscardTimer = null;
+    neverDiscardInput.addEventListener('input', function () {
+      if (neverDiscardTimer) clearTimeout(neverDiscardTimer);
+      neverDiscardTimer = setTimeout(function () {
+        neverDiscardTimer = null;
+        save({ neverDiscardSites: neverDiscardInput.value });
+      }, 500);
     });
     document.getElementById('savePasswords').addEventListener('change', function (e) {
       save({ savePasswords: e.target.checked });
@@ -1836,6 +1932,10 @@ function settingsPage() {
     document.getElementById('openPasswords').addEventListener('click', function () {
       if (API && typeof API.openInTab === 'function') API.openInTab('daybreak://passwords');
       else window.location.href = 'daybreak://passwords';
+    });
+    document.getElementById('openPerformance').addEventListener('click', function () {
+      if (API && typeof API.openInTab === 'function') API.openInTab('daybreak://performance');
+      else window.location.href = 'daybreak://performance';
     });
     document.getElementById('clearDownloads').addEventListener('click', function () {
       if (!window.confirm('Clear the download list? Files already on disk are not touched.')) return;
@@ -2024,80 +2124,81 @@ function settingsPage() {
       if (e.key === 'Enter') { e.preventDefault(); document.getElementById('dlSiteAddBtn').click(); }
     });
 
-    // ---------- sidebar: click-to-jump + highlight while scrolling ----------
+    // ---------- sidebar: one section at a time ----------
+    // Chrome-style section pages: clicking a nav item shows ONLY that
+    // section — the page never scrolls top-to-bottom through several
+    // sections anymore. A section taller than the window still scrolls
+    // within itself (a long list such as Site settings stays reachable),
+    // but two sections are never on screen at once. The active nav item is
+    // therefore just the shown section; no scroll-spy exists anymore.
     var navItems = document.querySelectorAll('.st-nav-item[data-goto]');
-    var spySuppressed = false, suppressTimer = null;
+    var sections = document.querySelectorAll('section[data-section]');
+    var currentSection = 'appearance';
     function setActive(id) {
       navItems.forEach(function (b) {
         b.classList.toggle('active', b.getAttribute('data-goto') === id);
       });
     }
+    function showSection(id, keepHash) {
+      var target = document.getElementById('sec-' + id);
+      if (!target) return;
+      currentSection = id;
+      sections.forEach(function (sec) { sec.style.display = (sec === target) ? '' : 'none'; });
+      setActive(id);
+      // The previous section's scroll position must not leak into this one.
+      window.scrollTo(0, 0);
+      // Reflect the section in the URL (replaceState — no history entries)
+      // so daybreak://settings#performance is re-loadable and copyable.
+      if (keepHash !== false) {
+        try { history.replaceState(null, '', '#' + id); } catch (e) { /* not fatal */ }
+      }
+    }
     navItems.forEach(function (b) {
       b.addEventListener('click', function () {
-        var sec = document.getElementById('sec-' + b.getAttribute('data-goto'));
-        if (!sec || sec.style.display === 'none') return;
-        setActive(b.getAttribute('data-goto'));
-        // Suppress the scroll-spy while the smooth scroll is in flight:
-        // the last sections can never reach the top of the viewport (the
-        // document ends first), so the spy would immediately mark the
-        // section above the one that was clicked.
-        spySuppressed = true;
-        clearTimeout(suppressTimer);
-        suppressTimer = setTimeout(function () { spySuppressed = false; }, 1000);
-        sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        showSection(b.getAttribute('data-goto'));
       });
     });
-    window.addEventListener('scrollend', function () { spySuppressed = false; });
     // Deep link: daybreak://settings#<section> — sent by the URL-bar
     // site-info popup's "Manage in Settings" button (#sitesettings) and by
-    // the standalone Performance page's settings link (#performance).
-    // Clicking the matching sidebar entry reuses its highlight +
-    // smooth-scroll wiring; the short wait lets the layout settle so the
-    // scroll lands on the section, not wherever the page happened to be
-    // mid-load. Unknown hashes fall through harmlessly.
+    // the standalone Performance page's settings link (#performance). The
+    // short wait lets the layout settle so the section shows with correct
+    // geometry. Unknown hashes fall through harmlessly to Appearance.
     var hashSection = (location.hash || '').replace(/^#/, '');
-    if (hashSection) {
-      var hashItem = document.querySelector('.st-nav-item[data-goto="' + hashSection + '"]');
-      if (hashItem) setTimeout(function () { hashItem.click(); }, 80);
+    if (hashSection && document.getElementById('sec-' + hashSection)) {
+      setTimeout(function () { showSection(hashSection); }, 80);
     }
-    var sections = document.querySelectorAll('section[data-section]');
-    function spy() {
-      if (spySuppressed) return;
-      // At the very bottom of the document the last section (About) can
-      // never cross the top threshold — highlight it directly.
-      if (window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 4) {
-        var last = sections[sections.length - 1];
-        if (last) setActive(last.getAttribute('data-section'));
-        return;
-      }
-      var y = window.scrollY + 140, current = null;
-      sections.forEach(function (sec) {
-        if (sec.style.display !== 'none' && sec.offsetTop <= y) current = sec.getAttribute('data-section');
-      });
-      if (current) setActive(current);
-    }
-    window.addEventListener('scroll', spy, { passive: true });
-    spy();
+    showSection(currentSection, false);
 
     // ---------- settings search: hide non-matching rows, collapse empty sections ----------
+    // Searching is the ONE state where several sections show at once
+    // (filtered to matching rows) — results across sections have to be
+    // reachable somewhere. Clearing the search restores the single-section
+    // view of whatever section was active before.
     var searchBox = document.getElementById('stSearch');
     function applyFilter() {
       var q = searchBox.value.trim().toLowerCase();
+      if (!q) {
+        sections.forEach(function (sec) {
+          sec.querySelectorAll('.srow, .se-option').forEach(function (row) { row.style.display = ''; });
+        });
+        showSection(currentSection, false);
+        document.getElementById('noResults').style.display = 'none';
+        return;
+      }
       var any = false;
       sections.forEach(function (sec) {
         var rows = sec.querySelectorAll('.srow, .se-option');
         var shown = 0;
         rows.forEach(function (row) {
-          var hit = !q || row.textContent.toLowerCase().indexOf(q) >= 0;
+          var hit = row.textContent.toLowerCase().indexOf(q) >= 0;
           row.style.display = hit ? '' : 'none';
           if (hit) shown++;
         });
-        var visible = !q || shown > 0;
+        var visible = shown > 0;
         sec.style.display = visible ? '' : 'none';
         if (visible) any = true;
       });
-      document.getElementById('noResults').style.display = (q && !any) ? '' : 'none';
-      spy();
+      document.getElementById('noResults').style.display = any ? 'none' : '';
     }
     searchBox.addEventListener('input', applyFilter);
     searchBox.addEventListener('keydown', function (e) {
@@ -2145,6 +2246,12 @@ function settingsPage() {
         if (activeId !== 'showBookmarksBar') document.getElementById('showBookmarksBar').checked = !!s.showBookmarksBar;
         if (activeId !== 'adBlockEnabled') document.getElementById('adBlockEnabled').checked = s.adBlockEnabled !== false;
         if (activeId !== 'memorySaverEnabled') document.getElementById('memorySaverEnabled').checked = s.memorySaverEnabled === true;
+        if (activeId !== 'freezeDelayMin') {
+          document.getElementById('freezeDelayMin').value = String(clampNum(s.freezeDelayMin, 1, 60, 3));
+        }
+        if (activeId !== 'discardRamMB') document.getElementById('discardRamMB').value = String(clampNum(s.discardRamMB, 0, 16384, 1024));
+        if (activeId !== 'frozenTabCap') document.getElementById('frozenTabCap').value = String(clampNum(s.frozenTabCap, 0, 500, 12));
+        if (activeId !== 'neverDiscardSites') document.getElementById('neverDiscardSites').value = s.neverDiscardSites || '';
         if (activeId !== 'savePasswords') document.getElementById('savePasswords').checked = s.savePasswords !== false;
         if (activeId !== 'autoFillPasswords') document.getElementById('autoFillPasswords').checked = s.autoFillPasswords !== false;
         if (activeId !== 'homepage') document.getElementById('homepage').value = s.homepage || 'daybreak://newtab';
@@ -4277,9 +4384,10 @@ function clipboardPage() {
 // while this page rendered on the exact same shell, so opening it from the
 // toolbar menu looked identical to sitting in Settings: same sidebar
 // position, same column, just different rows. It now carries its own
-// full-width layout — a header band, the Memory Saver control and the live
-// process table — so the two entry points can never be mistaken for each
-// other.
+// full-width layout — a header band, the Memory Saver control, the live
+// tier picture (protected / throttled / frozen / discarded + free RAM),
+// the process table and the archived-tabs list — so the two entry points
+// can never be mistaken for each other.
 function performancePage() {
   const body = `
     <style>
@@ -4324,9 +4432,15 @@ function performancePage() {
       .switch input:checked + .track { background: var(--accent); }
       .switch input:checked + .track::after { transform: translateX(18px); }
       .switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
-      /* Process table: a task-manager style list — title + address on the
-         left, the live numbers on the right, monospaced so the values stay
-         steady while they refresh every two seconds. */
+      /* Live tier picture: four quiet stat tiles + one memory bar, fed by
+         the same two-second poll as the process table. */
+      .perf-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; padding: 14px 20px 4px; }
+      @media (max-width: 640px) { .perf-stats { grid-template-columns: repeat(2, 1fr); } }
+      .perf-stat { background: var(--hover); border-radius: 10px; padding: 10px 14px 9px; }
+      .perf-stat b { display: block; font-size: 21px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; line-height: 1.15; }
+      .perf-stat span { display: block; font-size: 11px; color: var(--text-dim); margin-top: 2px; letter-spacing: .2px; }
+      .perf-stat .perf-rambar { height: 4px; border-radius: 2px; background: var(--border); margin-top: 8px; overflow: hidden; }
+      .perf-stat .perf-rambar i { display: block; height: 100%; background: var(--accent); border-radius: 2px; transition: width .4s ease; }
       #perfSummary { font-size: 12px; color: var(--text-dim); padding: 0 20px 10px; }
       #perfRows { padding-bottom: 8px; }
       #perfRows:empty::after {
@@ -4351,6 +4465,32 @@ function performancePage() {
       .perf-foot { font-size: 12px; color: var(--text-dim); padding: 2px 20px 16px; line-height: 1.6; }
       .perf-foot a { color: var(--accent); text-decoration: none; }
       .perf-foot a:hover { text-decoration: underline; }
+      /* Archived tabs: the deep-parking list. Rows mirror the process rows,
+         the actions sit quiet on the right and light up on hover. */
+      .perf-headrow { display: flex; align-items: center; justify-content: space-between; padding: 6px 20px 0; }
+      .perf-headrow .perf-clear {
+        font-size: 12px; color: var(--text-dim); background: none; border: none;
+        cursor: pointer; padding: 4px 8px; border-radius: 6px;
+      }
+      .perf-headrow .perf-clear:hover { color: var(--danger); background: var(--hover); }
+      .perf-arch { display: flex; align-items: center; gap: 12px; padding: 10px 20px; border-top: 1px solid var(--border); }
+      .perf-arch:hover { background: var(--hover); }
+      .perf-arch img { width: 18px; height: 18px; border-radius: 4px; flex-shrink: 0; object-fit: cover; }
+      .perf-arch-main { flex: 1; min-width: 0; }
+      .perf-arch-title { font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .perf-arch-sub { font-size: 11.5px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+      .perf-arch-actions { flex-shrink: 0; display: flex; gap: 6px; align-items: center; }
+      .perf-arch-actions .arch-restore {
+        font-size: 12px; color: var(--accent); background: none; border: 1px solid var(--border);
+        padding: 4px 10px; border-radius: 7px; cursor: pointer;
+      }
+      .perf-arch-actions .arch-restore:hover { background: var(--hover); }
+      .perf-arch-actions .arch-drop {
+        font-size: 12px; color: var(--text-dim); background: none; border: none;
+        cursor: pointer; padding: 4px 6px; border-radius: 6px;
+      }
+      .perf-arch-actions .arch-drop:hover { color: var(--danger); background: var(--hover); }
+      .perf-arch-time { flex-shrink: 0; font-size: 11.5px; color: var(--text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
       @media (max-width: 760px) {
         .perf-band, .perf-main { padding-left: 18px; padding-right: 18px; }
       }
@@ -4371,16 +4511,37 @@ function performancePage() {
           <div class="perf-row">
             <div class="s-main">
               <div class="s-title">Memory Saver</div>
-              <div class="s-desc">Frees background tabs left unused for a while; they reload automatically when revisited. Active, pinned and playing tabs are never freed.</div>
+              <div class="s-desc">A three-tier lifecycle for background tabs: throttle after 30&nbsp;seconds hidden, freeze after the delay below, and discard the renderer only when the system runs short of memory. Active, pinned, playing, live-connection and typed-into tabs are never touched.</div>
             </div>
             <label class="switch"><input type="checkbox" id="memorySaverEnabled" aria-label="Memory Saver"><span class="track"></span></label>
           </div>
-          <div class="perf-foot">More performance-related controls live in <a href="daybreak://settings#performance">Settings &rarr; Performance</a>.</div>
+          <div class="perf-foot">The freeze delay, the discard thresholds and the never-discard list live in <a href="daybreak://settings#performance">Settings &rarr; Performance</a>.</div>
+        </div>
+        <div class="perf-card">
+          <h2>Tab lifecycle</h2>
+          <div class="perf-stats">
+            <div class="perf-stat"><b id="statProtected">–</b><span>protected (active, pinned, playing, typed into)</span></div>
+            <div class="perf-stat"><b id="statThrottled">–</b><span>throttled (30s+ hidden)</span></div>
+            <div class="perf-stat"><b id="statFrozen">–</b><span>frozen (JS paused, state in RAM)</span></div>
+            <div class="perf-stat"><b id="statDiscarded">–</b><span>discarded (reloads on revisit)</span></div>
+          </div>
+          <div class="perf-row">
+            <div class="s-main">
+              <div class="s-title" id="memLine">System memory</div>
+              <div class="s-desc">The RAM-pressure tier discards tabs when free memory drops under the threshold set in Settings — protected tabs and the never-discard list excepted.</div>
+              <div class="perf-rambar" style="height:4px;border-radius:2px;background:var(--border);margin-top:8px;overflow:hidden"><i id="memBar" style="display:block;height:100%;background:var(--accent);border-radius:2px;width:0;transition:width .4s ease"></i></div>
+            </div>
+          </div>
         </div>
         <div class="perf-card">
           <h2>Processes</h2>
           <div id="perfSummary"></div>
           <div id="perfRows"></div>
+        </div>
+        <div class="perf-card" id="archCard">
+          <h2>Archived tabs</h2>
+          <div class="perf-headrow"><span class="s-desc" style="font-size:12px;color:var(--text-dim)">Deep-parked tabs: closed for real — only their address, title and last snapshot are kept. Right-click any tab &rarr; Archive tab to park one.</span><button class="perf-clear" id="archClear">Clear all</button></div>
+          <div id="archRows"></div>
         </div>
       </div>
     </div>
@@ -4392,14 +4553,41 @@ function performancePage() {
       var names = { Browser: "Main process", GPU: "GPU process", Utility: "Utility process", Tab: "Renderer (Daybreak UI or internal page)" };
       return { title: names[m.type] || m.type, sub: "" };
     }
+    function fmtMB(v) { return v >= 1024 ? (v / 1024).toFixed(1) + " GB" : v + " MB"; }
+    function timeAgo(ts) {
+      var s = Math.max(1, Math.round((Date.now() - ts) / 1000));
+      if (s < 60) return s + "s ago";
+      var m = Math.round(s / 60);
+      if (m < 60) return m + " min ago";
+      var h = Math.round(m / 60);
+      if (h < 24) return h + " h ago";
+      return Math.round(h / 24) + " d ago";
+    }
     function refresh() {
-      API.getMetrics().then(function (list) {
+      API.getMetrics().then(function (res) {
+        // The payload grew a lifecycle summary and a system-memory reading
+        // alongside the process list; accept the bare array too so an older
+        // main.js behind updated pages still renders.
+        var list = res && Array.isArray(res.metrics) ? res.metrics : (Array.isArray(res) ? res : []);
         list.sort(function (a, b) { return b.memoryMB - a.memoryMB; });
         var total = list.reduce(function (s, m) { return s + m.memoryMB; }, 0);
         var cpuTotal = list.reduce(function (s, m) { return s + m.cpuPercent; }, 0);
         var summary = document.getElementById("perfSummary");
         if (summary) summary.textContent =
           list.length + " processes  \\u00b7  " + total + " MB total  \\u00b7  " + cpuTotal.toFixed(1) + "% CPU";
+        // Live tier counts — the numbers behind the four tiles.
+        var life = res && res.lifecycle ? res.lifecycle : null;
+        if (life) {
+          document.getElementById("statProtected").textContent = life.protected;
+          document.getElementById("statThrottled").textContent = life.throttled;
+          document.getElementById("statFrozen").textContent = life.frozen;
+          document.getElementById("statDiscarded").textContent = life.discarded;
+        }
+        var mem = res && res.memory ? res.memory : null;
+        if (mem && mem.totalMB > 0) {
+          document.getElementById("memLine").textContent = fmtMB(mem.freeMB) + " free of " + fmtMB(mem.totalMB);
+          document.getElementById("memBar").style.width = Math.max(2, Math.min(100, Math.round((mem.freeMB / mem.totalMB) * 100))) + "%";
+        }
         // Built with DOM APIs / textContent rather than innerHTML on
         // purpose: tab titles and URLs are page-controlled strings, so
         // they must never be parsed as markup.
@@ -4424,9 +4612,9 @@ function performancePage() {
           }
           var nums = document.createElement("div");
           nums.className = "perf-proc-nums";
-          var mem = document.createElement("b");
-          mem.textContent = m.memoryMB + " MB";
-          nums.appendChild(mem);
+          var memb = document.createElement("b");
+          memb.textContent = m.memoryMB + " MB";
+          nums.appendChild(memb);
           nums.appendChild(document.createTextNode("  \\u00b7  " + m.cpuPercent.toFixed(1) + "% CPU  \\u00b7  PID " + m.pid));
           row.appendChild(main);
           row.appendChild(nums);
@@ -4434,6 +4622,73 @@ function performancePage() {
         });
       });
     }
+    // ---- archived tabs (deep parking) ----
+    function renderArchived(rows) {
+      var el = document.getElementById("archRows");
+      if (!el) return;
+      el.textContent = "";
+      (rows || []).forEach(function (r) {
+        var row = document.createElement("div");
+        row.className = "perf-arch";
+        if (r.favicon && /^https?:/i.test(r.favicon)) {
+          var img = document.createElement("img");
+          img.src = r.favicon;
+          img.alt = "";
+          img.onerror = function () { img.remove(); };
+          row.appendChild(img);
+        }
+        var main = document.createElement("div");
+        main.className = "perf-arch-main";
+        var t = document.createElement("div");
+        t.className = "perf-arch-title";
+        t.textContent = r.title || r.url || "Untitled";
+        main.appendChild(t);
+        var u = document.createElement("div");
+        u.className = "perf-arch-sub";
+        u.textContent = r.url || "";
+        main.appendChild(u);
+        row.appendChild(main);
+        var when = document.createElement("div");
+        when.className = "perf-arch-time";
+        when.textContent = r.archivedAt ? timeAgo(r.archivedAt) : "";
+        row.appendChild(when);
+        var acts = document.createElement("div");
+        acts.className = "perf-arch-actions";
+        var restore = document.createElement("button");
+        restore.className = "arch-restore";
+        restore.textContent = "Restore";
+        restore.addEventListener("click", function () {
+          API.restoreArchivedTab(r.id).then(function (out) {
+            if (!out || !out.ok) showToast("Could not restore this tab");
+          }).catch(function () { showToast("Could not restore this tab"); });
+        });
+        acts.appendChild(restore);
+        var drop = document.createElement("button");
+        drop.className = "arch-drop";
+        drop.textContent = "\\u00d7";
+        drop.title = "Remove from the archive";
+        drop.setAttribute("aria-label", "Remove from the archive");
+        drop.addEventListener("click", function () {
+          API.removeArchivedTab(r.id).catch(function () {});
+        });
+        acts.appendChild(drop);
+        row.appendChild(acts);
+        el.appendChild(row);
+      });
+    }
+    function loadArchived() {
+      API.getArchivedTabs().then(renderArchived).catch(function () {});
+    }
+    var archClear = document.getElementById("archClear");
+    if (archClear) archClear.addEventListener("click", function () {
+      API.getArchivedTabs().then(function (rows) {
+        if (!rows || !rows.length) return;
+        if (!window.confirm("Clear all " + rows.length + " archived tabs? Their addresses and snapshots are lost.")) return;
+        API.clearArchivedTabs().catch(function () {});
+      }).catch(function () {});
+    });
+    onStoreSync("archived", loadArchived);
+    loadArchived();
     // The Memory Saver toggle here writes the very same settings key the
     // Settings page's Performance section writes — the two controls are two
     // views of one setting, so a change on either side is pushed live to

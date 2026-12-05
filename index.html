@@ -166,6 +166,11 @@
   /* A discarded (Memory Saver) tab is unchanged visually except a slightly
      dimmed title — it's still a real tab, just not currently running. */
   .tab.discarded .tab-title { opacity: 0.65; }
+  /* A frozen (Memory Saver tier 2) tab keeps its DOM in RAM with JS paused;
+     the same subtle dim plus a faded favicon marks a parked tab without
+     shouting about it. */
+  .tab.frozen .tab-title { opacity: 0.72; }
+  .tab.frozen .tab-favicon { opacity: 0.55; }
 
   /* =============== tab groups =============== */
   /* Membership is drawn as a colored underline on every member tab (the
@@ -392,6 +397,45 @@
   .menu-item .mi-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .menu-item .mi-shortcut { color: var(--text-dim); font-size: 10.5px; flex-shrink: 0; }
   .menu-divider { height: 1px; background: var(--border); margin: 6px 4px; }
+
+  /* =============== toast =============== */
+  /* One-line feedback pill for menu actions (archive result, memory save…).
+     Inverted colors, floats at the bottom of the toolbar strip, fades out. */
+  #toast {
+    position: fixed; left: 50%; bottom: 14px; transform: translate(-50%, 6px);
+    background: var(--text); color: var(--bg); font-size: 12px; line-height: 1.2;
+    padding: 8px 14px; border-radius: 16px; box-shadow: 0 4px 16px rgba(0,0,0,.25);
+    opacity: 0; pointer-events: none; z-index: 10000;
+    transition: opacity .16s ease, transform .16s ease;
+    max-width: min(72vw, 480px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* =============== tab hover preview card =============== */
+  /* Chrome-style hover card: floats under a hovered tab after a short
+     delay — page title, host, and the page's last-known screenshot. It
+     belongs to the floating-menu family (closeAllMenus hides it) but has
+     its own zero-padding shape: a text header and a 16:10 image area. */
+  #tabHoverCard { min-width: 0; width: 248px; padding: 0; overflow: hidden; }
+  .thc-head { display: flex; align-items: center; gap: 8px; padding: 9px 12px 7px; }
+  .thc-favicon { width: 16px; height: 16px; flex-shrink: 0; border-radius: 3px; background: var(--hover); }
+  .thc-favicon:not([src]) { display: none; }
+  .thc-titles { flex: 1; min-width: 0; }
+  .thc-title { font-size: 12.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .thc-host { font-size: 11px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+  .thc-shot {
+    display: block; width: 100%; height: 148px; object-fit: cover; object-position: top center;
+    border-top: 1px solid var(--border); background: var(--hover);
+    opacity: 0; transition: opacity .18s ease;
+  }
+  .thc-shot.show { opacity: 1; }
+  .thc-ph {
+    height: 148px; border-top: 1px solid var(--border); background: var(--hover);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+    color: var(--text-dim); font-size: 11px; padding: 0 16px; text-align: center;
+  }
+  .thc-ph svg { width: 22px; height: 22px; opacity: .55; }
+  .thc-ph span { max-width: 100%; line-height: 1.4; }
 
   /* =============== bookmark editor =============== */
   /* Declared after .floating-menu so its overflow override wins. */
@@ -770,10 +814,32 @@
     <div class="menu-item" id="ctxUngroup" style="display:none"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="4" rx="1.5"/><rect x="3.5" y="11" width="8" height="4" rx="1.5"/><line x1="15" y1="13" x2="20" y2="13" opacity="0"/><line x1="15.5" y1="13" x2="19.5" y2="13"/></svg></span><span class="mi-label">Remove from group</span></div>
     <div class="menu-item" id="ctxPin"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="17" x2="12" y2="21.5"/><path d="M6 9a6 6 0 0 1 12 0c0 2.5-1.7 3.3-1.7 5H7.7C7.7 12.3 6 11.5 6 9z"/></svg></span><span class="mi-label">Pin tab</span></div>
     <div class="menu-item" id="ctxMute"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="10.5 5 6 8.5 3 8.5 3 15.5 6 15.5 10.5 19"/><line x1="15" y1="9" x2="20.5" y2="14.5"/><line x1="20.5" y1="9" x2="15" y2="14.5"/></svg></span><span class="mi-label">Mute tab</span></div>
+    <div class="menu-item" id="ctxMemory"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 4C10.5 4 5.5 9 5.5 15.5c0 1.6.4 3.1 1.1 4.5"/><path d="M20 4c1 8.5-3.2 14.6-10.5 15.3-1.6.2-2.9-.5-3.3-1.8"/><path d="M20 4C15 9.5 10 14 6.5 20"/></svg></span><span class="mi-label">Memory save</span></div>
+    <div class="menu-item" id="ctxArchive"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="4.5" rx="1"/><path d="M5.5 8.5v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-9"/><line x1="9.5" y1="12.5" x2="14.5" y2="12.5"/></svg></span><span class="mi-label">Archive tab</span></div>
     <div class="menu-divider"></div>
     <div class="menu-item" id="ctxCloseOthers"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="17" y1="7" x2="7" y2="17"/><line x1="7" y1="7" x2="17" y2="17"/></svg></span><span class="mi-label">Close other tabs</span></div>
     <div class="menu-item danger" id="ctxClose"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="17" y1="7" x2="7" y2="17"/><line x1="7" y1="7" x2="17" y2="17"/></svg></span><span class="mi-label">Close tab</span><span class="mi-shortcut">Ctrl+W</span></div>
   </div>
+
+  <!-- Chrome-style hover card: filled and positioned by the tab strip's
+       hover logic (below), shown after a short delay, dismissed by leaving
+       the tab. The screenshot area doubles as the placeholder state. -->
+  <div id="tabHoverCard" class="floating-menu">
+    <div class="thc-head">
+      <img class="thc-favicon" alt="">
+      <div class="thc-titles">
+        <div class="thc-title"></div>
+        <div class="thc-host"></div>
+      </div>
+    </div>
+    <img class="thc-shot" alt="">
+    <div class="thc-ph">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 15.5l-4.5-4.5L9 18.5"/></svg>
+      <span></span>
+    </div>
+  </div>
+
+  <div id="toast"></div>
 
   <div id="bmContextMenu" class="floating-menu">
     <div class="menu-item" id="bmCtxOpenNew"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><line x1="20" y1="4" x2="12" y2="12"/><path d="M19 13.5V19a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5.5"/></svg></span><span class="mi-label">Open in new tab</span></div>
@@ -1027,6 +1093,10 @@
     if (Math.abs(best - cur) >= 1) tabstrip.scrollLeft = best;
   }
   tabstrip.addEventListener('wheel', function (e) {
+    // Scrolling moves the chips under a stationary pointer — a preview card
+    // pinned to a chip's old spot would point at the wrong tab, so any
+    // wheel burst dismisses it (it can come back on the next hover).
+    hideHoverCard();
     // Trackpads report horizontal swipes in deltaX; mouse wheels in deltaY.
     var d = e.deltaY || e.deltaX;
     if (!d) return;
@@ -1208,12 +1278,19 @@
 
     el.addEventListener('click', function () {
       if (suppressNextTabClick) { suppressNextTabClick = false; return; }
+      hideHoverCard();
       window.api.switchTab(tab.id);
     });
+    // Chrome-style hover card: a short deliberate pause on the chip floats
+    // the preview; leaving the chip dismisses it (with a small grace so the
+    // pointer can travel onto the card).
+    el.addEventListener('mouseenter', function () { chipHoverEnter(tab.id, el); });
+    el.addEventListener('mouseleave', function () { chipHoverLeave(tab.id); });
     el.addEventListener('mousedown', function (e) {
-      if (e.button === 1) { e.preventDefault(); window.api.closeTab(tab.id); return; } // middle-click closes
+      if (e.button === 1) { e.preventDefault(); hideHoverCard(); window.api.closeTab(tab.id); return; } // middle-click closes
       if (e.button !== 0) return;
-      if (e.target.closest('.tab-close')) return;
+      if (e.target.closest('.tab-close')) { hideHoverCard(); return; }
+      hideHoverCard(); // a drag may start — the card must not chase it
       var current = state.tabs.find(function (t) { return t.id === tab.id; });
       if (!current) return;
       tabDrag = {
@@ -1246,6 +1323,7 @@
       (tab.pinned ? ' pinned' : '') +
       (tab.loading ? ' loading' : '') +
       (tab.discarded ? ' discarded' : '') +
+      (tab.frozen ? ' frozen' : '') +
       (tab.audible ? ' audible' : '') +
       (tab.muted ? ' muted' : '') +
       (tab.favicon ? ' has-favicon' : '') +
@@ -1264,6 +1342,143 @@
     } else {
       el._title.textContent = tab.loading ? 'Loading\u2026' : (tab.title || 'New Tab');
     }
+  }
+
+  // ---- tab hover preview card (Chrome-style) ----
+  // Hovering a tab for a moment floats a small card under it: the page
+  // title, its host, and the page's last-known screenshot. The screenshot
+  // is fetched from main.js (tabs:preview): the ACTIVE tab is captured
+  // live, a background tab reuses the frame that was grabbed the instant
+  // it was switched away from — the only moment a background view still
+  // has real bounds. Anything without a usable frame shows a placeholder
+  // instead; a discarded/frozen tab gets a "parked" hint. Clicking the
+  // card switches to the tab, exactly like clicking the tab itself.
+  var hoverCard = document.getElementById('tabHoverCard');
+  var hoverCardTabId = null;
+  var hoverCardShowTimer = null;
+  var hoverCardHideTimer = null;
+  var hoverCardReqId = 0;
+  var HOVER_SHOW_DELAY = 550;
+  var HOVER_HIDE_GRACE = 220;
+
+  function cancelHoverTimers() {
+    if (hoverCardShowTimer) { clearTimeout(hoverCardShowTimer); hoverCardShowTimer = null; }
+    if (hoverCardHideTimer) { clearTimeout(hoverCardHideTimer); hoverCardHideTimer = null; }
+  }
+
+  function hideHoverCard() {
+    cancelHoverTimers();
+    hoverCardTabId = null;
+    hoverCardReqId++;
+    if (hoverCard.classList.contains('show')) {
+      hoverCard.classList.remove('show');
+      // The card reserved extra overlay height while it was open (growToFit);
+      // without releasing it here the invisible overlay would keep swallowing
+      // clicks on the page area the card used to occupy.
+      shrinkOverlayIfIdle();
+    }
+  }
+
+  function hoverPlaceholderText(tab) {
+    if (tab.loading) return 'Loading\u2026';
+    if (tab.discarded) return 'Parked by Memory Saver \u2014 click to load';
+    if (tab.frozen) return 'Parked by Memory Saver \u2014 click to resume';
+    if (isHomeUrl(tab.url)) return 'New Tab';
+    return 'No preview available';
+  }
+
+  function applyHoverCardShot(res, tab) {
+    var shot = hoverCard.querySelector('.thc-shot');
+    var ph = hoverCard.querySelector('.thc-ph');
+    var phText = hoverCard.querySelector('.thc-ph span');
+    if (res && res.ok && res.dataUrl && res.url === tab.url) {
+      shot.style.display = 'block'; // a src-less img would still box 148px of blank space
+      shot.src = res.dataUrl;
+      shot.classList.add('show');
+      ph.style.display = 'none';
+    } else {
+      shot.classList.remove('show');
+      // Do not yank the old image away mid-fade; hide it visually first.
+      shot.removeAttribute('src');
+      shot.style.display = 'none';
+      ph.style.display = '';
+      phText.textContent = hoverPlaceholderText(tab);
+    }
+  }
+
+  function showHoverCardFor(tab, chipEl) {
+    cancelHoverTimers();
+    hoverCardTabId = tab.id;
+    var req = ++hoverCardReqId;
+    var fav = hoverCard.querySelector('.thc-favicon');
+    if (tab.favicon) fav.src = tab.favicon; else fav.removeAttribute('src');
+    hoverCard.querySelector('.thc-title').textContent = tab.loading ? 'Loading\u2026' : (tab.title || 'New Tab');
+    hoverCard.querySelector('.thc-host').textContent = hostOf(tab.url) || 'New Tab';
+    // Placeholder first, then the screenshot fades in over it when the
+    // capture/cache round-trip answers.
+    applyHoverCardShot(null, tab);
+    var rect = chipEl.getBoundingClientRect();
+    var top = rect.bottom + 6;
+    hoverCard.style.top = top + 'px';
+    hoverCard.style.left = '0px';
+    hoverCard.classList.add('show');
+    var cardRect = hoverCard.getBoundingClientRect();
+    var left = Math.round(rect.left + rect.width / 2 - cardRect.width / 2);
+    left = Math.max(8, Math.min(left, window.innerWidth - cardRect.width - 8));
+    hoverCard.style.left = left + 'px';
+    capMenuHeight(hoverCard, top);
+    growToFit(hoverCard);
+    window.api.tabPreview(tab.id).then(function (res) {
+      if (req !== hoverCardReqId || hoverCardTabId !== tab.id) return;
+      var cur = state.tabs.find(function (t) { return t.id === tab.id; });
+      applyHoverCardShot(res, cur || tab);
+    }).catch(function () { /* card may already be gone */ });
+  }
+
+  hoverCard.addEventListener('mouseenter', function () {
+    // The pointer travelled onto the card — keep it open (Chrome does the
+    // same so the preview can actually be looked at).
+    if (hoverCardHideTimer) { clearTimeout(hoverCardHideTimer); hoverCardHideTimer = null; }
+  });
+  hoverCard.addEventListener('mouseleave', function () { hideHoverCard(); });
+  hoverCard.addEventListener('mousedown', function (e) { e.stopPropagation(); }); // never start a window drag
+  hoverCard.addEventListener('click', function (e) {
+    e.stopPropagation();
+    var id = hoverCardTabId;
+    hideHoverCard();
+    if (id) window.api.switchTab(id);
+  });
+  hoverCard.addEventListener('dblclick', function (e) { e.stopPropagation(); }); // never maximize
+
+  // Wire-up lives in ensureTabElement (the chip knows its element); these
+  // two helpers are the shared entry points it calls.
+  function chipHoverEnter(tabId, chipEl) {
+    if (tabDrag && tabDrag.dragging) return;
+    // Another floating UI (menu, downloads/shield popover, find bar, save
+    // bars) is holding the reserved overlay height — a card opening under
+    // it would steal that reservation and clip the menu. Quiet toolbar
+    // only, exactly like Chrome: no cards while a menu is up.
+    if (anyMenuOpen() || findBar.classList.contains('show') || pwBar.classList.contains('show') || permBar.classList.contains('show')) return;
+    if (hoverCardHideTimer) { clearTimeout(hoverCardHideTimer); hoverCardHideTimer = null; }
+    if (hoverCardShowTimer) clearTimeout(hoverCardShowTimer);
+    hoverCardShowTimer = setTimeout(function () {
+      hoverCardShowTimer = null;
+      if (tabDrag && tabDrag.dragging) return;
+      // A menu may have opened between the hover and the fire (keyboard
+      // shortcut, click elsewhere) — re-check the quiet condition now.
+      if (anyMenuOpen() || findBar.classList.contains('show') || pwBar.classList.contains('show') || permBar.classList.contains('show')) return;
+      var cur = state.tabs.find(function (t) { return t.id === tabId; });
+      if (!cur) { hideHoverCard(); return; } // tab closed mid-hover
+      if (hoverCardTabId === tabId && hoverCard.classList.contains('show')) return; // already open
+      showHoverCardFor(cur, chipEl);
+    }, HOVER_SHOW_DELAY);
+  }
+  function chipHoverLeave(tabId) {
+    if (hoverCardShowTimer) { clearTimeout(hoverCardShowTimer); hoverCardShowTimer = null; return; }
+    if (!hoverCard.classList.contains('show')) return;
+    if (hoverCardTabId !== tabId) return;
+    if (hoverCardHideTimer) clearTimeout(hoverCardHideTimer);
+    hoverCardHideTimer = setTimeout(function () { hoverCardHideTimer = null; hideHoverCard(); }, HOVER_HIDE_GRACE);
   }
 
   var lastScrolledActiveId = null;
@@ -1336,7 +1551,7 @@
       // own visible fields haven't actually changed shouldn't have its
       // content wiped and rebuilt just because SOME tab's state changed.
       var grp = tab.group ? groupById(tab.group) : null;
-      var sig = [tab.id === state.activeId, tab.pinned, tab.loading, tab.title, tab.url, tab.discarded, tab.audible, tab.muted, tab.favicon, tab.group || '', grp ? grp.color : ''].join('\u0001');
+      var sig = [tab.id === state.activeId, tab.pinned, tab.loading, tab.title, tab.url, tab.discarded, tab.frozen, tab.audible, tab.muted, tab.favicon, tab.group || '', grp ? grp.color : ''].join('\u0001');
       if (tabSigById[tab.id] !== sig) {
         tabSigById[tab.id] = sig;
         updateTabElement(el, tab);
@@ -1365,6 +1580,16 @@
     Object.keys(groupElById).forEach(function (gid) {
       if (!appendedHeaders[gid] || !groupById(gid)) { groupElById[gid].remove(); delete groupElById[gid]; }
     });
+
+    // The tab an open hover card belongs to can disappear behind the card's
+    // back: closed in another window, folded into a collapsed group (its
+    // chip leaves the DOM, so no mouseleave ever fires). Dismiss the card —
+    // a preview of a tab that is no longer on the strip is noise.
+    if (hoverCardTabId) {
+      var hovered = state.tabs.find(function (t) { return t.id === hoverCardTabId; });
+      var hoveredGrp = hovered && hovered.group ? groupById(hovered.group) : null;
+      if (!hovered || !tabElById[hoverCardTabId] || (hoveredGrp && hoveredGrp.collapsed)) hideHoverCard();
+    }
 
     // The tab strip scrolls once there isn't room for every tab (see the
     // wheel handler above) — but a newly created or newly switched-to tab
@@ -2155,6 +2380,22 @@
   maxBtn.addEventListener('click', function () { window.api.maximizeWindow(); });
   closeWinBtn.addEventListener('click', function () { window.api.closeWindow(); });
 
+  // ---- toast ----
+  // One-line feedback for menu actions (archive result, memory save…).
+  // The pill sits above everything, never intercepts the mouse, and
+  // replaces any toast still on screen rather than stacking.
+  var toastEl = document.getElementById('toast');
+  var toastTimer = null;
+  function showToast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      toastTimer = null;
+      toastEl.classList.remove('show');
+    }, 2600);
+  }
+
   // ---- floating menu helpers ----
   // The overlay only covers the toolbar strip (see main.js), so opening any
   // floating UI below that edge needs to temporarily grow the overlay's
@@ -2167,6 +2408,10 @@
     tabContextMenu.classList.remove('show');
     bmContextMenu.classList.remove('show');
     bmFolderMenu.classList.remove('show');
+    // The hover preview card is part of the same family: any menu opening
+    // or focus change dismisses it (its timers are cancelled too, so a
+    // pending show can't pop the card back up under an open menu).
+    hideHoverCard();
     // Menus whose contents are rebuilt on each open hold nothing between
     // opens — clearing here means a hidden menu can never keep stale items
     // around (the folder menu's per-open append was exactly that bug).
@@ -2247,6 +2492,22 @@
     // one-click "Remove from group" entry.
     ctxGroupItem.style.display = tab.pinned ? 'none' : '';
     ctxUngroupItem.style.display = (!tab.pinned && tab.group) ? '' : 'none';
+    // Memory save / Resume. The item exists only when Memory Saver is on.
+    // For a parked (frozen) tab it flips to "Resume tab" — waking a tab
+    // WITHOUT switching to it is the one thing a click on the tab cannot
+    // do (clicking always unfreezes and activates). Otherwise the item
+    // hides for the tabs the saver must never touch: the active tab, a
+    // discarded one (nothing left to save), pinned apps, a tab still
+    // loading and anything currently audible. main.js re-checks all of it.
+    var memoryItem = document.getElementById('ctxMemory');
+    var saverOn = state.settings && state.settings.memorySaverEnabled === true;
+    if (tab.frozen) {
+      memoryItem.style.display = '';
+      memoryItem.querySelector('.mi-label').textContent = 'Resume tab';
+    } else {
+      memoryItem.style.display = (saverOn && !tab.discarded && !tab.pinned && !tab.loading && !tab.audible && tab.id !== state.activeId) ? '' : 'none';
+      memoryItem.querySelector('.mi-label').textContent = 'Memory save';
+    }
     hideGroupSubmenu();
     tabContextMenu.style.top = (y + 2) + 'px';
     tabContextMenu.style.left = x + 'px';
@@ -2313,6 +2574,32 @@
   document.getElementById('ctxDuplicate').addEventListener('click', function () { if (contextTabId) window.api.duplicateTab(contextTabId); closeAllMenus(); });
   document.getElementById('ctxPin').addEventListener('click', function () { if (contextTabId) window.api.togglePinTab(contextTabId); closeAllMenus(); });
   document.getElementById('ctxMute').addEventListener('click', function () { if (contextTabId) window.api.toggleMuteTab(contextTabId); closeAllMenus(); });
+  document.getElementById('ctxArchive').addEventListener('click', function () {
+    if (contextTabId) {
+      window.api.archiveTab(contextTabId).then(function (out) {
+        if (out && out.home) showToast('The home page has nothing to archive');
+        else if (out && !out.ok) showToast('Could not archive this tab');
+      }).catch(function () { showToast('Could not archive this tab'); });
+    }
+    closeAllMenus();
+  });
+  // "Memory save" parks the tab NOW (skipping the freeze delay) in one
+  // click — main.js snapshots the page right before it freezes; "Resume
+  // tab" wakes a parked one without switching to it.
+  document.getElementById('ctxMemory').addEventListener('click', function () {
+    if (contextTabId) {
+      var ctxTab = state.tabs.find(function (t) { return t.id === contextTabId; });
+      if (ctxTab && ctxTab.frozen) {
+        window.api.memoryResumeTab(contextTabId);
+      } else {
+        window.api.memorySaveTab(contextTabId).then(function (out) {
+          if (out && out.ok) showToast('Tab memory-saved — click it to resume');
+          else if (out && out.reason === 'protected') showToast('This tab is protected from Memory Saver');
+        }).catch(function () { showToast('Could not memory-save this tab'); });
+      }
+    }
+    closeAllMenus();
+  });
   document.getElementById('ctxCloseOthers').addEventListener('click', function () { if (contextTabId) window.api.closeOtherTabs(contextTabId); closeAllMenus(); });
   document.getElementById('ctxClose').addEventListener('click', function () { if (contextTabId) window.api.closeTab(contextTabId); closeAllMenus(); });
 

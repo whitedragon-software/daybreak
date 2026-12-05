@@ -10,6 +10,37 @@ window.addEventListener('mousedown', () => {
   try { ipcRenderer.send('page:click'); } catch (e) { /* must never break a page */ }
 }, true);
 
+// ---- tab lifecycle signals (every page) ----
+//
+// Two tiny pings the main process's tiered tab lifecycle needs. All the
+// DOM work (snapshot collection) happens in the MAIN process; this block
+// only reports the moments, and everything here is wrapped so it can never
+// break or delay a site.
+//
+//   - visibilitychange: the moment a page goes hidden is when its scroll +
+//     form snapshot is taken. This is the Chromium-recommended moment —
+//     NOT beforeunload, which pages can block or skip and which never runs
+//     when a renderer is killed outright (a freeze or a discard).
+//   - the first user input (input/change, capture phase): marks the tab
+//     "form-dirty", which makes it untouchable — never throttled, frozen
+//     or discarded — until its next real navigation.
+document.addEventListener('visibilitychange', function () {
+  try { ipcRenderer.send('page:visibility', document.hidden === true); } catch (e) { /* never break the page */ }
+}, false);
+
+(function () {
+  var dirty = false;
+  var mark = function () {
+    if (dirty) return;
+    dirty = true;
+    try { ipcRenderer.send('page:form-dirty'); } catch (e) { /* ignore */ }
+    document.removeEventListener('input', mark, true);
+    document.removeEventListener('change', mark, true);
+  };
+  document.addEventListener('input', mark, true);
+  document.addEventListener('change', mark, true);
+})();
+
 // ---- login capture (every http/https page) ----
 //
 // When a form containing a password field is submitted, the typed login is
@@ -613,6 +644,16 @@ if (window.location.protocol === 'daybreak:') {
     clearClipboard: () => ipcRenderer.invoke('clipboard:clear'),
 
     getMetrics: () => ipcRenderer.invoke('perf:getMetrics'),
+
+    // Archived tabs ("deep parking") for the Performance page's list: park
+    // is a tab-strip action (right-click → Archive tab, overlay bridge),
+    // the page owns the list, the restore and the clearing. restoreArchived
+    // opens the parked URL as a tab of the sender's OWN window and replays
+    // the parked scroll+form snapshot once it finishes loading.
+    getArchivedTabs: () => ipcRenderer.invoke('archived:list'),
+    restoreArchivedTab: (id) => ipcRenderer.invoke('archived:restore', id),
+    removeArchivedTab: (id) => ipcRenderer.invoke('archived:remove', id),
+    clearArchivedTabs: () => ipcRenderer.invoke('archived:clear'),
 
     // Saved-logins management for daybreak://passwords. The list payload
     // never contains passwords — reveal/copy return or use one entry's

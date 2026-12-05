@@ -39,6 +39,25 @@ contextBridge.exposeInMainWorld('api', {
   ungroupTabGroup: (groupId) => ipcRenderer.invoke('tabs:groupUngroup', groupId),
   closeTabGroup: (groupId) => ipcRenderer.invoke('tabs:groupClose', groupId),
 
+  // Archived tabs ("deep parking"): park a tab the user is done with for
+  // now — the renderer closes and only URL + title + favicon + snapshot
+  // survive in the main process's store. The Performance page lists parked
+  // tabs and restores them into the CURRENT window.
+  archiveTab: (id) => ipcRenderer.invoke('tabs:archive', id),
+  getArchivedTabs: () => ipcRenderer.invoke('archived:list'),
+  restoreArchivedTab: (id) => ipcRenderer.invoke('archived:restore', id),
+  removeArchivedTab: (id) => ipcRenderer.invoke('archived:remove', id),
+  clearArchivedTabs: () => ipcRenderer.invoke('archived:clear'),
+
+  // Manual Memory Saver from the tab's right-click menu: freeze this tab
+  // NOW (skipping the freeze delay) or resume an already-frozen one, and
+  // fetch a tab's page thumbnail for the hover card. All three are
+  // validated in main.js — the overlay is never trusted to decide what may
+  // be frozen.
+  memorySaveTab: (id) => ipcRenderer.invoke('tabs:memorySave', id),
+  memoryResumeTab: (id) => ipcRenderer.invoke('tabs:memoryResume', id),
+  tabPreview: (id) => ipcRenderer.invoke('tabs:preview', id),
+
   // navigation
   navigate: (id, url) => ipcRenderer.invoke('nav:go', { id, url }),
   goBack: (id) => ipcRenderer.invoke('nav:back', id),

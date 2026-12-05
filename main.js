@@ -38,25 +38,21 @@ app.commandLine.appendSwitch('disable-logging');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-zero-copy');
 
-// Page-load speed: the three standard Electron switches that keep
-// background work at full speed, used the same way by VS Code and Slack.
-// They make pages loaded in BACKGROUND tabs (middle-click / Ctrl+click
-// opens, restore-on-startup tabs still loading while another tab is on
-// screen) run their timers, parsing and rendering at full speed instead
-// of Chromium's throttled background pace, so a tab is done loading the
-// moment the user clicks to it instead of finishing seconds later.
-// Memory Saver still discards long-idle background tabs, so the extra
-// CPU the unthrottled tabs can spend is bounded by the same 20-minute
-// sweep as before.
+// Page-load speed, refined for the tiered tab lifecycle (see startTabLifecycle):
 //   - disable-renderer-backgrounding: invisible pages' renderer processes
-//     keep normal OS priority instead of being demoted.
-//   - disable-background-timer-throttling: setTimeout/setInterval in
-//     background tabs run at their real cadence (a page that fetches its
-//     content in stages is no longer stretched out in the background).
+//     keep normal OS priority instead of being demoted. Needed so a page
+//     opened in a BACKGROUND tab still parses and renders at full speed
+//     while it loads; the lifecycle's own throttle tier takes over once a
+//     settled background tab has been hidden for a while.
 //   - disable-backgrounding-occluded-windows: a window fully covered by
 //     other windows keeps rendering normally.
+// Left OFF on purpose is --disable-background-timer-throttling: with it,
+// NOTHING ever throttled, so a pile of idle background tabs burned CPU
+// forever. Timer/animation throttling is now the lifecycle's first tier —
+// applied per tab (wc.setBackgroundThrottling) with the same exceptions a
+// mainstream browser makes: the active tab, anything audible, a tab still
+// loading, and a page the user typed into all keep full speed.
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
-app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 
 // A larger HTTP disk cache. Chromium's adaptive default is small; a
@@ -65,6 +61,29 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 // single biggest lever on REPEAT page-load time. One flag per browser
 // profile, applied by Chromium itself.
 app.commandLine.appendSwitch('disk-cache-size', '268435456');
+
+// Renderer process pool. Every tab here is its own WebContents, and
+// Chromium's default process model gives each one its OWN renderer
+// process — a dozen idle tabs can easily mean a dozen renderers at
+// 60–120 MB each, which is most of what "browsers eat RAM" means. A
+// process limit makes Chromium share renderers across same-partition
+// tabs, the same trade Chrome itself makes when it derives a cap from
+// system RAM. The cap scales with the machine — big-RAM machines get
+// more parallelism headroom, small machines share more aggressively,
+// which is exactly where the savings matter most. The private window's
+// in-memory partition never shares a process with the default session
+// (Chromium isolates by partition), so privacy isolation is untouched.
+const _sysTotalMB = (function () { try { return require('os').totalmem() / (1024 * 1024); } catch (e) { return 8192; } })();
+const RENDERER_PROC_LIMIT = Math.max(2, Math.min(8, Math.round((_sysTotalMB / 1024) * 0.75)));
+app.commandLine.appendSwitch('renderer-process-limit', String(RENDERER_PROC_LIMIT));
+
+// Chromium's intensive wake-up throttling — the flag Chrome ships on
+// desktop: a HIDDEN page's timers collapse to one wake per minute after
+// five minutes hidden, on top of the budgeted throttling the lifecycle's
+// first tier applies per tab. Between the two, an unprotected idle
+// background tab spends essentially no CPU. Active tabs are never
+// affected — this only ever touches hidden pages.
+app.commandLine.appendSwitch('enable-features', 'IntensiveWakeUpThrottling');
 
 // Windows-only renderer/compositor interaction flag (shipped by VS Code):
 // Chromium's native occlusion tracker can misjudge covered Electron
@@ -80,8 +99,45 @@ const NAV_ROW_HEIGHT = 40;
 const BOOKMARKS_BAR_HEIGHT = 32;
 const MIN_WIDTH = 480;
 const MIN_HEIGHT = 360;
-const MEMORY_SAVER_IDLE_MS = 20 * 60 * 1000; // discard a background tab after this long unused
-const MEMORY_SAVER_SWEEP_MS = 60 * 1000; // how often to check
+// Tiered tab lifecycle (Memory Saver). Three escalating tiers, swept every
+// LIFECYCLE_SWEEP_MS, all gated by settings.memorySaverEnabled:
+//   1. THROTTLE — after THROTTLE_AFTER_MS hidden, Chromium's own background
+//      throttling is enabled on the tab: timers collapse to a budgeted wake
+//      rate and the (unpainted) animation pipeline stops. Full speed stays
+//      for the protected set below.
+//   2. FREEZE — after settings.freezeDelayMin minutes hidden, a tab with
+//      NO live media/websocket is frozen through the DevTools protocol
+//      (Page.setWebLifecycleState 'frozen'): JavaScript pauses, the DOM,
+//      typed values and the whole heap stay in RAM, and returning to the
+//      tab resumes it instantly — no reload, no lost state.
+//   3. DISCARD — the old Memory Saver behavior (renderer killed, tab
+//      reloads on revisit) happens ONLY under real pressure: system free
+//      RAM under settings.discardRamMB, or frozen-tab count above
+//      settings.frozenTabCap. A discarded tab's last snapshot (scroll +
+//      form values, captured on visibilitychange) is restored after the
+//      reload.
+// Protected everywhere — never throttled, frozen or discarded: the active
+// tab, pinned tabs, anything currently audible, a page using WebRTC, a page
+// the user typed into (form-dirty), a tab still loading or showing DevTools,
+// and every host in settings.neverDiscardSites.
+const LIFECYCLE_SWEEP_MS = 15 * 1000;
+const THROTTLE_AFTER_MS = 30 * 1000;
+// Absolute RAM floor: even with a higher user threshold, discards never
+// stop trying to relieve pressure below this point (burst-limited, see
+// DISCARD_BURST_MAX — freed memory reports back asynchronously, so one
+// sweep must never empty the whole window).
+const DISCARD_BURST_MAX = 6;
+// Cap on a tab's in-memory form/scroll snapshot (JSON bytes) — a pathological
+// page (ten thousand filled fields) must not turn the snapshot itself into
+// the memory problem it is meant to solve.
+const PAGE_STATE_MAX_BYTES = 64 * 1024;
+// Hover-card thumbnails are small JPEGs; this prefix turns the raw bytes
+// into something an <img> can render directly.
+const PREVIEW_DATA_URL_PREFIX = 'data:image/jpeg;base64,';
+// Archived tabs ("deep parking"): user-parked tabs keep only their URL,
+// title, favicon, pinned flag and snapshot in archived-tabs.json — no
+// renderer, no view, no RAM.
+const ARCHIVED_MAX = 100;
 const HISTORY_MAX = 5000; // real ceiling on long-session memory/disk growth, not unbounded accumulation
 const DOWNLOADS_MAX = 500;
 // Spinner hard cap. A page can keep a hung sub-resource (a black-holed ad
@@ -378,7 +434,7 @@ let settings = Object.assign(
   // login form while the fields are still empty (see autoFillForTab). Both
   // switches must be on: savePasswords gates capturing/prompting, this one
   // gates the silent fill.
-  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [] },
+  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 1024, frozenTabCap: 12, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [] },
   loadJSON('settings.json', {})
 );
 
@@ -996,6 +1052,10 @@ function serializeState(st) {
         // the main state consistent even if a stale value ever survived.
         group: tab.pinned ? null : (tab.group || null),
         discarded: !tab.view,
+        // Frozen (Memory Saver tier 2): JS paused, DOM kept in RAM. The
+        // overlay uses this to label the context menu ("Resume tab") and
+        // to dim the chip so parked tabs are recognizable at a glance.
+        frozen: !!tab.frozen,
         canGoBack: wc ? stats.canGoBack : false,
         canGoForward: wc ? stats.canGoForward : false,
         bookmarked: bookmarkUrls.has(tab.url),
@@ -1540,17 +1600,19 @@ function createTabView(st) {
       // on the default (persistent) session. undefined = default session.
       partition: st.priv ? PRIVATE_PARTITION : undefined,
       // Page-load speed, renderer side:
-      //   - backgroundThrottling false lets a tab load and run at full
-      //     speed while it is NOT the visible tab (background opens,
-      //     startup restore) — a page finishes loading before the user
-      //     clicks to it. Memory Saver still discards long-idle tabs, so
-      //     the CPU cost stays bounded.
       //   - v8CacheOptions 'bypassHeatCheckAndEagerCompile' makes V8
       //     compile-and-cache page script eagerly instead of relying on
       //     the usual heuristics, so a site's JavaScript is cached code on
       //     its second and every later visit instead of being re-parsed
       //     from scratch — a direct, repeat-visit load-time win.
-      backgroundThrottling: false,
+      //   - backgroundThrottling starts ALLOWED: Chromium's own background
+      //     throttling is the tab lifecycle's first tier. The policy in
+      //     setTabThrottled lifts it (false) for every tab that deserves
+      //     full speed — the active tab, anything loading, anything audible
+      //     and any page the user typed into — so background opens still
+      //     finish loading before the user clicks to them, while a settled
+      //     hidden tab stops burning CPU on timers and animations.
+      backgroundThrottling: true,
       v8CacheOptions: 'bypassHeatCheckAndEagerCompile'
     }
   });
@@ -1590,6 +1652,9 @@ function attachTabListeners(st, id, tab) {
     tab.loadingTimer = setTimeout(() => {
       tab.loadingTimer = null;
       tab.loading = true;
+      // A loading tab is never throttled — background opens finish loading
+      // at full speed (the lifecycle tier takes over once settled).
+      applyTabThrottle(st, id, tab);
       // Hard cap (see SPINNER_MAX_MS): a hung sub-resource keeps the
       // session's loading state true indefinitely, so the spinner is
       // force-cleared instead of being left on.
@@ -1617,6 +1682,9 @@ function attachTabListeners(st, id, tab) {
       if (!tab.loading) return;
     }
     tab.loading = false;
+    // Load finished — the loading exception in the throttle policy ends
+    // here; a hidden tab now starts its 30s countdown to tier 1.
+    applyTabThrottle(st, id, tab);
     pushState(st);
   });
 
@@ -1645,6 +1713,20 @@ function attachTabListeners(st, id, tab) {
     trackTabAdSite(wc, navUrl);
     tab.favicon = null;
     tab.statsDirty = true; // canGoBack/canGoForward change on every navigation
+    // A new document invalidates every lifecycle fact about the old one:
+    // the typed-into protection and the live-connection counters described
+    // a page that is gone now. The scroll+form snapshot is the exception —
+    // when a restore is PENDING (this navigation IS the revive/restore
+    // load), clearing it here would throw the snapshot away one moment
+    // before the replay runs. nav:go clears a pending restore explicitly
+    // when the user steers a reviving tab somewhere else.
+    tab.formDirty = false;
+    tab._liveFlags = null;
+    // A clean committed navigation proves the renderer is healthy again —
+    // the one-shot silent crash-revive is allowed to arm for the NEXT
+    // crash instead of staying spent forever.
+    tab._crashReloaded = false;
+    if (!tab.needsRestore) tab.pageState = null;
     // The per-site website theme rides every main-frame navigation: the
     // recorded mode for this origin is (re)asserted on the tab's own
     // protocol client before the first paint of the new document.
@@ -1707,9 +1789,13 @@ function attachTabListeners(st, id, tab) {
     pushState(st);
   });
 
-  // Drives the tab-strip mute/speaker indicator.
-  wc.on('media-started-playing', () => { tab.statsDirty = true; pushState(st); });
-  wc.on('media-paused', () => { tab.statsDirty = true; pushState(st); });
+  // Drives the tab-strip mute/speaker indicator. Media also changes the
+  // throttle tier: an audible tab is untouchable, a just-muted one isn't.
+  wc.on('media-started-playing', () => { tab.statsDirty = true; applyTabThrottle(st, id, tab); pushState(st); });
+  wc.on('media-paused', () => { tab.statsDirty = true; applyTabThrottle(st, id, tab); pushState(st); });
+  // The authoritative audible signal (covers muted-by-page elements too):
+  // re-run the throttle policy whenever it flips.
+  wc.on('audio-state-changed', () => { tab.statsDirty = true; applyTabThrottle(st, id, tab); });
   wc.on('page-favicon-updated', (_e, favicons) => {
     tab.favicon = (favicons && favicons[0]) || null;
     // Feed the favicon cache (the Passwords page rows read it) and let a
@@ -1735,6 +1821,9 @@ function attachTabListeners(st, id, tab) {
   // moment DevTools closes.
   wc.on('devtools-opened', () => {
     try { if (wc.debugger.isAttached()) wc.debugger.detach(); } catch (e) { /* already gone */ }
+    // If the detached client was the freeze tier's, the FROZEN state itself
+    // persists in the renderer — unfreezeTab re-attaches when it resumes.
+    tab._lifeDebug = false;
   });
   wc.on('devtools-closed', () => { applyTabPolicies(tab); });
 
@@ -1792,6 +1881,28 @@ function attachTabListeners(st, id, tab) {
   // renderer and gives the user a working Reload button.
   wc.on('render-process-gone', (_e, details) => {
     if (!details || details.reason === 'clean-exit') return;
+    // A frozen tab whose renderer was killed by the system (the OOM killer
+    // beat the discard tier to it) must not come back marked frozen — the
+    // next view starts fresh.
+    tab.frozen = false;
+    tab._lifeDebug = false;
+    // A tab that was JUST parked or is mid freeze-recovery relaunches
+    // silently: it had a live frame moments ago, so "Aw, Snap!" would be
+    // pure noise — reload the real URL from cache, replay the snapshot,
+    // exactly the road a discarded tab takes. Only a SECOND crash in a
+    // row falls through to the error page, so a genuinely poisoned page
+    // is still surfaced.
+    const recent = Date.now() - (tab._lifeResumeAt || 0) < 15000;
+    if ((recent || st.activeId === id) && !tab._crashReloaded && tab.view && !tab.view.webContents.isDestroyed()) {
+      tab._crashReloaded = true;
+      if (tab.pageState) tab.needsRestore = true;
+      try {
+        tab.view.webContents.reload();
+        tab.view.webContents.once('did-finish-load', () => restorePageState(st, id));
+      } catch (e) { /* gone for good — nothing left to load into */ }
+      pushState(st);
+      return;
+    }
     // A crash page's Go back is only meaningful if the user came from a
     // DIFFERENT page — going "back" to the page that just crashed would be
     // indistinguishable from Reload, so that case gets no button.
@@ -1800,6 +1911,10 @@ function attachTabListeners(st, id, tab) {
   });
 
   wc.on('dom-ready', () => {
+    // The lifecycle's live-connection tracker rides every document: wraps
+    // WebSocket/EventSource/RTCPeerConnection/getUserMedia so the freeze
+    // tier can tell a chat page from a static one.
+    wc.executeJavaScript(LIFE_TRACKER_SCRIPT, true).catch(() => {});
     // Cosmetic hiding follows the same per-site policy as the network
     // blocklist: a site the user allowed ads on keeps its own markup.
     if (settings.adBlockEnabled) {
@@ -1929,7 +2044,16 @@ function createTab(st, url, opts) {
     // navigations never set it). Error pages use it as their "Go back"
     // target — see goBackInTab / showTabError.
     lastGoodUrl: null,
-    lastActiveAt: Date.now()
+    lastActiveAt: Date.now(),
+    // Tiered lifecycle state (see the tiered tab lifecycle section):
+    formDirty: false,       // the user typed into this page — untouchable until the next navigation
+    frozen: false,          // tier 2: JS paused, DOM/heap kept in RAM
+    pageState: null,        // last scroll+form snapshot (captured on visibilitychange / pre-discard)
+    needsRestore: false,    // the view was rebuilt — play the snapshot back after the reload
+    everVisible: false,     // the tab has actually been on screen at least once
+    _throttled: false,      // tier 1 currently applied
+    _liveFlags: null,       // ws/rtc counters from the page (null = not measured yet)
+    _lifeDebug: false       // this tab's protocol client is held by the freeze tier
   };
   st.tabs.set(id, tab);
 
@@ -1939,7 +2063,9 @@ function createTab(st, url, opts) {
   st.win.contentView.addChildView(view, 0);
 
   attachTabListeners(st, id, tab);
-  view.webContents.loadURL(normalizeUrl(initialUrl));
+  view.webContents.loadURL(normalizeUrl(initialUrl))
+    .then(() => restorePageState(st, id))
+    .catch(() => { /* error page or aborted load — nothing to restore into */ });
 
   if (opts && opts.background) {
     // Background open (middle-click / Ctrl+click on a bookmark chip): the
@@ -1956,14 +2082,515 @@ function createTab(st, url, opts) {
   return id;
 }
 
-// Memory Saver: frees a background tab's actual browsing process/view while
-// keeping its title, URL, and position in the tab strip — Chrome calls this
-// tab discarding. Never touches the active tab, a pinned tab, or one that's
-// currently playing audio.
-function discardTab(st, id) {
+// ---------------- tiered tab lifecycle (Memory Saver) ----------------
+//
+// Three escalating tiers, all gated by settings.memorySaverEnabled:
+//   1. THROTTLE  (after 30s hidden) — Chromium's own background throttling
+//      is (re)allowed on the tab: timers collapse to a budgeted wake rate
+//      and the never-painted animation pipeline stops. This tier replaces
+//      the old all-or-nothing --disable-background-timer-throttling switch,
+//      which left idle background tabs burning CPU forever.
+//   2. FREEZE    (after settings.freezeDelayMin minutes hidden, no live
+//      media/websocket) — the page's JavaScript is paused through the
+//      DevTools protocol (Page.setWebLifecycleState 'frozen'); the DOM,
+//      the typed values and the whole heap stay in RAM, so returning to
+//      the tab resumes it instantly — no reload, nothing lost.
+//   3. DISCARD   (only under pressure) — the old Memory Saver behavior:
+//      the renderer is killed and the tab reloads on revisit. Fires only
+//      when system free RAM drops under settings.discardRamMB or when the
+//      frozen-tab count exceeds settings.frozenTabCap — never just because
+//      a tab sat in the background.
+// Protected in EVERY tier (never throttled, frozen or discarded): the
+// active tab, pinned tabs, anything currently audible, a page using
+// WebRTC, a page the user typed into (form-dirty), a tab still loading,
+// a tab showing DevTools, and every host in settings.neverDiscardSites.
+//
+// Scroll + form snapshots are captured on VISIBILITYCHANGE — the moment
+// Chromium itself recommends for persisting page state — not on
+// beforeunload, which pages can block or skip and which never runs when a
+// renderer is killed outright. The snapshot is what a discarded tab gets
+// back (scroll position + field values) after its forced reload.
+
+// Injected into the page's MAIN world: counts connections that make a tab
+// "too alive to freeze". WebSockets / EventSources / RTCPeerConnections
+// and getUserMedia/getDisplayMedia calls are wrapped so a chat client or
+// a call page reports itself. Runs at dom-ready (and on demand before the
+// freeze decision, for pages that wired their sockets during parse).
+const LIFE_TRACKER_SCRIPT = `(function () {
+  try {
+    var live = window.__dbLive = window.__dbLive || { ws: 0, rtc: 0 };
+    if (window.__dbLiveWired) return;
+    window.__dbLiveWired = true;
+    function wrap(Ctor, key) {
+      if (typeof Ctor !== 'function') return Ctor;
+      var Native = function () {
+        try { live[key]++; } catch (e) {}
+        return Reflect.construct(Ctor, arguments, Native);
+      };
+      Object.setPrototypeOf(Native, Ctor);
+      Native.prototype = Ctor.prototype;
+      return Native;
+    }
+    try { window.WebSocket = wrap(window.WebSocket, 'ws'); } catch (e) {}
+    try { window.EventSource = wrap(window.EventSource, 'ws'); } catch (e) {}
+    try { window.RTCPeerConnection = wrap(window.RTCPeerConnection, 'rtc'); } catch (e) {}
+    try {
+      var md = navigator.mediaDevices;
+      if (md) {
+        if (typeof md.getUserMedia === 'function') {
+          var og = md.getUserMedia.bind(md);
+          md.getUserMedia = function () { try { live.rtc++; } catch (e) {} return og.apply(null, arguments); };
+        }
+        if (typeof md.getDisplayMedia === 'function') {
+          var od = md.getDisplayMedia.bind(md);
+          md.getDisplayMedia = function () { try { live.rtc++; } catch (e) {} return od.apply(null, arguments); };
+        }
+      }
+    } catch (e) {}
+  } catch (e) {}
+})();`;
+
+// The state collector: scroll positions (the document plus every real
+// overflow container) and non-password field values, matched by index into
+// the same querySelectorAll order the restore script walks. Returns a JSON
+// string so main.js can size-check it before keeping it.
+const LIFE_SNAPSHOT_SCRIPT = `(function () {
+  try {
+    function scrollers() {
+      var out = [];
+      var de = document.scrollingElement || document.documentElement;
+      if (de && (de.scrollTop > 0 || de.scrollLeft > 0)) out.push({ t: de.scrollTop, l: de.scrollLeft, win: true });
+      var all = document.querySelectorAll('*');
+      var n = Math.min(all.length, 4000);
+      for (var i = 0; i < n && out.length < 12; i++) {
+        var el = all[i];
+        if (el === de) continue;
+        if (el.scrollHeight - el.clientHeight < 60 && el.scrollWidth - el.clientWidth < 60) continue;
+        var oy = '', ox = '';
+        try { var cs = getComputedStyle(el); oy = cs.overflowY; ox = cs.overflowX; } catch (e) {}
+        if (!/^(auto|scroll)$/.test(oy) && !/^(auto|scroll)$/.test(ox)) continue;
+        if (el.scrollTop > 0 || el.scrollLeft > 0) out.push({ t: el.scrollTop, l: el.scrollLeft });
+      }
+      return out;
+    }
+    function fields() {
+      var out = [];
+      var els = document.querySelectorAll('input, textarea, select');
+      var n = Math.min(els.length, 400);
+      for (var i = 0; i < n; i++) {
+        var el = els[i];
+        var t = el.type;
+        if (t === 'password' || t === 'file' || t === 'hidden') continue;
+        var v;
+        if (el.tagName === 'SELECT') { if (el.selectedIndex <= 0) continue; v = { si: el.selectedIndex }; }
+        else if (t === 'checkbox' || t === 'radio') { if (!el.checked) continue; v = { c: true }; }
+        else { v = el.value; if (!v) continue; }
+        out.push({ i: i, v: v });
+      }
+      return out;
+    }
+    return JSON.stringify({ y: window.scrollY, x: window.scrollX, f: fields(), s: scrollers() });
+  } catch (e) { return 'null'; }
+})();`;
+
+// The restore half of the collector. __PAYLOAD__ is replaced with the
+// snapshot JSON (JSON is a JavaScript expression, so embedding it directly
+// is safe). Password fields are skipped on BOTH sides — a snapshot never
+// stores or re-types a credential.
+const LIFE_RESTORE_SCRIPT_PREFIX = `(function (snap) {
+  try {
+    if (!snap) return;
+    window.scrollTo(snap.x || 0, snap.y || 0);
+    var els = document.querySelectorAll('input, textarea, select');
+    (snap.f || []).forEach(function (rec) {
+      var el = els[rec.i];
+      if (!el) return;
+      var t = el.type;
+      if (t === 'password' || t === 'file' || t === 'hidden') return;
+      try {
+        if (el.tagName === 'SELECT') { el.selectedIndex = rec.v.si; }
+        else if (t === 'checkbox' || t === 'radio') { el.checked = rec.v.c; }
+        else { el.value = rec.v; }
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      } catch (e) {}
+    });
+    setTimeout(function () {
+      try {
+        var marks = (snap.s || []).filter(function (m) { return m.win; });
+        if (marks.length) {
+          var de = document.scrollingElement || document.documentElement;
+          if (de) { de.scrollTop = marks[0].t; de.scrollLeft = marks[0].l; }
+        }
+        var rest = (snap.s || []).filter(function (m) { return !m.win; });
+        if (rest.length) {
+          var found = [];
+          var all = document.querySelectorAll('*');
+          for (var i = 0; i < all.length && found.length < rest.length; i++) {
+            var el = all[i];
+            if (el.scrollHeight - el.clientHeight < 60 && el.scrollWidth - el.clientWidth < 60) continue;
+            var oy = '', ox = '';
+            try { var cs = getComputedStyle(el); oy = cs.overflowY; ox = cs.overflowX; } catch (e) {}
+            if (!/^(auto|scroll)$/.test(oy) && !/^(auto|scroll)$/.test(ox)) continue;
+            found.push(el);
+          }
+          rest.forEach(function (m, k) { var el = found[k]; if (el) { el.scrollTop = m.t; el.scrollLeft = m.l; } });
+        }
+      } catch (e) {}
+    }, 150);
+  } catch (e) {}
+})(__PAYLOAD__);`;
+
+function storePageState(tab, jsonStr) {
+  if (typeof jsonStr !== 'string' || jsonStr === 'null') { tab.pageState = null; return; }
+  if (jsonStr.length > PAGE_STATE_MAX_BYTES) return; // pathological page — skip, reload stays plain
+  try { tab.pageState = JSON.parse(jsonStr); } catch (e) { tab.pageState = null; }
+}
+
+function hiddenFor(tab) { return Date.now() - (tab.lastActiveAt || 0); }
+
+function freezeDelayMs() {
+  const m = Number(settings.freezeDelayMin);
+  return (m >= 1 && m <= 60 ? m : 3) * 60 * 1000;
+}
+
+function tabAudible(tab) {
+  if (!tab.view || tab.view.webContents.isDestroyed()) return false;
+  return safeCall(() => tab.view.webContents.isCurrentlyAudible(), false);
+}
+
+// A page the user typed into is untouchable until the next real
+// navigation clears the flag (tab-preload.js sends page:form-dirty on the
+// first input/change event it sees).
+function tabFormDirty(tab) { return tab.formDirty === true; }
+
+function tabLive(tab) {
+  return !!(tab._liveFlags && (tab._liveFlags.ws > 0 || tab._liveFlags.rtc > 0));
+}
+
+function tabWhitelisted(tab) {
+  const list = String(settings.neverDiscardSites || '').split(/[\s,;]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (!list.length) return false;
+  let host = '';
+  try { host = new URL(tab.url || '').hostname.toLowerCase(); } catch (e) { return false; }
+  return list.some((pat) => host === pat || host.endsWith('.' + pat));
+}
+
+// Tier 1 policy: does this tab deserve to be background-throttled right
+// now? Anything protected stays at full speed; a minimized window's active
+// tab throttles too (nothing visible can consume it) unless it is playing
+// audio. The result is cached on the tab so the 15s sweep only touches the
+// WebContents binding when the answer actually changes.
+function wantsThrottle(st, id, tab) {
+  if (settings.memorySaverEnabled !== true) return false;
+  if (!winAlive(st)) return false;
+  if (!tab.view || tab.view.webContents.isDestroyed()) return false;
+  if (tab.loading) return false;
+  if (tabAudible(tab)) return false;
+  if (tabFormDirty(tab)) return false;
+  // Pinned tabs outrank even the active-tab rule: a pinned tab is protected
+  // in every tier, including when its window sits minimized.
+  if (tab.pinned) return false;
+  if (id === st.activeId) return st.win.isMinimized();
+  if (tabWhitelisted(tab)) return false;
+  return hiddenFor(tab) >= THROTTLE_AFTER_MS;
+}
+
+function setTabThrottled(st, id, tab, want) {
+  want = !!want;
+  if (tab._throttled === want) return;
+  tab._throttled = want;
+  if (!tab.view || tab.view.webContents.isDestroyed()) return;
+  try { tab.view.webContents.setBackgroundThrottling(want); } catch (e) { /* destroyed mid-call */ }
+}
+
+function applyTabThrottle(st, id, tab) {
+  setTabThrottled(st, id, tab, wantsThrottle(st, id, tab));
+}
+
+function applyThrottleAll(st) {
+  for (const [id, tab] of st.tabs) applyTabThrottle(st, id, tab);
+}
+
+// Tier 2. One DevTools protocol client per WebContents — the same rule the
+// per-site theme/no-picture policies live under (applyTabPolicies). While a
+// tab is frozen its policies lapse (a frozen page never repaints), and they
+// re-assert themselves on unfreeze. A frozen tab survives being moved
+// between windows and being discarded (the view is destroyed either way).
+function freezeTab(st, id, tab) {
+  if (settings.memorySaverEnabled !== true || tab.frozen) return false;
+  if (!tab.view || tab.view.webContents.isDestroyed()) return false;
+  const wc = tab.view.webContents;
+  if (safeCall(() => wc.isDevToolsOpened(), false)) return false;
+  const dbg = wc.debugger;
+  try {
+    if (dbg.isAttached()) dbg.detach(); // theme/no-picture client yields for the freeze
+    dbg.attach('1.3');
+  } catch (e) { return false; }
+  tab._lifeDebug = true;
+  tab.frozen = true;
+  dbg.sendCommand('Page.enable').catch(() => {});
+  dbg.sendCommand('Page.setWebLifecycleState', { state: 'frozen' }).catch(() => {
+    // The attach raced a teardown or the renderer refused — leave the tab
+    // running rather than stuck.
+    tab.frozen = false;
+    tab._lifeDebug = false;
+    try { dbg.detach(); } catch (e) { /* already gone */ }
+  });
+  return true;
+}
+
+function unfreezeTab(st, id) {
+  const tab = st.tabs.get(id);
+  if (!tab || !tab.frozen) return;
+  tab.frozen = false;
+  // When this resume happened — the recovery net and the crash handler
+  // only ever cover a tab that was parked VERY recently, so a genuine
+  // crash days later still gets the ordinary error page.
+  tab._lifeResumeAt = Date.now();
+  const wc = tab.view && !tab.view.webContents.isDestroyed() ? tab.view.webContents : null;
+  if (!wc) { tab._lifeDebug = false; return; }
+  if (tab._lifeDebug) {
+    const dbg = wc.debugger;
+    const resume = () => {
+      dbg.sendCommand('Page.setWebLifecycleState', { state: 'active' })
+        .catch(() => { try { wc.reload(); } catch (e) { /* gone */ } })
+        .then(() => {
+          try { dbg.detach(); } catch (e) { /* already gone */ }
+          // The resume lands while the view is still 0x0/hidden (unfreeze
+          // runs before layout()); force the compositor to drop whatever
+          // it cached during the freeze so the first shown frame is real.
+          try { wc.invalidate(); } catch (e) { /* gone */ }
+          // Policies re-attach AFTER the freeze client is really gone —
+          // sent earlier they would ride the freeze session and vanish
+          // with its detach.
+          applyTabPolicies(tab);
+          armFrozenRecovery(st, id);
+        });
+    };
+    try {
+      if (!dbg.isAttached()) dbg.attach('1.3');
+      resume();
+    } catch (e) {
+      // DevTools owns the protocol client — the only way back to a live
+      // page is a fresh document, which drops the frozen state with it.
+      try { wc.reload(); } catch (e2) { /* gone */ }
+      applyTabPolicies(tab);
+      armFrozenRecovery(st, id);
+    }
+    tab._lifeDebug = false;
+  } else {
+    // No freeze client was attached (DevTools snatched it mid-freeze) —
+    // the frozen STATE may still sit in the renderer, so the recovery net
+    // below is what gets the page back if the state lingers.
+    applyTabPolicies(tab);
+    armFrozenRecovery(st, id);
+  }
+}
+
+// ---- freeze-reliability net ---------------------------------------------
+//
+// CDP 'frozen' is normally symmetric ('active' resumes it), but a renderer
+// frozen while its view sat at zero size can WEDGE: JavaScript stays parked
+// and the compositor never paints again, no matter how often the tab is
+// clicked — the exact "blank forever" report. No protocol call can tell a
+// wedged renderer from a healthy one, so after every resume we ASK the
+// page. Three steps, escalating:
+//   armFrozenRecovery — ping ~1s after the resume. Answered → healthy, done.
+//   reassertActive    — one more protocol 'active' (a resume sent while the
+//                       page was still hidden can be eaten) + invalidate.
+//   recoverFrozenTab  — still silent → reload from cache with the scroll+
+//                       form snapshot replayed, like a discarded tab. If
+//                       even THAT cannot start, crash the renderer on
+//                       purpose: render-process-gone relaunches it fresh.
+
+// One more 'active' over the protocol + a compositor invalidate. Attaches
+// only if no client sits on the webContents; if one does (the per-site
+// policy client), it rides that session and LEAVES it attached.
+function reassertActive(wc, tab) {
+  if (!wc || wc.isDestroyed()) return;
+  const dbg = wc.debugger;
+  let owned = false;
+  try {
+    owned = !dbg.isAttached();
+    if (owned) dbg.attach('1.3');
+    dbg.sendCommand('Page.enable').catch(() => {});
+    dbg.sendCommand('Page.setWebLifecycleState', { state: 'active' })
+      .catch(() => {})
+      .then(() => {
+        try { wc.invalidate(); } catch (e) { /* gone */ }
+        if (owned) { try { dbg.detach(); } catch (e) { /* already gone */ } }
+      });
+  } catch (e) { /* client busy — recoverFrozenTab is the next rung */ }
+}
+
+// Ask a tab whether its JavaScript actually runs. Resolves true (answered),
+// false (renderer refused — treat as dead) or 'timeout' (no answer — the
+// frozen state is still parked in there).
+function pingPage(wc, ms) {
+  return Promise.race([
+    wc.executeJavaScript('1', true).then(() => true, () => false),
+    new Promise((res) => setTimeout(() => res('timeout'), ms))
+  ]);
+}
+
+function armFrozenRecovery(st, id) {
+  const tab = st.tabs.get(id);
+  if (!tab) return;
+  if (tab._recoveryTimer) clearTimeout(tab._recoveryTimer);
+  tab._recoveryTimer = setTimeout(() => {
+    tab._recoveryTimer = null;
+    const t = st.tabs.get(id);
+    if (!t || t.frozen || !t.view || t.view.webContents.isDestroyed()) return;
+    // A page that is still loading will answer when it settles — retry
+    // once it is done rather than reloading something mid-flight.
+    if (t.loading) { armFrozenRecovery(st, id); return; }
+    const wc = t.view.webContents;
+    pingPage(wc, 1500).then((r) => {
+      if (r === true) return; // healthy — instant resume worked
+      const t2 = st.tabs.get(id);
+      if (!t2 || !t2.view || t2.view.webContents.isDestroyed() || t2.loading) return;
+      reassertActive(t2.view.webContents, t2);
+      setTimeout(() => {
+        const t3 = st.tabs.get(id);
+        if (!t3 || !t3.view || t3.view.webContents.isDestroyed() || t3.loading || t3.frozen) return;
+        pingPage(t3.view.webContents, 1200).then((r2) => {
+          if (r2 === true) return; // the nudge did it
+          const t4 = st.tabs.get(id);
+          if (t4 && t4.view && !t4.view.webContents.isDestroyed() && !t4.loading && !t4.frozen) {
+            recoverFrozenTab(st, id, t4);
+          }
+        });
+      }, 350);
+    });
+  }, 1000);
+}
+
+// The last rung: a fresh document from cache, with the snapshot (captured
+// when the tab went hidden, or right before a manual memory save) replayed
+// once it lands. This is what a discarded tab already gets — a wedged
+// frozen page just takes the same road automatically.
+function recoverFrozenTab(st, id, tab) {
+  const wc = tab.view && !tab.view.webContents.isDestroyed() ? tab.view.webContents : null;
+  if (!wc) return;
+  tab.frozen = false;
+  tab._lifeDebug = false;
+  tab._throttled = false;
+  try { if (wc.debugger.isAttached()) wc.debugger.detach(); } catch (e) { /* already gone */ }
+  if (tab.pageState) tab.needsRestore = true;
+  try {
+    wc.reload();
+    wc.once('did-finish-load', () => restorePageState(st, id));
+  } catch (e) { /* gone — forceFreshRenderer handles the relaunch */ }
+  // Belt and braces: if the renderer is wedged BELOW the scheduler level,
+  // the navigation itself never starts — a reload command goes in and
+  // nothing comes back. Give it a moment; a page that is neither loading
+  // nor answering by then gets its whole view torn down and rebuilt, the
+  // same discard→revive cycle the pressure tier uses (the browser process
+  // kills a child renderer no matter how wedged its main thread is).
+  setTimeout(() => {
+    const t2 = st.tabs.get(id);
+    if (!t2 || !t2.view || t2.view.webContents.isDestroyed()) return;
+    if (t2.loading || t2.frozen) return;
+    pingPage(t2.view.webContents, 1500).then((r) => {
+      if (r === true) return;
+      const t3 = st.tabs.get(id);
+      if (t3 && t3.view && !t3.view.webContents.isDestroyed() && !t3.loading && !t3.frozen) {
+        forceFreshRenderer(st, id);
+      }
+    });
+  }, 5000);
+}
+
+// Nuclear option for a page whose renderer is wedged so hard that even a
+// reload command cannot get through: destroy the view (the renderer dies
+// with it, unconditionally) and build a fresh one that loads from cache.
+// The scroll+form snapshot replays, so from the user's side this is the
+// same "brief reload" a discarded tab gets — just automatic.
+function forceFreshRenderer(st, id) {
+  const t = st.tabs.get(id);
+  if (!t || !t.view || !winAlive(st)) return;
+  const wc = t.view.webContents;
+  if (t.loadingTimer) { clearTimeout(t.loadingTimer); t.loadingTimer = null; }
+  if (t.loadingCapTimer) { clearTimeout(t.loadingCapTimer); t.loadingCapTimer = null; }
+  if (st.pwPrompt && st.pwPrompt.tabId === id) { st.pwPrompt = null; syncPwPrompt(st); }
+  retirePermissionPrompts(st, id, null);
+  st.win.contentView.removeChildView(t.view);
+  if (!wc.isDestroyed()) wc.close();
+  t.view = null;
+  t.loading = false;
+  t.frozen = false;
+  t._lifeDebug = false;
+  t._throttled = false;
+  t.needsRestore = !!t.pageState;
+  t._crashReloaded = true; // a crash DURING the fresh load must fall to the error page, not loop
+  reviveTab(st, id);
+  if (id === st.activeId) layout(st);
+  pushState(st);
+}
+
+// Any main-process path that is about to drive a tab (navigate, zoom,
+// find, reload, back/forward) resumes it first — a frozen page cannot run
+// the command you are about to send it.
+function ensureTabRunning(st, id) {
+  const tab = st.tabs.get(id);
+  if (!tab) return;
+  if (tab.frozen) unfreezeTab(st, id);
+  setTabThrottled(st, id, tab, false);
+}
+
+// Ask the page for its live-connection counters. null means "not wired
+// yet" (the tracker script only exists after dom-ready); the freeze tier
+// measures before it freezes so a chat page that opened its socket during
+// parse is never paused mid-conversation.
+function pollLiveFlags(tab) {
+  const wc = tab.view && !tab.view.webContents.isDestroyed() ? tab.view.webContents : null;
+  if (!wc) return Promise.resolve(null);
+  return wc.executeJavaScript('window.__dbLive ? JSON.stringify({ ws: window.__dbLive.ws, rtc: window.__dbLive.rtc }) : null', true)
+    .then((s) => {
+      if (typeof s === 'string') {
+        try { tab._liveFlags = JSON.parse(s); } catch (e) { tab._liveFlags = null; }
+      } else {
+        tab._liveFlags = null;
+      }
+      return tab._liveFlags;
+    })
+    .catch(() => { tab._liveFlags = null; return null; });
+}
+
+// Tier 3: frees a background tab's actual browsing process/view while
+// keeping its title, URL, and position in the tab strip — Chrome calls
+// this tab discarding. Before the renderer dies, a last-chance snapshot is
+// taken (the visibilitychange capture usually already exists; a tab that
+// was BORN hidden — middle-click opens, startup restore — never fired it).
+// A frozen page cannot run the collector, but a frozen page was hidden,
+// and hidden pages already snapshotted.
+async function discardTab(st, id) {
   const tab = st.tabs.get(id);
   if (!tab || !tab.view || tab.pinned || id === st.activeId) return;
-  if (safeCall(() => tab.view.webContents.isCurrentlyAudible(), false)) return;
+  if (tabAudible(tab)) return;
+
+  const wc = tab.view.webContents;
+  if (!wc.isDestroyed()) {
+    if (tab.frozen) unfreezeTab(st, id);
+    // ALWAYS capture fresh, not only when no snapshot exists: a born-hidden
+    // tab's early visibilitychange can leave an EMPTY snapshot behind, and
+    // the live page is strictly the better source. A frozen page cannot run
+    // the collector — it keeps the snapshot it made when it went hidden.
+    if (!tab.frozen && !tab.loading && !safeCall(() => wc.isDevToolsOpened(), false)) {
+      try {
+        const snap = await Promise.race([
+          wc.executeJavaScript(LIFE_SNAPSHOT_SCRIPT, true),
+          new Promise((res) => setTimeout(() => res(null), 1200))
+        ]);
+        storePageState(tab, snap);
+      } catch (e) { /* renderer gone or wedged — reload without restore */ }
+    }
+    // The snapshot round-trip is async — the user may have clicked the tab
+    // while it ran. Re-check every precondition before killing anything.
+    if (id === st.activeId) { applyTabThrottle(st, id, tab); return; }
+    if (!tab.view || tab.view.webContents.isDestroyed() || tabAudible(tab)) return;
+  }
 
   if (tab.loadingTimer) { clearTimeout(tab.loadingTimer); tab.loadingTimer = null; }
   if (tab.loadingCapTimer) { clearTimeout(tab.loadingCapTimer); tab.loadingCapTimer = null; }
@@ -1971,6 +2598,10 @@ function discardTab(st, id) {
   if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
   tab.view = null;
   tab.loading = false;
+  tab.frozen = false;
+  tab._lifeDebug = false;
+  tab._throttled = false;
+  tab.needsRestore = !!tab.pageState;
   if (st.pwPrompt && st.pwPrompt.tabId === id) { st.pwPrompt = null; syncPwPrompt(st); }
   retirePermissionPrompts(st, id, null);
   pushState(st);
@@ -1978,7 +2609,9 @@ function discardTab(st, id) {
 
 // Gives a discarded tab a fresh view and reloads it. Called automatically
 // the moment the tab becomes active again — from the user's side this is
-// meant to be invisible other than a brief reload.
+// meant to be invisible other than a brief reload. The snapshot captured
+// when the tab went hidden (or was discarded) is restored once the fresh
+// page finishes loading.
 function reviveTab(st, id) {
   const tab = st.tabs.get(id);
   if (!tab || tab.view || !winAlive(st)) return;
@@ -1990,13 +2623,67 @@ function reviveTab(st, id) {
   tab.statsDirty = true;
   st.win.contentView.addChildView(tab.view, 0);
   attachTabListeners(st, id, tab);
-  tab.view.webContents.loadURL(normalizeUrl(tab.url));
+  tab.view.webContents.loadURL(normalizeUrl(tab.url))
+    .then(() => restorePageState(st, id))
+    .catch(() => { /* error page or aborted load — nothing to restore into */ });
+}
+
+// Plays a tab's last snapshot (scroll + form values) back into its fresh
+// document. Used by the discard/revive cycle and by archived-tab restores.
+function restorePageState(st, id) {
+  const tab = st.tabs.get(id);
+  if (!tab || !tab.pageState || !tab.view) return;
+  const wc = tab.view.webContents;
+  if (wc.isDestroyed()) return;
+  try {
+    wc.executeJavaScript(LIFE_RESTORE_SCRIPT_PREFIX.replace('__PAYLOAD__', JSON.stringify(tab.pageState)), true)
+      .catch(() => { /* never break the revive path */ });
+  } catch (e) { /* never break the revive path */ }
+  tab.needsRestore = false;
+  tab.pageState = null; // served its purpose; a later hide takes a fresh one
+}
+
+// Grab a hover-card thumbnail of a tab's CURRENT frame. The view must still
+// have real bounds when this runs — see the call site in setActiveTab. The
+// thumbnail is cached per tab, keyed by URL, so a navigation invalidates it
+// and a discarded tab keeps the last frame it ever showed. Every failure
+// path is silent: a missing thumbnail costs a placeholder, nothing more.
+async function snapshotTabPreview(tab) {
+  if (!tab || !tab.view) return;
+  const wc = tab.view.webContents;
+  if (wc.isDestroyed() || tab.loading) return;
+  const url = tab.url;
+  try {
+    const img = await wc.capturePage();
+    if (!img || img.isEmpty()) return;
+    const jpeg = img.resize({ width: 360, quality: 'good' }).toJPEG(52);
+    if (!jpeg || !jpeg.length) return;
+    tab._preview = { url, data: PREVIEW_DATA_URL_PREFIX + jpeg.toString('base64') };
+  } catch (e) { /* renderer gone or wedged — placeholder it is */ }
 }
 
 function setActiveTab(st, id) {
   const tab = st.tabs.get(id);
   if (!tab) return;
+  // The tab that LOSES focus starts its hidden-idle clock NOW — without
+  // this, a tab the user just left would count as "hidden" for the whole
+  // time it was on screen and hit the throttle/freeze tiers instantly.
+  const prev = st.tabs.get(st.activeId);
+  if (prev && prev !== tab && id !== st.activeId) {
+    prev.lastActiveAt = Date.now();
+    // Last full-size, on-screen moment of the outgoing tab: grab a preview
+    // thumbnail for the tab strip's hover card. This is the ONLY moment a
+    // background tab can be captured from — once the switch lands, layout()
+    // gives its view 0x0 bounds (and capturePage of a zero-sized view
+    // returns an empty image). Fire-and-forget: a lost race (Chromium hands
+    // back nothing after the resize) just leaves the older thumbnail in
+    // place, which is exactly what the hover card should show anyway.
+    snapshotTabPreview(prev);
+  }
   if (!tab.view) reviveTab(st, id);
+  // A frozen tab resumes the moment it becomes visible again — the DOM and
+  // heap were kept in RAM exactly so this return is instant.
+  if (tab.frozen) unfreezeTab(st, id);
   // A collapsed group never hides the ACTIVE tab — the strip would lose the
   // very tab the user is looking at. Paths like closeTab's "activate the
   // neighbor" fallback can land on a tab inside a collapsed block, so the
@@ -2006,31 +2693,139 @@ function setActiveTab(st, id) {
     if (group && group.collapsed) group.collapsed = false;
   }
   tab.lastActiveAt = Date.now();
+  tab.everVisible = true;
   st.activeId = id;
   layout(st);
+  // A tab that JUST unfroze gets one forced repaint now that its view has
+  // real bounds again — the resume commands ran while the view was still
+  // 0x0, and the compositor may hold frames cached from that zero-size
+  // window (the classic "frozen tab comes back blank" frame).
+  if (tab._lifeResumeAt && Date.now() - tab._lifeResumeAt < 5000) {
+    try { tab.view.webContents.invalidate(); } catch (e) { /* gone */ }
+  }
+  applyTabThrottle(st, id, tab);
   syncPwPrompt(st); // the save bar belongs to the active tab — hide/show it on switches
   showNextPermissionPrompt(st); // so does the permission bubble (background requests stay parked)
   pushState(st);
 }
 
-// Chrome calls this "Memory Saver": free the actual browsing process/view
-// behind any tab that's been sitting in the background long enough,
-// without closing the tab itself. Never touches the active tab (checked
-// inside discardTab), a pinned tab, or one currently playing audio.
-// Sweeps every live window — private tabs can be discarded/revived just
-// as safely, since the in-memory partition outlives any single view.
-function startMemorySaver() {
+// The sweep: every LIFECYCLE_SWEEP_MS, walk every window's tabs through the
+// tier ladder. Private tabs take part just as safely — the in-memory
+// partition outlives any single view. With Memory Saver OFF nothing is ever
+// throttled, frozen or discarded (and any frozen tab left over from a
+// settings flip resumes immediately).
+function startTabLifecycle() {
   setInterval(() => {
-    if (!settings.memorySaverEnabled) return;
-    const cutoff = Date.now() - MEMORY_SAVER_IDLE_MS;
+    const saverOn = settings.memorySaverEnabled === true;
     for (const st of windows) {
       for (const [id, tab] of st.tabs) {
-        if (id === st.activeId || tab.pinned || !tab.view) continue;
-        if ((tab.lastActiveAt || 0) > cutoff) continue;
-        discardTab(st, id);
+        if (!saverOn) {
+          if (tab.frozen) unfreezeTab(st, id);
+          setTabThrottled(st, id, tab, false);
+          continue;
+        }
+        lifecycleSweepTab(st, id, tab);
       }
     }
-  }, MEMORY_SAVER_SWEEP_MS);
+    if (saverOn) discardUnderPressure();
+  }, LIFECYCLE_SWEEP_MS);
+}
+
+function lifecycleSweepTab(st, id, tab) {
+  if (!winAlive(st)) return;
+  applyTabThrottle(st, id, tab);
+  if (id === st.activeId) { if (tab.frozen) unfreezeTab(st, id); return; }
+  if (!tab.view || tab.view.webContents.isDestroyed()) return; // already discarded
+  if (tab.frozen) return;
+  if (tab.pinned || tab.loading || tabAudible(tab) || tabFormDirty(tab) || tabWhitelisted(tab)) return;
+  if (hiddenFor(tab) < freezeDelayMs()) return;
+  if (safeCall(() => tab.view.webContents.isDevToolsOpened(), false)) return;
+  // The live-connection flags are measured before freezing — a page whose
+  // sockets were opened during parse only reports itself after the tracker
+  // script ran. null = never measured (wire it now, decide next sweep);
+  // undefined = a poll is already in flight.
+  if (tab._liveFlags === null) {
+    tab._liveFlags = undefined;
+    pollLiveFlags(tab).then((flags) => {
+      if (flags === null && tab.view && !tab.view.webContents.isDestroyed()) {
+        tab.view.webContents.executeJavaScript(LIFE_TRACKER_SCRIPT, true).catch(() => {});
+      }
+    });
+    return;
+  }
+  if (tab._liveFlags === undefined) return;
+  if (tabLive(tab)) return; // websocket / webrtc: too alive to freeze
+  freezeTab(st, id, tab);
+}
+
+// System free RAM in MB, or null when the platform does not report it —
+// the RAM-pressure tier simply never fires in that case.
+function systemFreeMB() {
+  const mem = safeCall(() => process.getSystemMemoryInfo(), null);
+  if (!mem || typeof mem.free !== 'number' || !(mem.free > 0)) return null;
+  return mem.free / 1024;
+}
+
+// Discard ONLY under real pressure: free RAM under settings.discardRamMB
+// (0 disables the RAM tier), or more frozen tabs than settings.frozenTabCap
+// (0 disables the cap). Frozen tabs go first — they are inert, so dropping
+// them loses nothing but a reload. Every tab the pressure tiers could
+// touch is still subject to the full protection list, and the burst cap
+// keeps one sweep from emptying the window while memory frees asynchronously.
+function discardUnderPressure() {
+  const ramMB = Number(settings.discardRamMB) || 0;
+  const cap = Math.max(0, Number(settings.frozenTabCap) || 0);
+  let frozenCount = 0;
+  for (const st of windows) {
+    for (const [, tab] of st.tabs) { if (tab.frozen) frozenCount++; }
+  }
+  let capLeft = cap > 0 ? Math.max(0, frozenCount - cap) : 0;
+  let pressure = false;
+  if (ramMB > 0) {
+    const freeMB = systemFreeMB();
+    pressure = freeMB !== null && freeMB < ramMB;
+  }
+  if (!pressure && capLeft <= 0) return;
+
+  const victims = [];
+  for (const st of windows) {
+    for (const [id, tab] of st.tabs) {
+      if (!tab.view || id === st.activeId || tab.pinned) continue;
+      if (tab.loading || tabAudible(tab) || tabFormDirty(tab) || tabWhitelisted(tab)) continue;
+      if (safeCall(() => tab.view.webContents.isDevToolsOpened(), false)) continue;
+      victims.push({ st, id, frozen: !!tab.frozen, at: tab.lastActiveAt || 0 });
+    }
+  }
+  if (!victims.length) return;
+  victims.sort((a, b) => ((b.frozen ? 1 : 0) - (a.frozen ? 1 : 0)) || (a.at - b.at));
+
+  let burst = 0;
+  for (const v of victims) {
+    if (burst >= DISCARD_BURST_MAX) break;
+    if (!pressure && capLeft <= 0) break;
+    discardTab(v.st, v.id);
+    burst++;
+    if (v.frozen && capLeft > 0) capLeft--;
+    if (pressure) {
+      const now = systemFreeMB();
+      if (now !== null && now >= ramMB) pressure = false;
+    }
+  }
+}
+
+// Live tier counts for the Performance page.
+function lifecycleCounts() {
+  let tabs = 0, throttled = 0, frozen = 0, discarded = 0, protectedTabs = 0;
+  for (const st of windows) {
+    for (const [id, tab] of st.tabs) {
+      tabs++;
+      if (tab._throttled) throttled++;
+      if (tab.frozen) frozen++;
+      if (!tab.view) { discarded++; continue; }
+      if (id === st.activeId || tab.pinned || tab.loading || tabAudible(tab) || tabFormDirty(tab) || tabWhitelisted(tab)) protectedTabs++;
+    }
+  }
+  return { tabs, throttled, frozen, discarded, protected: protectedTabs };
 }
 
 const closedTabs = []; // most recently closed last; capped so it can't grow forever
@@ -2197,6 +2992,10 @@ function togglePinTab(st, id) {
   // Pinned tabs never live in a group: pinning one pulls it out (the block
   // moves to the pinned area, so it would strand its group anyway).
   if (tab.pinned && tab.group) removeTabFromGroup(st, id);
+  // Pinned tabs are protected in every lifecycle tier — a tab frozen
+  // before it was pinned resumes the moment it earns that protection.
+  if (tab.pinned && tab.frozen) unfreezeTab(st, id);
+  applyTabThrottle(st, id, tab);
   pushState(st);
 }
 
@@ -2597,9 +3396,13 @@ function createBrowserWindow(priv, firstUrl, atPoint, opts) {
     layout(st);
     pushWinState(st);
   });
-  st.win.on('restore', () => { layout(st); pushWinState(st); });
+  st.win.on('restore', () => { layout(st); pushWinState(st); applyThrottleAll(st); });
   st.win.on('maximize', () => pushWinState(st));
   st.win.on('unmaximize', () => pushWinState(st));
+  // Minimizing a window hides every tab in it — the throttle tier takes
+  // over from here (the active tab too; nothing visible can consume it),
+  // and restoring hands full speed straight back to the visible tab.
+  st.win.on('minimize', () => applyThrottleAll(st));
 
   // Drag-out flash fix, second half: the window's first visible moment is
   // the frame AFTER the toolbar finished loading — tab strip, URL bar and
@@ -2820,7 +3623,7 @@ app.whenReady().then(async () => {
   setupDownloadsFor(getPrivateSes(), true);
   startClipboardWatcher();
   createBrowserWindow(false);
-  startMemorySaver();
+  startTabLifecycle();
 });
 
 app.on('window-all-closed', () => {
@@ -3109,13 +3912,23 @@ ipcMain.handle('perf:getMetrics', () => {
       }
     }
   }
-  return app.getAppMetrics().map((m) => ({
-    pid: m.pid,
-    type: m.type,
-    cpuPercent: m.cpu ? m.cpu.percentCPUUsage : 0,
-    memoryMB: m.memory ? Math.round(m.memory.workingSetSize / 1024) : 0,
-    tab: pidToTab.get(m.pid) || null
-  }));
+  return {
+    metrics: app.getAppMetrics().map((m) => ({
+      pid: m.pid,
+      type: m.type,
+      cpuPercent: m.cpu ? m.cpu.percentCPUUsage : 0,
+      memoryMB: m.memory ? Math.round(m.memory.workingSetSize / 1024) : 0,
+      tab: pidToTab.get(m.pid) || null
+    })),
+    // The tiered tab lifecycle's live picture + the system memory the
+    // RAM-pressure tier actually reads. The Performance page renders both.
+    lifecycle: lifecycleCounts(),
+    memory: (() => {
+      const mem = safeCall(() => process.getSystemMemoryInfo(), null);
+      if (!mem || typeof mem.total !== 'number' || typeof mem.free !== 'number') return null;
+      return { totalMB: Math.round(mem.total / 1024), freeMB: Math.round(mem.free / 1024) };
+    })()
+  };
 });
 
 ipcMain.on('tabs:reorder', (e, orderedIds) => {
@@ -3128,21 +3941,31 @@ ipcMain.on('tabs:reorder', (e, orderedIds) => {
 
 ipcMain.handle('nav:go', (_e, { id, url }) => {
   const hit = findTab(id);
-  if (hit && hit.tab.view) hit.tab.view.webContents.loadURL(resolveInput(url));
+  if (hit) ensureTabRunning(hit.st, id); // a frozen page cannot run the navigation
+  if (hit && hit.tab.view) {
+    // A user-driven navigation cancels a pending snapshot restore — the
+    // saved state belongs to the page the tab WAS on, not this one.
+    hit.tab.needsRestore = false;
+    hit.tab.pageState = null;
+    hit.tab.view.webContents.loadURL(resolveInput(url));
+  }
 });
 
 ipcMain.handle('nav:back', (_e, id) => {
   const hit = findTab(id);
+  if (hit) ensureTabRunning(hit.st, id);
   if (hit) goBackInTab(hit.st, id);
 });
 
 ipcMain.handle('nav:forward', (_e, id) => {
   const hit = findTab(id);
+  if (hit) ensureTabRunning(hit.st, id);
   if (hit && hit.tab.view && hit.tab.view.webContents.navigationHistory.canGoForward()) hit.tab.view.webContents.navigationHistory.goForward();
 });
 
 ipcMain.handle('nav:reload', (_e, id) => {
   const hit = findTab(id);
+  if (hit) ensureTabRunning(hit.st, id);
   if (hit) reloadTab(hit.tab);
 });
 
@@ -3161,6 +3984,220 @@ function tabFromSender(sender) {
   }
   return null;
 }
+
+// ---------------- IPC: tab lifecycle signals ----------------
+//
+// Two tiny pings from tab-preload.js drive the state side of the tiered
+// lifecycle. All DOM work happens here, in the main process, via the
+// collector scripts — the preload only reports the moments.
+
+// visibilitychange → hidden. This is the moment the scroll + form snapshot
+// is taken (the Chromium-recommended one): the page can no longer change
+// under us, and unlike beforeunload this ALWAYS runs before a later
+// freeze/discard decision, whether the renderer dies by our hand or the
+// system's.
+ipcMain.on('page:visibility', (e, hidden) => {
+  const hit = tabFromSender(e.sender);
+  if (!hit) return;
+  if (hidden !== true) { hit.tab.everVisible = true; return; }
+  // A tab that was BORN hidden (background open, startup restore) fires one
+  // visibilitychange as Chromium applies its real initial state — long
+  // before any user state exists. That empty read is not news: it must not
+  // evict the live snapshot, so it is ignored here. Such tabs are
+  // snapshotted live by the pre-discard / pre-archive collector instead.
+  if (!hit.tab.everVisible) return;
+  const wc = hit.tab.view.webContents;
+  if (hit.tab.loading || wc.isDestroyed()) return;
+  wc.executeJavaScript(LIFE_SNAPSHOT_SCRIPT, true)
+    .then((snap) => storePageState(hit.tab, snap))
+    .catch(() => { /* renderer gone — the pre-discard collector retries */ });
+});
+
+// First input/change on the page: mark it form-dirty. A typed-into page is
+// untouchable in every tier until its next real navigation.
+ipcMain.on('page:form-dirty', (e) => {
+  const hit = tabFromSender(e.sender);
+  if (!hit) return;
+  hit.tab.formDirty = true;
+  applyTabThrottle(hit.st, hit.id, hit.tab);
+});
+
+// ---------------- IPC: archived tabs ("deep parking") ----------------
+//
+// Archive mode: the user parks a tab they are done with but not done with
+// FOREVER. The renderer is closed and only the cheap facts survive — URL,
+// title, favicon, pinned flag, the scroll+form snapshot, a timestamp — in
+// archived-tabs.json. Nothing else stays in RAM. Restoring opens a fresh
+// tab at the parked URL and plays the snapshot back.
+let archivedTabs = loadJSON('archived-tabs.json', []);
+if (!Array.isArray(archivedTabs)) archivedTabs = [];
+
+function saveArchivedTabs() {
+  saveJSONDebounced('archived-tabs.json', () => archivedTabs);
+  broadcastStoreDebounced('archived');
+}
+
+async function archiveTabRecord(st, id) {
+  const tab = st.tabs.get(id);
+  if (!tab) return { ok: false };
+  if (!tab.url || /^daybreak:\/\/newtab\/?$/i.test(tab.url)) return { ok: false, home: true };
+  // Last-chance snapshot, exactly like the discard tier: a tab that was
+  // BORN hidden (background open) never fired visibilitychange, so its
+  // snapshot may not exist yet. A frozen page cannot run the collector,
+  // but a frozen page was hidden and already snapshotted.
+  const wc = tab.view && !tab.view.webContents.isDestroyed() ? tab.view.webContents : null;
+  if (wc && !tab.frozen && !tab.loading && !safeCall(() => wc.isDevToolsOpened(), false)) {
+    // Fresh capture every time — see discardTab. A frozen page cannot run
+    // the collector; it keeps the snapshot it made when it went hidden.
+    try {
+      const snap = await Promise.race([
+        wc.executeJavaScript(LIFE_SNAPSHOT_SCRIPT, true),
+        new Promise((res) => setTimeout(() => res(null), 1200))
+      ]);
+      storePageState(tab, snap);
+    } catch (e) { /* park it without a snapshot */ }
+  }
+  archivedTabs.unshift({
+    id: randomUUID(),
+    url: tab.url,
+    title: tab.title || tab.url || 'New Tab',
+    favicon: tab.favicon || null,
+    pinned: !!tab.pinned,
+    pageState: tab.pageState || null,
+    archivedAt: Date.now()
+  });
+  if (archivedTabs.length > ARCHIVED_MAX) archivedTabs.length = ARCHIVED_MAX;
+  saveArchivedTabs();
+  // closeTab also lists the tab in the reopen stack (normal windows), so
+  // Ctrl+Shift+T brings a just-archived tab straight back if that is what
+  // the user actually wanted.
+  closeTab(st, id);
+  return { ok: true };
+}
+
+ipcMain.handle('tabs:archive', async (_e, id) => {
+  const hit = findTab(id);
+  if (!hit) return { ok: false };
+  return await archiveTabRecord(hit.st, id);
+});
+
+// ---------------- IPC: manual Memory Saver (tab context menu) ----------------
+// "Memory save" on a tab's right-click menu parks that tab NOW, without
+// waiting for the freeze delay — in ONE click. It is the user explicitly
+// overriding the protection list for one tab, so it is broader than the
+// automatic sweep: form-dirty and live-connection tabs may be frozen on
+// request (freezing keeps DOM and typed values in RAM; nothing is lost),
+// and there is no "measuring" round-trip that could refuse the first click.
+// The hard limits still apply: Memory Saver must be on, and the active,
+// pinned, loading and audible tabs are untouchable (the menu hides the item
+// there; main.js re-checks so a stale overlay can never force a freeze
+// through). Before the freeze lands, a FRESH scroll+form snapshot is taken
+// — the one moment the page can still run the collector — so the freeze
+// watchdog's cache-reload (and any later discard) can put the tab back
+// exactly where the user left it, typed values included.
+ipcMain.handle('tabs:memorySave', async (_e, id) => {
+  const st = stateFromTabId(id);
+  if (!st || settings.memorySaverEnabled !== true) return { ok: false, reason: 'off' };
+  let tab = st.tabs.get(id);
+  if (!tab || !tab.view || tab.view.webContents.isDestroyed()) return { ok: false, reason: 'discarded' };
+  if (id === st.activeId || tab.pinned || tab.loading || tabAudible(tab)) return { ok: false, reason: 'protected' };
+  if (safeCall(() => tab.view.webContents.isDevToolsOpened(), false)) return { ok: false, reason: 'protected' };
+  if (tab.frozen) return { ok: true, frozen: true }; // already parked — idempotent
+  // Fresh snapshot while the page can still run it. Bounded: a page wedged
+  // by its own scripts must not hang the menu. On a failed read the EXISTING
+  // visibilitychange snapshot is kept — a stale snapshot still beats none.
+  const wc = tab.view.webContents;
+  try {
+    const snap = await Promise.race([
+      wc.executeJavaScript(LIFE_SNAPSHOT_SCRIPT, true),
+      new Promise((res) => setTimeout(() => res(null), 900))
+    ]);
+    if (typeof snap === 'string' && snap !== 'null') storePageState(tab, snap);
+  } catch (e) { /* park it with the snapshot it has */ }
+  // The await above opened a window — the user may have clicked the tab
+  // meanwhile. Re-check before freezing anything.
+  tab = st.tabs.get(id);
+  if (!tab || !tab.view || tab.view.webContents.isDestroyed() || id === st.activeId) return { ok: false, reason: 'protected' };
+  const ok = freezeTab(st, id, tab);
+  if (ok) pushState(st); // dim the chip immediately, not at the next unrelated push
+  return { ok, frozen: true };
+});
+
+ipcMain.handle('tabs:memoryResume', (_e, id) => {
+  const st = stateFromTabId(id);
+  if (!st) return { ok: false };
+  const tab = st.tabs.get(id);
+  if (!tab || !tab.frozen) return { ok: true };
+  unfreezeTab(st, id);
+  pushState(st); // the chip un-dims right away (unfreeze itself is async)
+  return { ok: true };
+});
+
+// Hover-card thumbnail. The ACTIVE tab (full-size view) is captured live;
+// background tabs fall back to the last switch-away snapshot in tab._preview
+// (a zero-sized view yields an empty image, so capture is skipped for them).
+// The response carries the URL the thumbnail belongs to — the overlay drops
+// answers whose URL no longer matches the tab it is showing.
+ipcMain.handle('tabs:preview', async (e, id) => {
+  const st = stateFromSender(e.sender);
+  if (!st) return { ok: false };
+  const tab = st.tabs.get(id);
+  if (!tab) return { ok: false };
+  const cached = tab._preview;
+  if (tab.view && !tab.view.webContents.isDestroyed() && !tab.loading) {
+    const wc = tab.view.webContents;
+    try {
+      const img = await wc.capturePage();
+      if (img && !img.isEmpty()) {
+        const jpeg = img.resize({ width: 360, quality: 'good' }).toJPEG(52);
+        if (jpeg && jpeg.length) {
+          const dataUrl = PREVIEW_DATA_URL_PREFIX + jpeg.toString('base64');
+          tab._preview = { url: tab.url, data: dataUrl };
+          return { ok: true, url: tab.url, dataUrl };
+        }
+      }
+    } catch (err) { /* fall through to the cache */ }
+  }
+  if (cached && cached.url === tab.url && cached.data) {
+    return { ok: true, url: tab.url, dataUrl: cached.data };
+  }
+  return { ok: false, url: tab.url, frozen: !!tab.frozen, discarded: !tab.view };
+});
+
+ipcMain.handle('archived:list', () => {
+  // The snapshot itself is internal state — the pages list parked tabs plus
+  // a hasSnapshot flag (a future UI can hint "restores scroll").
+  return archivedTabs.map((r) => ({ id: r.id, url: r.url, title: r.title, favicon: r.favicon, pinned: r.pinned, archivedAt: r.archivedAt, hasSnapshot: !!r.pageState }));
+});
+
+ipcMain.handle('archived:restore', (_e, id) => {
+  const st = stateFromSender(_e.sender);
+  if (!st) return { ok: false };
+  const idx = archivedTabs.findIndex((r) => r.id === id);
+  if (idx < 0) return { ok: false };
+  const rec = archivedTabs[idx];
+  archivedTabs.splice(idx, 1);
+  const newId = createTab(st, rec.url, { pinned: !!rec.pinned });
+  if (newId && rec.pageState) {
+    const tab = st.tabs.get(newId);
+    if (tab) { tab.pageState = rec.pageState; tab.needsRestore = true; }
+  }
+  saveArchivedTabs();
+  return { ok: !!newId };
+});
+
+ipcMain.handle('archived:remove', (_e, id) => {
+  const before = archivedTabs.length;
+  archivedTabs = archivedTabs.filter((r) => r.id !== id);
+  if (archivedTabs.length !== before) saveArchivedTabs();
+  return { ok: archivedTabs.length !== before };
+});
+
+ipcMain.handle('archived:clear', () => {
+  archivedTabs = [];
+  saveArchivedTabs();
+  return { ok: true };
+});
 
 // "Reload" on an error page: retry the URL that failed. Guarded against
 // retrying daybreak://error itself, which would just redraw the same page
@@ -3306,10 +4343,12 @@ ipcMain.on('win:dragEnd', (e) => {
 
 ipcMain.handle('find:start', (_e, { id, text, forward }) => {
   const hit = findTab(id);
+  if (hit) ensureTabRunning(hit.st, id);
   if (hit && hit.tab.view && text) hit.tab.view.webContents.findInPage(text, { forward: forward !== false, findNext: false });
 });
 ipcMain.handle('find:next', (_e, { id, text, forward }) => {
   const hit = findTab(id);
+  if (hit) ensureTabRunning(hit.st, id);
   if (hit && hit.tab.view && text) hit.tab.view.webContents.findInPage(text, { forward: forward !== false, findNext: true });
 });
 ipcMain.handle('find:stop', (_e, id) => {
@@ -3321,14 +4360,17 @@ ipcMain.handle('find:stop', (_e, id) => {
 
 ipcMain.handle('zoom:in', (_e, id) => {
   const hit = findTab(id);
+  if (hit) ensureTabRunning(hit.st, id);
   if (hit && hit.tab.view) hit.tab.view.webContents.setZoomLevel(hit.tab.view.webContents.getZoomLevel() + 0.5);
 });
 ipcMain.handle('zoom:out', (_e, id) => {
   const hit = findTab(id);
+  if (hit) ensureTabRunning(hit.st, id);
   if (hit && hit.tab.view) hit.tab.view.webContents.setZoomLevel(hit.tab.view.webContents.getZoomLevel() - 0.5);
 });
 ipcMain.handle('zoom:reset', (_e, id) => {
   const hit = findTab(id);
+  if (hit) ensureTabRunning(hit.st, id);
   if (hit && hit.tab.view) hit.tab.view.webContents.setZoomLevel(0);
 });
 
@@ -5416,9 +6458,33 @@ ipcMain.handle('settings:set', (_e, partial) => {
   // the file.
   const adBlockWas = settings.adBlockEnabled;
   settings = Object.assign({}, settings, partial);
+  // The Memory Saver numbers are free-form inputs now, so a hand-edited
+  // settings.json or a stale overlay can send anything. Same rules as the
+  // Settings page's clampNum: a missing or non-numeric value falls back to
+  // the shipped default, an explicit number is clamped to its legal range
+  // (typing 0 minutes lands on 1, not the 3-minute default).
+  const clampNum = (raw, lo, hi, fb) => {
+    if (raw === null || raw === undefined || raw === '') return fb;
+    const n = Number(raw);
+    if (Number.isNaN(n)) return fb;
+    return Math.max(lo, Math.min(hi, Math.round(n)));
+  };
+  settings.freezeDelayMin = clampNum(settings.freezeDelayMin, 1, 60, 3);
+  settings.discardRamMB = clampNum(settings.discardRamMB, 0, 16384, 1024);
+  settings.frozenTabCap = clampNum(settings.frozenTabCap, 0, 500, 12);
   saveSettings();
   refreshAdBlockSets();
   if (settings.adBlockEnabled !== adBlockWas) setAdBlockerActive();
+  // The lifecycle keys take effect immediately: turning Memory Saver off
+  // resumes every frozen tab and lifts throttling everywhere; turning it
+  // on lets the next sweep start applying the tiers. New thresholds are
+  // just read live by the sweep.
+  windows.forEach((st) => {
+    for (const [id, tab] of st.tabs) {
+      if (settings.memorySaverEnabled !== true && tab.frozen) unfreezeTab(st, id);
+      applyTabThrottle(st, id, tab);
+    }
+  });
   // showBookmarksBar changes every window's toolbar height, and every
   // window renders settings/bookmarks from its state push — so all
   // windows relayout and resync, not just the sender's.
