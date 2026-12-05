@@ -294,11 +294,12 @@ passwords, or settings, regardless of what it tries to call.
 Except for the New Tab page, the bundled 2FA app and the Passwords vault,
 every internal page shares one structure: a fixed left navigation — the
 Daybreak mark, a search box on top, one link per page with the current
-page highlighted — next to a scrolling column of section cards that use
-the available width (up to a generous ceiling) instead of a narrow middle
+page highlighted — next to the active section's card, sized to use the
+available width (up to a generous ceiling) instead of a narrow middle
 strip. On the
 Settings page
-the sidebar links jump between the settings sections; on every other page
+the sidebar links swap the settings sections in and out (one at a time,
+never a scrolling wall of sections); on every other page
 it links between the pages themselves (Settings, Bookmarks, History,
 Downloads, Passwords, Apps, Performance, About Daybreak), and the search
 box filters that page's own list: rows that don't match are hidden, cards
@@ -571,7 +572,8 @@ nothing is written until you answer it.
 
 `daybreak://settings` is built like a desktop browser's settings home: a
 fixed left navigation (a search box on top, then one link per section)
-next to a single scrolling column of section cards.
+next to the ACTIVE section's card. The page never scrolls top-to-bottom
+through the whole document — clicking a section shows only that section.
 
 - **Sections** — Appearance (theme, show bookmarks bar), Search engine
   (Google / Bing / DuckDuckGo as a radio list), On startup (the homepage
@@ -583,11 +585,16 @@ next to a single scrolling column of section cards.
   (version, engine versions, and the developer / organization /
   source-code links — sized to match the surrounding text; the
   source-code link is labeled Daybreak).
-- **Search filters as you type** — rows that don't match are hidden and
-  sections with no matches collapse; clearing the box restores everything.
-  `Escape` clears the search.
-- **The sidebar tracks scrolling** — the section currently in view is
-  highlighted in the navigation; clicking a link smooth-scrolls to it.
+- **One section at a time** — a nav click swaps the card in place and
+  scrolls back to the top; the URL hash follows (`daybreak://settings#
+  performance` opens Performance directly, from the site-info popup and
+  the Performance page). A section taller than the window still scrolls
+  within itself, but two sections are never on screen at once.
+- **Search filters as you type** — searching is the one state where
+  several sections show at once: rows that don't match are hidden and
+  sections with no matches collapse; clearing the box restores the
+  single-section view of whatever section was active. `Escape` clears
+  the search.
 - **Everything saves the moment you change it** — there is no Save
   button. Each change is pushed to every open window, so the theme, the
   bookmarks bar and the ad blocker apply immediately, everywhere.
@@ -741,7 +748,26 @@ after each wheel burst stops, the strip settles on the nearest tab
 boundary, so a resting strip never shows a tab sliced in half — you always
 see complete tabs, with at most a partial tab peeking at the far right
 edge as the ordinary "there are more tabs" cue. The last 25 closed tabs
-are remembered and can be reopened with `Ctrl+Shift+T`.
+are remembered and can be reopened with `Ctrl+Shift+T`. Right-clicking a
+tab also offers **Archive tab**: the tab is parked for real — the renderer
+closes, the address, title, favicon and last snapshot survive in the
+archive, and the Performance page lists and restores parked tabs. With
+Memory Saver on, the same menu offers **Memory save** / **Resume tab**
+(see Performance below).
+
+#### Tab hover preview
+
+Resting the pointer on a tab for half a second floats a small mainstream-browser-style
+card under it: the page title, its host, and a screenshot of the page. The
+ACTIVE tab is captured live; a background tab shows the frame grabbed the
+instant it was switched away from (the only moment its view still has real
+size), keyed by URL so a navigation invalidates it — a discarded tab keeps
+showing the last frame it ever had, and a parked tab announces itself
+("Parked by Memory Saver — click to resume"). Anything without a usable
+frame gets a neutral placeholder instead of a broken image. The card
+follows the chip horizontally, never leaves the window, and clicking it
+switches to that tab; leaving the tab (or scrolling the strip, opening any
+menu, or the tab vanishing) dismisses it.
 
 Dragging a tab out of the strip — releasing it below the toolbar — tears
 it off into a new window placed near the drop point. Dragging a tab over
@@ -847,12 +873,74 @@ refresh; the toolbar overlay keeps its own separate, faster push path.
 
 ### Memory Saver
 
-Off by default; turn it on in Settings. When enabled, a background tab
-that has been idle for 20 minutes is discarded: its view is destroyed to
-free its process, while its title, URL, and place in the tab strip are
-kept. It reloads automatically when you switch back to it. The active tab,
-pinned tabs, and tabs currently playing audio are never discarded.
-Private-window tabs are discarded and revived just as safely — the view
+On by default; the switch lives in Settings → Performance and on the
+Performance page. It turns background tabs through a three-tier lifecycle,
+swept every 15 seconds:
+
+1. **Throttle — after 30 seconds hidden.** Chromium's background throttling
+   applies to the tab: timers run at a budgeted wake rate and animations
+   (never painted anyway) stop. A tab that is still LOADING is never
+   throttled — middle-click opens and startup restores finish at full
+   speed by the time you click them — and a minimized window's active tab
+   throttles too, unless it is playing audio.
+2. **Freeze — after the freeze delay (any 1–60 minutes, 3 by default).** A
+   tab with no live media and no WebSocket/EventSource/WebRTC connection is
+   frozen through the DevTools protocol: JavaScript pauses while the DOM,
+   the typed values and the whole heap stay in RAM. Switching back resumes
+   it instantly — no reload, nothing lost.
+3. **Discard — only under real pressure.** The renderer is killed (the tab
+   reloads on revisit) only when system free RAM drops under the threshold
+   (1024 MB by default, any value from 0 — never discard — to 16384 MB) or
+   when more tabs sit frozen than the frozen-tab cap allows (12 by default,
+   0–500). Frozen tabs go first, and a burst cap keeps one sweep from
+   emptying the window.
+
+All three thresholds are free-form numbers in Settings → Performance —
+"Freeze inactive tabs after" (minutes), "Discard tabs when free memory
+falls below" (MB), "Frozen tab cap" (tabs) — saved the moment you type
+them and re-read by the next 15-second sweep.
+
+Protected in every tier — never throttled, frozen or discarded: the active
+tab, pinned tabs, anything currently playing audio, pages using WebRTC,
+pages you typed into, tabs still loading or showing DevTools, and every
+host on the "Never discard these sites" list (one host per line,
+subdomains included automatically). Before a renderer actually dies, the
+tab's scroll position, form values (never password fields) and inner
+scroll containers are snapshotted — captured on `visibilitychange`, the
+moment Chromium itself recommends — and replayed after the reload.
+
+**Manual memory save** — right-click any background tab and pick
+"Memory save" to park it NOW, skipping the freeze delay (form-dirty and
+live-connection tabs included: freezing keeps DOM and typed values in
+RAM, so nothing is lost; the active, pinned, loading and audible tabs
+don't offer the item). A parked tab's menu flips to "Resume tab" — waking
+it WITHOUT switching to it — and its chip dims subtly. Clicking a parked
+tab resumes it instantly, as always.
+"Memory save" to park it NOW, skipping the freeze delay, in ONE click
+(form-dirty and live-connection tabs included: freezing keeps DOM and
+typed values in RAM, so nothing is lost; the active, pinned, loading and
+audible tabs don't offer the item). Right before the freeze lands, the
+page's scroll position and typed values are captured fresh — the one
+moment it can still run the collector — so nothing is ever stranded. A
+parked tab's menu flips to "Resume tab" — waking it WITHOUT switching to
+it — and its chip dims subtly. Clicking a parked tab resumes it
+instantly, as always — and the resume is VERIFIED: about a second after
+a parked tab wakes, it is pinged; a healthy page answers and nothing
+happens, while a page that stays silent is nudged back to active, forced
+to repaint, and — only if it still cannot answer — reloaded from cache
+with its snapshot replayed, automatically. A parked tab therefore never
+comes back as a blank page no matter how often it is clicked: worst case
+it takes the same brief reload a discarded tab gets, best case it never
+leaves RAM.
+
+Beyond the tiers, **Archive tab** (right-click a tab) parks a tab for
+real: the renderer closes and only the address, title, favicon, pinned
+flag, timestamp and last snapshot survive in `archived-tabs.json`. The
+Performance page lists parked tabs and restores them into the current
+window, snapshot replayed; `Ctrl+Shift+T` still brings a just-archived
+tab straight back if that is what you wanted.
+
+Private-window tabs take part in the lifecycle just as safely — the view
 is recreated inside the same in-memory partition, so nothing touches disk.
 
 ### Performance page
@@ -860,25 +948,38 @@ is recreated inside the same in-memory partition, so nothing touches disk.
 `daybreak://performance` stands alone on purpose. It is reachable from the
 main menu (Performance) and from Settings' left menu, but the two must
 never be mistaken for each other: the Settings page keeps its own left
-menu with a Performance section (the Memory Saver toggle), while this page
+menu with a Performance section (the tier controls), while this page
 carries its OWN layout — a header band with the Daybreak mark, a Memory
 Saver card (the same setting as the Settings section; flipping it on
 either page updates both live, and the card links straight to
-Settings → Performance), and a task-manager-style process table listing
-every Daybreak process with its memory and CPU use, read from Electron's
+Settings → Performance), a live **Tab lifecycle** card with four counters
+(protected, throttled, frozen, discarded) and a system-memory line with a
+free-RAM bar, the **Archived tabs** list (Restore / remove per row, Clear
+all behind a confirmation — parking happens from a tab's right-click
+menu), and a task-manager-style process table listing every Daybreak
+process with its memory and CPU use, read from Electron's
 `app.getAppMetrics()`. Processes that belong to a tab are labelled with
-that tab's title and URL, and the numbers refresh every two seconds.
+that tab's title and URL, and all of it refreshes every two seconds.
 
-Page-load speed work lives alongside it: background tabs run unthrottled
-(renderer processes keep normal priority, background timers run at their
-real cadence, covered windows keep painting), each tab view compiles and
-caches page script eagerly (`bypassHeatCheckAndEagerCompile`), the HTTP
-disk cache gets a fixed 256 MB budget so repeat visits serve most
-sub-resources locally, GPU rasterization and zero-copy are enabled at
-startup, the New Tab page HTML is prebuilt at startup so the first tab
-renders instantly, and on Windows the native occlusion calculation is
-skipped so covered windows never stall. No benchmark numbers are claimed
-here; measure on your own hardware.
+Page-load speed work lives alongside it: background tabs keep normal
+process priority and covered windows keep painting, while per-tab timer
+throttling is the lifecycle's decision (loading tabs always run at full
+speed so background opens finish by the time you click them), each tab
+view compiles and caches page script eagerly
+(`bypassHeatCheckAndEagerCompile`), the HTTP disk cache gets a fixed
+256 MB budget so repeat visits serve most sub-resources locally, GPU
+rasterization and zero-copy are enabled at startup, the New Tab page HTML
+is prebuilt at startup so the first tab renders instantly, and on Windows
+the native occlusion calculation is skipped so covered windows never
+stall. Two deeper levers sit underneath all of it: renderer processes are
+POOLED — a limit scaled to system RAM (8 on 16 GB machines, 6 on 8 GB,
+tighter below) makes same-partition tabs share renderer processes instead
+of one process per tab, which is most of what "browsers eat RAM" means,
+while the private window's in-memory partition never shares with the
+default session — and Chromium's intensive wake-up throttling collapses a
+hidden page's timers to one wake per minute after five minutes hidden, so
+an unprotected idle background tab spends essentially no CPU. No benchmark
+numbers are claimed here; measure on your own hardware.
 
 ### Downloads tray and save folder
 
@@ -1054,15 +1155,15 @@ targets a specific layer, so a failure narrows down where to look.
 | 21 | Open more tabs than fit in the tab strip, then scroll the wheel over it and let it stop | Tab overflow | The strip scrolls horizontally and SNAPS to whole tabs when the wheel burst stops — a resting strip never shows a tab cut in half (a partial tab may peek at the far right as the "more" cue); a newly opened tab is scrolled into view, whole. |
 | 22 | Press `Ctrl+F`, type a word, then press Enter repeatedly | Find in page | Matches highlight as you type; Enter and Next move through the matches. |
 | 23 | Close a tab, then press `Ctrl+Shift+T` | Reopen closed tab | The closed tab comes back at its last URL. |
-| 24 | Turn on Memory Saver, leave a background tab idle for 20 minutes, then click it | Memory Saver | The tab reloads on click and keeps its title and position in the strip. |
-| 25 | Open `daybreak://performance` (main menu → Performance) | Performance page | The page stands alone — header band, Memory Saver card, task-manager-style process list; it does not look like the Settings page. Each process lists memory and CPU use, tab processes show the tab's title, and the Memory Saver toggle mirrors Settings → Performance live (the card links there). |
+| 24 | With Memory Saver on, leave a background tab hidden for a few minutes, then click it | Memory Saver | The tab was throttled after 30 seconds and frozen after the freeze delay (see the live counters on `daybreak://performance`); clicking it resumes instantly with NO reload — a script-set value survives. |
+| 25 | Open `daybreak://performance` (main menu → Performance) | Performance page | The page stands alone — header band, Memory Saver card, live Tab lifecycle tiles (protected / throttled / frozen / discarded), a free-RAM bar, the Archived tabs list and the task-manager-style process table; it does not look like the Settings page. Each process lists memory and CPU use, tab processes show the tab's title, and the Memory Saver toggle mirrors Settings → Performance live (the card links there). |
 | 26 | Open the Apps hub, then the Authenticator at `daybreak://2FA` | Bundled app | The hub lists the Authenticator and it opens and works offline. |
 | 27 | Visit a domain that doesn't exist (e.g. `https://no-such-host-zzz.invalid`) | DNS error page | "This site can't be reached" page with `net::ERR_NAME_NOT_RESOLVED`; the address bar keeps the failed URL. |
 | 28 | On that error page, press the page's Reload, then `Ctrl+R`, then Enter | Retry paths | All three retry the failed URL (it fails again → same error page, no blank flash); Escape goes back. |
 | 29 | Visit `https://self-signed.badssl.com` | Certificate error page | "Your connection is not private"; Details → Proceed anyway loads the site; after an app restart the exception is gone (warning returns). |
 | 30 | Visit `http://10.255.255.1` (a black-hole address) | Timeout error page | "…took too long to respond" page appears once the connection times out. |
 | 31 | Navigate directly to a host on the ad block list | Blocked page | "This page has been blocked" page names the ad blocker and points at Settings. |
-| 32 | Turn on Memory Saver, leave an error-page tab idle 20 minutes, then click it | Discard + error page | The tab revives, retries the failed URL, and shows the error page again if it still fails. |
+| 32 | With Memory Saver on, leave an error-page tab hidden for a few minutes, then click it | Freeze + error page | The error page tab freezes like any other (nothing live on it); clicking it resumes and shows the same error page instantly — Reload still retries the failed URL. |
 | 33 | With at least one bookmark saved, open `daybreak://bookmarks`; same for `daybreak://history` and `daybreak://downloads` with data | Internal list pages | Each list renders its rows immediately (no permanent "Loading…"); empty lists still show their "No … yet" state. |
 | 34 | On the New Tab page after visiting some sites | Frequently visited tiles | Up to 9 tiles render ranked by real visit counts (one per site, opening the page you land on most); a bookmarked site — a folder filed one included — ranks higher, not lower. With no browsing history yet, the grid says "Sites you visit the most will appear here". |
 | 35 | From any loaded page, navigate to a dead URL, then click the error page's "Go back" — repeat with the toolbar Back button and `Alt+Left` | Error page back navigation | All three land on the page you came from (not a repeat error page, not a blank tab). |
@@ -1124,6 +1225,14 @@ targets a specific layer, so a failure narrows down where to look.
 | 91 | Open Settings → Site settings → Download folders, type a site, pick its folder; download something from that site and something from another site | Per-site download folders | The site's own downloads land in its folder, everything else keeps the general Location; Change and Remove work per rule; a removed rule puts the site back on the general folder; the change is visible in every window at once. |
 | 92 | Visit an ad-heavy site, then click the shield right of the URL bar | Ad-block shield | The shield carries the count of requests blocked on THIS site; the popover shows the site and the one-click "Always allow ads on this site" switch; allowing stops all blocking on that site immediately (badge disappears, page's ads load after a reload) and the switch flips back to "Block ads on this site again". |
 | 93 | Open `daybreak://adblock` from the shield popover or the settings | Ad blocker control center | The page shows the master switch, the lifetime total and the per-site blocked table, the sites where ads are allowed and the always-blocked sites, each with Remove; the add forms accept bare domains and normalize them; Reset statistics clears the counters but never the lists; a hand-added block wins over an allow and covers subdomains. |
+| 94 | With Memory Saver on, open a plain site in a background tab and a second one where you type into a form field; watch `daybreak://performance` for a few minutes | Tiered lifecycle | The plain tab moves to "throttled" after ~30 seconds hidden and to "frozen" after the freeze delay, while the typed-into tab stays "protected" the whole time; clicking the frozen tab resumes it instantly with no reload (a value set by page script survives). |
+| 95 | Type into a form on any site, switch away, then check the tab after the freeze delay | Form-dirty protection | A tab you typed into is never throttled, frozen or discarded — it stays in the "protected" tile on the Performance page until it navigates away. |
+| 96 | Right-click a scrolled-down, typed-into tab → Archive tab; open `daybreak://performance`; then Restore | Archive mode | The tab leaves the strip and appears in the Archived tabs list live; Restore reopens it as a tab of the current window at the same scroll position with the typed value back in the field; archiving the home page shows a toast instead. |
+| 97 | Open Settings → Performance; type a custom freeze delay (e.g. 7 minutes), a custom memory threshold (e.g. 512 MB) and a custom frozen cap (e.g. 30) into the number fields; restart the app | Tier settings | Every value saves itself at once, syncs to the Performance page and survives the restart; typing something out of range (0 minutes, -5 MB, 99999 MB) clamps to the nearest legal value (1–60 minutes, 0–16384 MB, 0–500 tabs) instead of breaking the sweep. |
+| 98 | With Memory Saver on, right-click a background tab → Memory save; then right-click it again | Manual memory save | The tab parks at ONCE on the first click (its chip dims, the Performance page's frozen count ticks up) without waiting the freeze delay — no "try again" prompt; the second right-click shows Resume tab, which wakes it without switching to it; the active, pinned, loading and audible tabs offer no Memory save item. |
+| 98b | Memory-save a background tab, wait a moment, then click it (repeat with several different sites, including a heavy one) | Freeze recovery | Clicking a parked tab shows the page, not a blank frame — usually instantly; if a page ever fails to wake it reactivates itself within a couple of seconds (brief cached reload, scroll and typed values back); a tab parked then left alone for minutes still comes back when clicked. |
+| 99 | Hover a tab for half a second | Tab hover preview | A small card floats under the tab with the page title, host and a screenshot (live for the active tab, last frame for background ones, a "Parked by Memory Saver" placeholder for parked ones); it follows the chip, never leaves the window, clicks through to the tab, and vanishes when the pointer leaves, the strip scrolls, or a menu opens. |
+| 100 | Open `daybreak://settings` and click through the left nav; search "theme", then clear the search | One-section settings | Each nav item shows ONLY its section — the page never scrolls through several sections top-to-bottom; the URL hash follows the section; searching temporarily shows every section filtered to matching rows and clearing it returns to the single section that was open. |
 
 ---
 
@@ -1174,8 +1283,12 @@ main.js
 │                             internal pages' auto-sync (bookmarks,
 │                             passwords, settings immediately; history
 │                             and downloads coalesced)
-├─ discardTab / reviveTab  → opt-in Memory Saver (in-memory partition is
-│                             preserved across discard/revive)
+├─ startTabLifecycle      → the tiered tab lifecycle: throttle → freeze →
+│                             discard under pressure, with the protection
+│                             list and the archived-tab store
+├─ discardTab / reviveTab → the discard tier (in-memory partition is
+│                             preserved across discard/revive; the last
+│                             scroll+form snapshot is replayed)
 ├─ getPrivateSes()         → the in-memory incognito partition; wiped when
 │                             the last private window closes
 ├─ setAdBlockerActive()    → webRequest-based hostname blocking, attached
