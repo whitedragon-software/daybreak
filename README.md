@@ -28,14 +28,22 @@ about) served from a genuine registered `daybreak://` protocol, and private
   export/import actions, the New Tab tile preferences
   (hide/restore/reorder) and the store-change notices that drive the
   internal pages' auto-sync, back from and to the main process
-- `pages.js` — HTML generators for the internal pages: new tab, bookmarks,
-  history, downloads, ad blocker, passwords, clipboard history, settings,
-  about, apps, performance, view source, error pages
+- `pages.js` — HTML generators for the internal pages: new tab (with the
+  Weather and Recently visited widgets), bookmarks, history, downloads,
+  ad blocker, passwords, clipboard history, settings, about, apps, notes,
+  calendar, performance, view source, error pages
 - `index.html` — the overlay UI itself: tab strip (with tab groups),
   address bar (page-info button, downloads tray button, ad-block shield),
   bookmarks bar, menus, find bar
 - `2FA.html` — a self-contained bundled app (local TOTP authenticator),
-  served as-is at `daybreak://2FA`; the first entry in the Apps hub
+  served as-is at `daybreak://2FA`; an entry in the Apps hub
+- `node_modules/katex/` — the KaTeX distribution bundled with the app; its
+  stylesheet, script and fonts are served to the Notes app through the
+  whitelisted `daybreak://katex` route and included in the installers
+- `node_modules/marked/` and `node_modules/github-markdown-css/` — the
+  GFM parser and GitHub's own markdown stylesheet, bundled for the Notes
+  app's GitHub-style rendering and served through the whitelisted
+  `daybreak://vendor` route
 - `CHANGELOG.md` — version history
 
 ---
@@ -204,9 +212,55 @@ bookmark list on the right, like a desktop bookmark manager:
   bookmarked site renaming itself — re-renders the rail and the list
   without a manual reload.
 
+### New Tab widgets: Weather and Recently visited
+
+Under the search bar, the New Tab page carries two widget cards side by
+side (stacked on narrow windows):
+
+**Weather.** The card detects the user's location automatically on first
+open — IP geolocation (city precision, no permission prompt) feeds the
+coordinates to Open-Meteo, a key-less national-weather-service aggregator,
+and renders current conditions with a live icon, feels-like, humidity and
+wind, the next five hours and a three-day outlook, in °C or °F (the toggle
+is remembered). The pin button opens a location picker: a worldwide city
+search (the same geocoder, debounced), a saved-places list with one-click
+switching, removable entries, and a "Use my location" re-detect. Places
+and the unit persist in `localStorage`; a private New Tab keeps its picks
+for the session only. All weather network traffic runs in the main process
+behind a shared cache, so a burst of new tabs costs one upstream request —
+and an unreachable network degrades to a clean "not available — Retry"
+with a "Choose a city" shortcut instead of a dead widget.
+
+**Recently visited.** A personal shortcut rail over the browsing history:
+the newest real visit per URL, newest first (internal pages excluded),
+click opens in the current tab, middle click / Ctrl+click in a background
+tab, and the right-click menu offers open, background and "Remove from
+list". Rows **drag to reorder**; the manual order and removals persist in
+`localStorage` — removing a row hides it from that moment, so visiting
+the page again brings it back (which is the point of the widget). The
+list refreshes itself through the same store auto-sync the tiles use.
+
 ### Frequently visited tiles
 
-The New Tab page's "Frequently visited" grid is a frequency view, not a
+The New Tab page is a widget board in the Vivaldi shape: the search bar on
+top, and below it a grid of widget cards — **Weather**, **Recently
+visited** and **Frequently visited** (see the section above and below) —
+that the user arranges. Every card is a first-class widget:
+
+- **Drag to rearrange** — grab a card's header (the dotted handle in front
+  of the title) and the whole card reorders live among the others; the
+  layout persists in `localStorage` (`nbWidgetOrder`).
+- **Remove** — the × at a card's right edge (appears on hover) takes the
+  widget off the board. Removing is non-destructive: the widget's DOM and
+  state are kept (hidden, not destroyed), so its data and wiring survive.
+- **Add widget** — the dashed pill under the grid lists every removed
+  widget; picking one puts it back at the end of the board, and a restored
+  Weather widget refreshes its data instead of showing a stale card.
+- While a widget is being dragged, rows/tiles inside other widgets are not
+  disturbed — row, tile and whole-card drags are tracked separately, so a
+  board drag can never reorder someone's tiles.
+
+The "Frequently visited" grid is a frequency view, not a
 bookmark dump: sites are ranked by how often they are actually visited —
 visit counts aggregated from the browsing history, one tile per site
 (a site's pages never split into several tiles), opening the page of that
@@ -369,18 +423,21 @@ unescaped page title would be a real vulnerability, not a cosmetic bug.
 
 ### Exporting and importing data
 
-Bookmarks, history and saved passwords can be exported to and imported
-from plain `.json` files — a small, fully local backup and transfer story.
-"Export JSON" and "Import JSON" sit on `daybreak://bookmarks`,
-`daybreak://history` and `daybreak://passwords`.
+Bookmarks, history, saved passwords and the whole Calendar planner can be
+exported to and imported from plain `.json` files — a small, fully local
+backup and transfer story. "Export JSON" and "Import JSON" sit on
+`daybreak://bookmarks`, `daybreak://history`, `daybreak://passwords` and
+`daybreak://calendar`.
 
 - The export is a versioned document: `{ app: "daybreak", kind, version,
   exportedAt, count, items: [...] }`, pretty-printed and hand-editable,
   with each item carrying `url`, `title`, `timestamp` (and `favicon` for
   bookmarks) — passwords carry `kind`, `name`, `origin`, `username`,
   `password`, `notes`, `totp` and `favorite` for both logins and secure
-  notes. A bare array of items is accepted on import too, so files from
-  other tools or hand-edited exports work.
+  notes; the calendar export carries a `calendars` array (name + color)
+  and an `events` array where every event names its calendar. A bare array
+  of items is accepted on import too, so files from other tools or
+  hand-edited exports work.
 - **The passwords export is written UNENCRYPTED** — the encrypted store is
   deliberately unreadable on any other machine, so moving logins somewhere
   new needs a readable file; it carries passwords, note texts and 2FA
@@ -393,8 +450,9 @@ from plain `.json` files — a small, fully local backup and transfer story.
   entries dedupe by URL + timestamp and merge chronologically under the
   same 5000-entry ceiling as browsing; logins dedupe by host + username,
   secure notes by name, and are encrypted into the store like manually
-  added ones. A toast reports how many rows were imported and how many
-  were skipped.
+  added ones; calendar events dedupe by calendar + title + start + end +
+  all-day and arrive into calendars matched by name. A toast reports how
+  many rows were imported and how many were skipped.
 - Rows without a usable http(s) URL (internal `daybreak://` pages, search
   strings, other schemes) are skipped rather than imported as dead
   entries; bare domains are resolved the way the address bar would.
@@ -408,13 +466,16 @@ from plain `.json` files — a small, fully local backup and transfer story.
 ### Password manager
 
 Daybreak offers to save the logins you submit on websites. The vault page
-is styled after a dedicated password manager, and it is deliberately
-LIGHT rather than dense: three floating rounded panes on a quiet canvas
-(no hairline-glued columns), a pill-shaped search, roomy rounded rows with
-30px avatars, and detail fields that are each their own small card — a
-tiny uppercase label on top, the value and its actions on one quiet row
-below — so every piece of data sits in its own bordered box instead of
-sharing one long ruled table. When a form
+is styled after Proton Pass, and it fills the window edge to edge: three
+panes glued together with hairline separators — the category rail, the
+item list and the detail pane — with no floating cards and no outer
+margins, detail fields that are full-width rows ruled off by a bottom
+hairline (a tiny uppercase label on top, the value and its actions on one
+row below), rounded-square item icons, and a top bar above the panes
+carrying the centered search and the purple "+ New item" button. The
+interaction color is Proton purple (`#6d4aff`, `#8f7bff` in dark) and the
+dark theme sits on a near-black purple base with the rail one step
+darker. When a form
 with a password field is sent on an http(s) page, a slim bar appears under
 the toolbar: "Save password for example.com (username)?" with Save, Never
 and Dismiss — and it shows the site's own favicon in place of the generic
@@ -458,36 +519,37 @@ nothing is written until you answer it.
   order you arranged on the Passwords page. Both fields are filled (the
   username only if it is still empty) through real input events.
 - **Managing — a full password manager page** — `daybreak://passwords`
-  (the Passwords entry in the main menu and in the sidebar) is built like
-  a dedicated password manager, and it runs full screen: the page fills
-  the whole window edge to edge with three floating rounded panes on a
-  quiet canvas — the category rail, the item list, and the detail card —
-  with no Daybreak sidebar column, no centered card and no outer margins;
-  each pane scrolls on its own, and below ~980px of width the panes stack
-  and the page scrolls again. The layout keeps its distance from the busy
-  tool look: a pill search box, rounded rows with soft hover tints, fields
-  in the detail pane as their own small cards (tiny uppercase label, value
-  and actions on one row), slim rounded buttons and generous breathing
-  room, so the vault reads light and quiet rather than dense. The rail
+  (the Passwords entry in the main menu and in the sidebar) is built in
+  the Proton Pass shape, and it runs full screen: the page fills the
+  whole window edge to edge with three panes glued together by hairline
+  separators — the category rail, the item list, and the detail pane —
+  with no Daybreak sidebar column, no centered card, no floating cards
+  and no outer margins; each pane scrolls on its own, and below ~980px of
+  width the panes stack and the page scrolls again. A top bar above the
+  panes carries the centered search and the purple "+ New item" button;
+  fields in the detail pane are full-width rows ruled off by a bottom
+  hairline (tiny uppercase label, value and actions on one row), item
+  icons are rounded squares, rows keep soft hover tints and the buttons
+  stay slim, so the vault reads calm rather than dense. The rail
   carries the categories —
   All items, Favorites, Logins, Secure notes, Pass monitor, Generator,
-  Never save and Trash, each with a live count — plus "New item" on top,
-  a **Theme** row in the middle and the utilities at the bottom (Import
+  Never save and Trash, each with a live count — plus a **Theme** row in
+  the middle and the utilities at the bottom (Import
   JSON, Export JSON, Delete all data and a Settings link back to the rest
   of Daybreak). **Theme** is the vault's own accent color, independent of
-  the browser theme: blue out of the box, with purple, green, rose,
+  the browser theme: Proton purple out of the box, with blue, green, rose,
   orange and teal one click away — each tint ships a light and a dark
-  variant so the whole vault (list, detail card, modals, focus rings and
+  variant so the whole vault (list, detail pane, modals, focus rings and
   progress bars included) re-colors with it. The choice persists in
   `settings.json` (`pwAccent`) and every window's vault follows it live.
-  The list pane has the
-  search box on top: typing filters the active category live (items match
+  The top bar has the
+  search box: typing filters the active category live (items match
   on title, username and site) and `Escape` clears it. Item rows show the
   account's picture, or the site's own favicon (captured when the login
   was saved, or looked up from the favicon cache from any visit to the
   site), or a colored initial — in that order, and a favicon that fails
   to load swaps to the initial rather than a broken image — plus a
-  colored strength dot and a star for favorites. The detail card shows
+  colored strength dot and a star for favorites. The detail pane shows
   every field with per-field actions: copy the username, show/copy the
   password, open the site, a live 2FA code, and the note text; Edit, Add
   to favorites and Move to trash sit underneath. Rows are drag-to-reorder
@@ -693,7 +755,8 @@ the way a desktop browser manages them:
 
 ### Apps
 
-`daybreak://apps` is a small hub for self-contained bundled tools, listed
+`daybreak://apps` is a small hub for self-contained bundled tools — Notes,
+Calendar, the Authenticator and Clipboard history today — listed
 in `pages.js`'s `APPS` array — adding a new one later is just adding an
 entry there plus its route in `protocol.handle`. Unlike the generated
 pages, an app is typically its own complete static HTML file (like
@@ -701,28 +764,182 @@ pages, an app is typically its own complete static HTML file (like
 persistence, served as-is rather than templated through `shell()`. The
 hub is reachable from the new tab page and from the main menu.
 
+### Notes
+
+The first app in the hub (`daybreak://notes`) is a full writing app shaped
+like a desktop word processor. The left rail lists every document (title
+and last-edited time, searchable, delete on row hover — right-click a row
+for "New document" / "Delete this document"); the top bar holds the
+borderless document title, the save status and the live word count; the
+Docs-style toolbar carries paragraph styles (normal / heading 1–6 / quote),
+fonts and sizes, bold, italic, underline, strikethrough, super- and
+subscript, text and highlight colors, links (`Ctrl+K`, with a remove
+action), the four alignments, bulleted / numbered / checklist lists,
+indent, horizontal rules, clear formatting, undo/redo and a Markdown
+auto-format toggle — the paper canvas below is a real `contenteditable`
+page, printable or exportable to PDF with `Ctrl+P` (the print stylesheet
+prints only the paper).
+
+**A real right-click menu.** Right-clicking anywhere in the app opens a
+Google-Docs-style menu drawn by the page itself (the native menu stays out
+of the way here): Cut / Copy / Paste / Paste as plain text / Select all
+with their shortcuts, the full text-formatting set, a Paragraph submenu
+(normal, headings 1–6, quote), an Insert submenu — Link, Formula, Image
+from URL, **Table with a 5×5 size picker**, Checklist, Code
+block, Horizontal rule, Markdown from text — a Markdown submenu (Render
+Markdown on the selection, Insert Markdown, the auto-format switch) and a
+footer with the live word count. Right-clicking a rendered formula offers
+Edit / Copy its TeX / Remove; right-clicking a link offers Copy link
+address; right-clicking a document row offers delete. The menu's clipboard
+rows keep the editor's focus and selection alive (their mousedown is
+swallowed, so Copy always has something to copy and Paste a caret to paste
+at), and **Paste reads the clipboard through a resilience chain** — the
+main-process reader first, the web Clipboard API second, the editor's own
+paste command last — so a flaky native clipboard layer on Linux can no
+longer surface as "could not read from clipboard"; the toast is honest
+only when every route refused.
+
+**Markdown that actually works — GitHub style.** Parsing is **marked**,
+the GFM parser that follows GitHub's own flavor, and the rendered document
+sits under **GitHub's markdown stylesheet** (both bundled, served through
+the whitelisted `daybreak://vendor` route) — so headings, code blocks,
+tables, quotes and links look the way they do on github.com, in both the
+paste, typing and on-demand paths. The whole practical set is covered —
+headings 1–6, `**bold**`, `*italic*`, `***bold italic***`,
+`~~strikethrough~~`, `` `code` ``, fenced code blocks (with the language
+kept as a class), GFM **tables** with alignment, `[text](url)` links,
+`![alt](src)` images, blockquotes that absorb consecutive lines, bullet /
+numbered / **task** lists, rules and paragraphs with soft-wrap — and it
+runs on three paths:
+
+- **Paste.** Plain-text pastes (a README copied from a repo's Raw view, a
+  note from a code editor) are detected conservatively — fences, tables,
+  checklists, `$$…$$` display math, several headings, or a strong signal
+  ratio across many lines must agree — and only then convert. Rich HTML
+  pastes (a rendered page, a document) keep their formatting, sanitized.
+  Ordinary prose never converts, and `Ctrl+Shift+V` or "Paste as plain
+  text" always stays literal.
+- **As you type.** `#`–`######` + space, `>` space, `-`/`*`/`+` space,
+  `1.`/`1)` space, `[]`/`[x]` space, `---`/`***`/`___` + Enter, ```` ``` ````
+  + Enter (a real code block — Enter inserts newlines, Tab inserts spaces,
+  Escape leaves, and no markdown shortcut fires inside it), `**bold**`,
+  `*italic*`, `***both***`, `~~strike~~`, `` `code` `` and `$…$`/`$$…$$`
+  convert on space.
+- **On demand.** The Markdown dialog and the right-click "Render Markdown"
+  convert exactly the text you point them at, even with auto-format off.
+
+GitHub task lists arrive as the editor's own tickable checkboxes (and a
+plain item inside a mixed list stays plain, exactly as GitHub renders it);
+raw HTML in a markdown paste passes through the sanitizer, so it can never
+smuggle scripts into the editor. If the marked bundle ever failed to load,
+the built-in block parser takes over automatically — the markdown path is
+never lost.
+
+The auto-format **M↓** toolbar toggle (persisted per app) turns the
+implicit paths off entirely — nothing then converts unless you ask — so
+the editor never surprises you. The inline `$…$` rule is deliberately
+picky: the segment must touch both delimiters and contain at least one
+math-y character, so prose like "cost $5 to $10 today" stays prose while
+`$x^2 + y^2$` becomes math.
+
+Formulas render through the bundled KaTeX, served from `daybreak://katex`
+(whitelisted assets only: the stylesheet, the script and the `KaTeX_*`
+fonts): `$…$` renders inline, `$$…$$` as a centered display block, and
+double-clicking any formula opens a live-preview TeX editor. Rich content
+pasted into a document is sanitized on the way in — scripts, event-handler
+attributes and `javascript:` URLs are stripped.
+
+### Calendar
+
+The second hub app (`daybreak://calendar`) is a local planner in the
+Proton Calendar shape. The left rail holds a purple **New event** button,
+a mini month navigator (days with events carry a dot; clicking a day
+jumps the main view) and the **Calendars** list — three calendars to start
+(Personal, Work, Family), each with its color dot, and a click toggles
+whether that calendar's events show anywhere.
+
+**Calendars are user-managed categories.** "New calendar" under the list
+creates one — a name and one of six colors picked in a small dialog — and
+every row offers a pencil on hover (or right-click) that opens the same
+editor to rename it, recolor it or delete it. Deleting is guarded: a
+confirm states up front where the events go, and the main process folds a
+deleted calendar's events into the first surviving one, so nothing is
+lost; the planner refuses to drop its last calendar. Ids are minted by
+the main process, so events can never orphan.
+
+**Import / Export** sit at the bottom of the rail and carry the whole
+planner — calendars and events — as one `.json` file through the same
+native dialogs the Bookmarks and History pages use (see *Exporting and
+importing data* below). Imports merge: calendars are matched by name
+(existing wins its color), events dedupe by calendar + title + start +
+end + all-day, so re-importing a file never doubles anything and nothing
+already saved is overwritten; a toast reports imported and skipped counts.
+
+The main area flips between **Month**, **Week** and **Day** views of the
+same data:
+
+- **Month** paints events as colored chips (timed ones carry their start
+  time; all-day ones render as solid chips), three per cell with a
+  "+N more" that jumps to the day view; today's cell carries the filled
+  number badge. Dragging a chip onto another day MOVES the event — time of
+  day and duration survive, multi-day spans included.
+- **Week** and **Day** put timed events on an hour grid (48 px per hour,
+  scrollable, opened at 7 AM — or 90 minutes before "now" when today is in
+  range), with overlapping events lane-packed side by side, a dedicated
+  all-day row, and a live current-time line. The day headers jump to the
+  day view.
+- Clicking an empty day (month) or an empty half-hour slot (week/day)
+  opens the event dialog prefilled with that slot; clicking a chip opens
+  the editor. The dialog covers title, calendar (color-picked), all-day,
+  start and end date/time, location and notes, with Delete on existing
+  events; an event ending before it starts is corrected on save.
+
+Events persist in `calendar.json` (timed events as epoch instants, all-day
+ones as local-midnight spans; end timestamps are exclusive, so a one-day
+all-day event paints one cell, not two) and every open Calendar page
+re-renders itself on change through the store auto-sync. Keyboard: `T`
+today, arrow keys navigate, `D` / `W` / `M` switch views, `Escape` closes
+the dialog.
+
+### Instant internal pages
+
+Opening any internal page — or a new tab — costs no renderer cold-start
+and no string building: every internal page's HTML is prebuilt once at
+startup (not just the New Tab page), and each window keeps one
+pre-created, `about:blank`-parked `WebContentsView` whose renderer
+process is already alive. A new tab hands its URL to that warm view
+(after clearing the placeholder from history) and the pool refills a
+beat later; the spare dies with its window. The same preferences object
+builds both pooled and fresh views, so a recycled renderer is configured
+exactly like a brand-new one.
+
 ### Clipboard history
 
 The second app in the hub (`daybreak://clipboard`, also "Clipboard
 history" in the main menu) keeps the last 1,000 copies made anywhere on
-the computer while Daybreak is running: the main process reads the SYSTEM
-clipboard directly, twice a second, and each new text lands in a
-searchable list, newest first — so an earlier copy is one click away again
-no matter how many copies happened since. The poll does not care whether a
-Daybreak window is focused or even open, and it does not rely on in-app
-copy events: copies made in other applications, while every Daybreak
-window sits in the background, or in quick succession all land in the
-store. Clicking a row (or its Copy button) writes that entry back to the
-clipboard behind a confirmation toast; Remove drops one row; Clear all
-asks first and then empties the recorded history, leaving the clipboard's
-current content alone. The store persists in `clipboard.json`, capped at
-1,000 entries with the last 100,000 characters per entry; consecutive
-duplicates collapse, and re-copying an older entry records it again as a
-new copy. The page is an auto-sync surface — copies made in another window
-appear in the open page at once. Two things are deliberately never
-recorded: re-copying an entry from the history page itself, and every
-password copied from the Passwords page (a short suppression window
-around the app's own secret writes keeps the store free of them).
+the computer while Daybreak runs: the main process reads the SYSTEM
+clipboard directly, and each new text lands in a searchable list, newest
+first — so an earlier copy is one click away again no matter how many
+copies happened since. The poll does not rely on in-app copy events:
+copies made in other applications, while every Daybreak window sits in
+the background, or in quick succession all land in the store. Its cadence
+serves the same history with a fraction of the wake-ups: while copies are
+actually arriving it samples every 500 ms (that burst window is what
+keeps two quick copies from collapsing into one), once the clipboard has
+been quiet for 12 s the cadence relaxes to 1.6 s (a fresh change snaps
+it straight back), and with every window closed the poll pauses
+entirely. Clicking a row (or its Copy button) writes that entry back to
+the clipboard behind a confirmation toast; Remove drops one row; Clear
+all asks first and then empties the recorded history, leaving the
+clipboard's current content alone. The store persists in
+`clipboard.json`, capped at 1,000 entries with the last 100,000
+characters per entry; consecutive duplicates collapse, and re-copying an
+older entry records it again as a new copy. The page is an auto-sync
+surface — copies made in another window appear in the open page at once.
+Two things are deliberately never recorded: re-copying an entry from the
+history page itself, and every password copied from the Passwords page
+(a short suppression window around the app's own secret writes keeps the
+store free of them).
 
 ### Address bar
 
@@ -762,9 +979,11 @@ card under it: the page title, its host, and a screenshot of the page. The
 ACTIVE tab is captured live; a background tab shows the frame grabbed the
 instant it was switched away from (the only moment its view still has real
 size), keyed by URL so a navigation invalidates it — a discarded tab keeps
-showing the last frame it ever had, and a parked tab announces itself
-("Parked by Memory Saver — click to resume"). Anything without a usable
-frame gets a neutral placeholder instead of a broken image. The card
+showing the last frame it ever had — and a tab PARKED by the Memory Saver
+now always carries its page: a thumbnail is captured at the moment of
+parking, so the preview shows the parked page with its saving figure
+underneath (see Memory Saver). Anything without a usable frame gets a
+neutral placeholder instead of a broken image. The card
 follows the chip horizontally, never leaves the window, and clicking it
 switches to that tab; leaving the tab (or scrolling the strip, opening any
 menu, or the tab vanishing) dismisses it.
@@ -794,29 +1013,46 @@ bookmarks bar when a tab is dragged out.
 #### Tab groups
 
 Right-click a tab and choose **Add to group** — a new group, or any group
-that already exists in the window. Members show a colored underline, and
-each group's block in the strip is prefixed by a header chip in the
-group's own style: a softly tinted pill — the group color mixed into the
-strip background — carrying the group's color as a solid dot beside the
-group's name.
+that already exists in the window. The group renders as one continuous
+shape, the way mainstream browsers draw them: a 1px outline in the group
+color wraps the label pill and every member tab, member tabs sit on a
+light tint of the group color (the active tab keeps its raised look, and
+the block's inner corners are squared off so the outline reads as one
+container), and the label is a solid pill in the group color carrying the
+group's name in white. New groups start unnamed — just a solid color dot
+— until you name them. A COLLAPSED group becomes a small floating chip —
+the group's initial in a solid pill, wrapped by a fully-visible rounded
+outline that floats 3px above the toolbar line (an unnamed group collapses
+to a circle around its dot) — so the outline is never sliced by the strip's
+bottom edge, and hovering the chip tells you the name, the tab count and
+that a click expands it.
 
 - **Adding to a new group opens the group editor** right under the new
-  chip: the name is preselected so typing renames it immediately, an
-  eight-color palette sits beside it and applies the color live, and Save
-  (or `Enter`) commits the name. The same editor opens from the chip
-  menu's Rename….
-- **The header chip is the group's handle**: click it to collapse (the
-  block folds into the chip, which then also shows the member count
-  beside the dot and the name; click again to expand) and right-click it
-  for the group menu — Rename…, eight colors, Ungroup all tabs, and Close
+  chip: the name field starts empty and focused so typing names it
+  immediately, an eight-color palette sits beside it and applies the color
+  live, and Save (or `Enter`) commits the name. The same editor opens from
+  the pill menu's Rename….
+- **The label pill is the group's handle**: click it to collapse (the
+  block folds into a small pill showing the group's initial — or just the
+  dot when unnamed; click again to expand) and right-click it for the
+  group menu — **New tab in group** (creates an active tab already filed
+  into the group), Rename…, eight colors, Ungroup all tabs, and Close
   group (closes every member at once). A collapse never hides the active
   tab: collapsing the group that holds it first moves focus to a tab
   outside the group, and if the whole strip is one group the collapse is
   refused.
-- **Membership follows the drag**: dropping a tab between two tabs of the
-  same group adds it to that group; dragging a member out of its block
-  removes it (and a group whose last member goes away disappears). A group
-  with a single member is a legitimate state — the chip just shows "1".
+- **Dragging the label moves the whole group**: the label pill plus every
+  member tab travel as one block, drops aimed inside another group snap to
+  that group's nearest boundary (groups are never split), pinned tabs are
+  never crossed, and collapsed groups drag by their header alone.
+- **Membership follows the DRAGGED tab only**: dropping it between two
+  tabs of the same group adds it to that group; dragging a member away
+  from its block removes it (and a group whose last member goes away
+  disappears); dropping it back adjacent to its own block keeps it in.
+  No other tab changes membership from someone else's drag — dragging a
+  grouped tab across an ungrouped neighbor never pulls that neighbor into
+  the group — and a one-tab group travels with its member instead of
+  evicting it. A group with a single member is a legitimate state.
 - **Pinned tabs never join groups** — the menu entries hide for them, and
   pinning a grouped tab pulls it out.
 - Every tab added to a group moves to sit directly after that group's
@@ -866,10 +1102,11 @@ the Bookmarks page follows any bookmark or folder change (including a
 bookmarked site renaming itself), the Passwords page follows logins,
 the History page follows browsing, the Downloads page follows download
 progress (coalesced like the debounced disk writes), the New Tab tiles
-follow bookmark and tile-preference changes, and Settings re-applies
-values changed in another window while skipping the control you are
-typing in. Revealed-password state and the scoped view survive the
-refresh; the toolbar overlay keeps its own separate, faster push path.
+and the Recently visited widget follow bookmark, history and
+favicon changes, the Calendar page follows event changes, and Settings
+re-applies values changed in another window while skipping the control
+you are typing in. Revealed-password state and the scoped view survive
+the refresh; the toolbar overlay keeps its own separate, faster push path.
 
 ### Memory Saver
 
@@ -910,12 +1147,6 @@ scroll containers are snapshotted — captured on `visibilitychange`, the
 moment Chromium itself recommends — and replayed after the reload.
 
 **Manual memory save** — right-click any background tab and pick
-"Memory save" to park it NOW, skipping the freeze delay (form-dirty and
-live-connection tabs included: freezing keeps DOM and typed values in
-RAM, so nothing is lost; the active, pinned, loading and audible tabs
-don't offer the item). A parked tab's menu flips to "Resume tab" — waking
-it WITHOUT switching to it — and its chip dims subtly. Clicking a parked
-tab resumes it instantly, as always.
 "Memory save" to park it NOW, skipping the freeze delay, in ONE click
 (form-dirty and live-connection tabs included: freezing keeps DOM and
 typed values in RAM, so nothing is lost; the active, pinned, loading and
@@ -923,7 +1154,21 @@ audible tabs don't offer the item). Right before the freeze lands, the
 page's scroll position and typed values are captured fresh — the one
 moment it can still run the collector — so nothing is ever stranded. A
 parked tab's menu flips to "Resume tab" — waking it WITHOUT switching to
-it — and its chip dims subtly. Clicking a parked tab resumes it
+it — and its chip dims subtly. **Hovering a parked tab's chip shows the
+page AND what it is freeing**: the hover card floats with the page's
+preview on top — a thumbnail is captured at the moment a tab is parked
+(the view is briefly sized up for the capture while staying fully covered
+by the active tab, so nothing flashes), which means even a tab that was
+never opened on screen shows its page — and right under the preview a
+green Memory Saver row: "Frozen by Memory Saver — saving N MB" for a
+frozen tab (the working set the renderer held when it was parked, minus
+what the frozen process still holds, measured live) and "Discarded by
+Memory Saver — saving N MB" for a discarded one (the whole renderer
+working set at the moment it died). The numbers come from the same
+per-process metrics the Performance page's task table uses, matched to
+the tab's renderer by PID; a measurement failure simply leaves the row
+out rather than showing a wrong number.
+Clicking a parked tab resumes it
 instantly, as always — and the resume is VERIFIED: about a second after
 a parked tab wakes, it is pinged; a healthy page answers and nothing
 happens, while a page that stays silent is nudged back to active, forced
@@ -978,7 +1223,14 @@ of one process per tab, which is most of what "browsers eat RAM" means,
 while the private window's in-memory partition never shares with the
 default session — and Chromium's intensive wake-up throttling collapses a
 hidden page's timers to one wake per minute after five minutes hidden, so
-an unprotected idle background tab spends essentially no CPU. No benchmark
+an unprotected idle background tab spends essentially no CPU. The
+always-on timers the app itself runs are shaped too: the clipboard
+watcher samples fast only while copies are actually arriving (500 ms
+burst, 1.6 s relaxed after 12 s of quiet, paused entirely with no window
+open — see Clipboard history), and under real RAM pressure the spare
+renderer pool is dropped before any parked tab is touched — each spare is
+a full Chromium renderer, and under pressure it is the cheapest RAM in
+the app to give back. No benchmark
 numbers are claimed here; measure on your own hardware.
 
 ### Downloads tray and save folder
@@ -1074,6 +1326,15 @@ native window. A small set of CSS rules also hides common ad containers
 | `Alt+←` / `Alt+→` | Back / forward |
 | Middle-click a tab | Close tab |
 | Middle-click a bookmark | Open in background tab |
+
+In the Calendar app (`daybreak://calendar`):
+
+| Shortcut | Action |
+|---|---|
+| `T` | Jump to today |
+| `←` / `→` | Previous / next day, week or month |
+| `D` / `W` / `M` | Day / week / month view |
+| `Escape` | Close the event dialog |
 
 ---
 
@@ -1231,8 +1492,16 @@ targets a specific layer, so a failure narrows down where to look.
 | 97 | Open Settings → Performance; type a custom freeze delay (e.g. 7 minutes), a custom memory threshold (e.g. 512 MB) and a custom frozen cap (e.g. 30) into the number fields; restart the app | Tier settings | Every value saves itself at once, syncs to the Performance page and survives the restart; typing something out of range (0 minutes, -5 MB, 99999 MB) clamps to the nearest legal value (1–60 minutes, 0–16384 MB, 0–500 tabs) instead of breaking the sweep. |
 | 98 | With Memory Saver on, right-click a background tab → Memory save; then right-click it again | Manual memory save | The tab parks at ONCE on the first click (its chip dims, the Performance page's frozen count ticks up) without waiting the freeze delay — no "try again" prompt; the second right-click shows Resume tab, which wakes it without switching to it; the active, pinned, loading and audible tabs offer no Memory save item. |
 | 98b | Memory-save a background tab, wait a moment, then click it (repeat with several different sites, including a heavy one) | Freeze recovery | Clicking a parked tab shows the page, not a blank frame — usually instantly; if a page ever fails to wake it reactivates itself within a couple of seconds (brief cached reload, scroll and typed values back); a tab parked then left alone for minutes still comes back when clicked. |
-| 99 | Hover a tab for half a second | Tab hover preview | A small card floats under the tab with the page title, host and a screenshot (live for the active tab, last frame for background ones, a "Parked by Memory Saver" placeholder for parked ones); it follows the chip, never leaves the window, clicks through to the tab, and vanishes when the pointer leaves, the strip scrolls, or a menu opens. |
+| 99 | Hover a tab for half a second | Tab hover preview | A small card floats under the tab with the page title, host and a screenshot (live for the active tab, last frame for background ones); it follows the chip, never leaves the window, clicks through to the tab, and vanishes when the pointer leaves, the strip scrolls, or a menu opens. |
+| 99b | Memory-save a tab that was never opened on screen, then hover its chip | Parked-tab hover preview + saving | The card shows the parked page's preview (captured at park time) and, directly under it, a green row: "Frozen by Memory Saver — saving N MB"; a discarded tab reads "Discarded by Memory Saver — saving N MB"; a tab the saver never parked shows no saving row. |
 | 100 | Open `daybreak://settings` and click through the left nav; search "theme", then clear the search | One-section settings | Each nav item shows ONLY its section — the page never scrolls through several sections top-to-bottom; the URL hash follows the section; searching temporarily shows every section filtered to matching rows and clearing it returns to the single section that was open. |
+| 101 | Put tabs A and B in one group at the left of the strip with ungrouped tab C to their right; drag B to the right of C | Group drag: bystander stays out | B leaves the group, A keeps it as a singleton, and C is NOT pulled into the group; the strip shows the group chip with one member. |
+| 102 | Drag an ungrouped tab between two members of one group, then drop a grouped tab right next to its own block | Group drag: join / stay | The ungrouped tab joins the group; the grouped tab dropped adjacent to its own block stays in it. |
+| 103 | Open the New Tab page for the first time | Weather auto-detect | The Weather card detects the location automatically (city name shows), then renders current conditions, feels-like / humidity / wind, five hour cells and a three-day outlook; an offline run shows a clean Retry + "Choose a city" state instead. |
+| 104 | Click the Weather card's pin button; search a city; add it; toggle °C/°F; restart the app | Weather picker | The picker searches worldwide and saves the picked city; switching saved places works; the unit toggle persists across the restart. |
+| 105 | On the New Tab page, drag a Recently visited row above another; right-click one and choose Remove from list | Recently visited widget | Rows drag to reorder (order survives a reload); Remove drops the row from the widget, and visiting the page again brings it back; middle click opens a background tab. |
+| 106 | Open the Apps hub → Calendar; create events (timed + all-day), edit one, drag a chip to another day | Calendar basics | Month/Week/Day views render; the dialog prefills from the clicked slot; all-day events paint ONE cell; dragging a chip moves the event with its time and duration; an edit or delete in one window appears in every open Calendar page at once. |
+| 107 | In the Calendar sidebar, click a mini-calendar day with a dot and toggle a calendar off/on | Calendar rail | The mini day jump moves the main view; toggling a calendar hides its chips everywhere and toggling back restores them. |
 
 ---
 
@@ -1252,6 +1521,10 @@ main.js
 │                             adblock-stats.json (lifetime blocked-request
 │                             counters, pruned to the heaviest sites),
 │                             clipboard.json (clipboard history, capped),
+│                             notes.json (Notes app documents — title plus
+│                             the editor's rich-text HTML, autosaved),
+│                             calendar.json (Calendar app: calendars with
+│                             colors + all events, autosaved),
 │                             favicon-cache.json
 │                             (host → favicon URL, capped)
 │                             in Electron's userData folder (the passwords

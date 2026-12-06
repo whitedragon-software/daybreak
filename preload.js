@@ -17,7 +17,11 @@ contextBridge.exposeInMainWorld('api', {
   toggleMuteTab: (id) => ipcRenderer.invoke('tabs:toggleMute', id),
   viewSource: (id) => ipcRenderer.invoke('tabs:viewSource', id),
   reopenClosedTab: () => ipcRenderer.invoke('tabs:reopenClosed'),
-  reorderTabs: (orderedIds) => ipcRenderer.send('tabs:reorder', orderedIds),
+  // orderedIds is the full strip order; movedId names the tab the user
+  // actually dragged (null for a group-label drag, which moves the whole
+  // block). main.js applies group join/leave rules to the moved tab only —
+  // bystander tabs never change membership from someone else's drag.
+  reorderTabs: (orderedIds, movedId) => ipcRenderer.send('tabs:reorder', orderedIds, movedId || null),
   // Tab tear-off / cross-window hand-off. While a tab drag is outside its
   // own strip, the overlay reports the cursor's SCREEN position (throttled
   // there) so main.js can point the other window's overlay at an insertion
@@ -35,6 +39,9 @@ contextBridge.exposeInMainWorld('api', {
   // tab; groupId must belong to the tab's own window (main.js validates).
   addTabToGroup: (tabId, groupId) => ipcRenderer.invoke('tabs:groupAdd', tabId, groupId),
   removeTabFromGroup: (tabId) => ipcRenderer.invoke('tabs:groupRemove', tabId),
+  // Chrome's group-menu action: spawn a new tab already filed into this
+  // group (the group's block un-collapses and the tab becomes active).
+  newTabInGroup: (groupId) => ipcRenderer.invoke('tabs:groupNewTab', groupId),
   setGroupProps: (groupId, patch) => ipcRenderer.invoke('tabs:groupProps', groupId, patch),
   ungroupTabGroup: (groupId) => ipcRenderer.invoke('tabs:groupUngroup', groupId),
   closeTabGroup: (groupId) => ipcRenderer.invoke('tabs:groupClose', groupId),
@@ -57,6 +64,11 @@ contextBridge.exposeInMainWorld('api', {
   memorySaveTab: (id) => ipcRenderer.invoke('tabs:memorySave', id),
   memoryResumeTab: (id) => ipcRenderer.invoke('tabs:memoryResume', id),
   tabPreview: (id) => ipcRenderer.invoke('tabs:preview', id),
+  // What the Memory Saver is currently freeing for a parked tab — the
+  // hover card's "saving ~N MB" row (frozen: park-time working set minus
+  // what the frozen process still holds; discarded: the whole working set
+  // the renderer had when it was killed). null when nothing is parked.
+  tabMemInfo: (id) => ipcRenderer.invoke('tabs:memInfo', id),
 
   // navigation
   navigate: (id, url) => ipcRenderer.invoke('nav:go', { id, url }),

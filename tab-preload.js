@@ -643,6 +643,43 @@ if (window.location.protocol === 'daybreak:') {
     removeClipboardItem: (id) => ipcRenderer.invoke('clipboard:remove', id),
     clearClipboard: () => ipcRenderer.invoke('clipboard:clear'),
 
+    // Notes app (daybreak://notes). list returns metadata only (titles and
+    // timestamps — the doc list never waits on every document's body);
+    // get/save/delete operate on one document. save with no id creates;
+    // content is the editor's own HTML.
+    getNotes: () => ipcRenderer.invoke('notes:list'),
+    getNote: (id) => ipcRenderer.invoke('notes:get', id),
+    saveNote: (payload) => ipcRenderer.invoke('notes:save', payload),
+    deleteNote: (id) => ipcRenderer.invoke('notes:delete', id),
+
+    // Calendar app (daybreak://calendar). list returns calendars + events;
+    // saveEvent upserts one event (no id creates); deleteEvent removes one;
+    // saveCalendars rewrites the calendar list (names/colors only — event
+    // data lives on events, never here).
+    getCalendar: () => ipcRenderer.invoke('calendar:list'),
+    saveCalendarEvent: (payload) => ipcRenderer.invoke('calendar:saveEvent', payload),
+    deleteCalendarEvent: (id) => ipcRenderer.invoke('calendar:deleteEvent', id),
+    saveCalendars: (list) => ipcRenderer.invoke('calendar:saveCalendars', list),
+
+    // New Tab weather widget. All three run their network in the main
+    // process (cached there): current = forecast for coordinates
+    // (unit 'c' | 'f'), geocode = place search for the location picker,
+    // locate = the automatic first location from IP geolocation.
+    weatherCurrent: (lat, lon, unit) => ipcRenderer.invoke('weather:current', lat, lon, unit),
+    weatherGeocode: (query) => ipcRenderer.invoke('weather:geocode', query),
+    weatherLocate: () => ipcRenderer.invoke('weather:locate'),
+
+    // "Paste as plain text" in the Notes app's right-click menu: the sync
+    // legacy path cannot promise plain text, so the menu asks the main
+    // process for the clipboard's text directly. internalAPI exists only
+    // on daybreak:// pages (web content never sees this bridge).
+    readClipboardText: () => ipcRenderer.invoke('clip:read'),
+    // The Notes app's right-click "Paste": both flavors (text + HTML) read
+    // in the main process, so pasting works even when the document lost
+    // focus to the menu — the renderer's own paste command cannot be
+    // trusted in that state.
+    readClipboardAll: () => ipcRenderer.invoke('clip:readAll'),
+
     getMetrics: () => ipcRenderer.invoke('perf:getMetrics'),
 
     // Archived tabs ("deep parking") for the Performance page's list: park

@@ -173,39 +173,84 @@
   .tab.frozen .tab-favicon { opacity: 0.55; }
 
   /* =============== tab groups =============== */
-  /* Membership is drawn as a colored underline on every member tab (the
-     color rides in as the --gc custom property set per element). */
-  .tab.grouped { box-shadow: inset 0 -3px 0 var(--gc, var(--accent)); }
-  /* The header chip that prefixes a group's block in the strip, modeled on
-     the tab-group chips of mainstream desktop browsers: a softly tinted
-     pill (the group color mixed into the strip background) carrying a
-     solid color dot and the group's name in ordinary text — the color
-     identity lives in the dot and the tint, not in a wall of saturated
-     paint. Click toggles collapse (a collapsed group renders ONLY its
-     header — dot, name, member count); right-click opens the group menu
-     (rename, color, ungroup, close). */
+  /* Chrome's rendering: the group is ONE continuous shape — a 1px outline
+     in the group color wrapping the label chip and every member tab (top
+     and outer sides only; the bottom edge is the toolbar line the tabs
+     already sit on), with member tabs filled by a light tint of the group
+     color and the active tab keeping its standard raised look. The label
+     chip is a small solid pill in the group color with white text; a group
+     with no name shows just a solid dot. Collapsed, the pill shows the
+     group's initial (or the bare dot) — exactly Chrome's collapsed group.
+     Position classes g-left / g-mid / g-right / g-single square off the
+     inner corners and paint only the OUTER side borders so contiguous
+     members read as one outlined container rather than per-tab boxes. */
+  .tab.grouped {
+    background: color-mix(in srgb, var(--gc, var(--accent)) 22%, var(--tabbar));
+  }
+  .tab.grouped.active { background: var(--bg); }
+  .tab.grouped:hover:not(.active) { background: color-mix(in srgb, var(--gc, var(--accent)) 30%, var(--tabbar)); }
+  .tab.grouped.g-left {
+    border-radius: 8px 0 0 0;
+    box-shadow: inset 1px 0 0 var(--gc, var(--accent)), inset 0 1px 0 var(--gc, var(--accent));
+  }
+  .tab.grouped.g-mid {
+    border-radius: 0;
+    /* pull the strip's inter-tab gap back out so members touch: the 2px
+       flex gap would otherwise break the fill and the outline apart */
+    margin-left: -2px;
+    box-shadow: inset 0 1px 0 var(--gc, var(--accent));
+  }
+  .tab.grouped.g-right {
+    border-radius: 0 8px 0 0;
+    margin-left: -2px;
+    box-shadow: inset -1px 0 0 var(--gc, var(--accent)), inset 0 1px 0 var(--gc, var(--accent));
+  }
+  .tab.grouped.g-single {
+    border-radius: 8px 8px 0 0;
+    box-shadow: inset 1px 0 0 var(--gc, var(--accent)), inset -1px 0 0 var(--gc, var(--accent)), inset 0 1px 0 var(--gc, var(--accent));
+  }
+  /* The header cell: transparent, full tab height, carrying the container
+     outline's left and top edges; the solid label pill floats inside it
+     with Chrome's padding around the label. Collapsed, the outline wraps
+     all four sides of the pill instead. Grabbing the cell drags the whole
+     group (Chrome's group drag). */
   .group-header {
-    display: flex; align-items: center; gap: 6px;
-    height: 24px; margin: 0 2px 3px 0; padding: 0 9px;
-    border-radius: 12px; flex-shrink: 0; max-width: 150px;
-    font-size: 11px; font-weight: 600; line-height: 1;
-    color: var(--text);
-    background: color-mix(in srgb, var(--gc, var(--accent)) 30%, var(--tabbar));
-    cursor: pointer; overflow: hidden;
+    display: flex; align-items: center;
+    height: 30px; margin: 0; padding: 0 5px 0 4px;
+    border-radius: 8px 0 0 8px; flex-shrink: 0;
+    max-width: 160px; overflow: hidden;
+    cursor: grab; background: transparent;
+    box-shadow: inset 1px 0 0 var(--gc, var(--accent)), inset 0 1px 0 var(--gc, var(--accent));
     transition: filter .1s ease;
   }
-  .group-header:hover { filter: brightness(0.95); }
-  body.dark .group-header:hover, body.private .group-header:hover { filter: brightness(1.2); }
+  .group-header:active { cursor: grabbing; }
+  .group-header[data-collapsed="1"] {
+    /* A collapsed group is a FLOATING chip: its outline wraps all four
+       sides, so the header must not touch the strip's bottom edge — the
+       outline's bottom line used to land exactly on the strip's overflow
+       boundary and get sliced in half. Float it 3px above the toolbar
+       line at pill+padding height (26px) like Chrome's collapsed chip. */
+    height: 26px; margin-bottom: 3px; align-self: flex-end;
+    border-radius: 13px;
+    padding: 0 3px;
+    box-shadow: inset 1px 0 0 var(--gc, var(--accent)), inset -1px 0 0 var(--gc, var(--accent)), inset 0 1px 0 var(--gc, var(--accent)), inset 0 -1px 0 var(--gc, var(--accent));
+  }
+  .group-header.grp-dragging { opacity: 0.5; }
+  .group-header:hover .gh-pill { filter: brightness(1.06); }
+  .gh-pill {
+    display: flex; align-items: center; gap: 5px;
+    height: 20px; padding: 0 8px; max-width: 150px;
+    border-radius: 10px; background: var(--gc, var(--accent));
+    font-size: 11px; font-weight: 600; line-height: 20px;
+    color: #fff; pointer-events: none;
+  }
   .group-header .gh-dot {
     width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0;
-    background: var(--gc, var(--accent));
+    background: #fff;
   }
-  .group-header .gh-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; }
-  .group-header .gh-count {
-    background: color-mix(in srgb, var(--gc, var(--accent)) 55%, var(--tabbar));
-    border-radius: 8px; padding: 2px 6px;
-    font-size: 9.5px; flex-shrink: 0; pointer-events: none;
-  }
+  .group-header.unnamed .gh-pill { padding: 0; width: 18px; justify-content: center; border-radius: 50%; }
+  .group-header.unnamed[data-collapsed="1"] .gh-pill { width: 20px; }
+  .group-header .gh-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   /* Private-window indicator — a small pill next to the logo, shown on
      every private window (body.priv) and CLICKABLE: it is the quick toggle
@@ -436,6 +481,17 @@
   }
   .thc-ph svg { width: 22px; height: 22px; opacity: .55; }
   .thc-ph span { max-width: 100%; line-height: 1.4; }
+  /* Memory Saver row: what a parked tab is currently freeing. Hidden by
+     default; the hover logic fills it in only for frozen / discarded tabs
+     and only when main.js measured a real number. */
+  .thc-mem {
+    display: none; align-items: center; gap: 7px;
+    padding: 7px 12px; border-top: 1px solid var(--border);
+    font-size: 11px; color: #1e8e3e; background: color-mix(in srgb, #1e8e3e 8%, transparent);
+  }
+  .thc-mem.show { display: flex; }
+  .thc-mem svg { width: 12px; height: 12px; flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  body.dark .thc-mem { color: #81c995; background: color-mix(in srgb, #81c995 10%, transparent); }
 
   /* =============== bookmark editor =============== */
   /* Declared after .floating-menu so its overflow override wins. */
@@ -837,6 +893,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 15.5l-4.5-4.5L9 18.5"/></svg>
       <span></span>
     </div>
+    <div class="thc-mem"><svg viewBox="0 0 24 24"><path d="M12 21c-5 0-8-3-8-8 0-6 5-9 8-10 3 1 8 4 8 10 0 5-3 8-8 8z" opacity="0"/><path d="M12 3C9 7 6 9.5 6 13.5A6 6 0 0 0 12 20a6 6 0 0 0 6-6.5C18 9.5 15 7 12 3z"/></svg><span></span></div>
   </div>
 
   <div id="toast"></div>
@@ -900,6 +957,7 @@
   </div>
 
   <div id="groupContextMenu" class="floating-menu">
+    <div class="menu-item" id="grpCtxNewTab"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg></span><span class="mi-label">New tab in group</span></div>
     <div class="menu-item" id="grpCtxRename"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 19.5l1-4L16 5a1.6 1.6 0 0 1 2.3 0l.7.7a1.6 1.6 0 0 1 0 2.3L8.5 18.5l-4 1z"/></svg></span><span class="mi-label">Rename group&#8230;</span></div>
     <div class="color-row" id="grpColorRow"></div>
     <div class="menu-divider"></div>
@@ -1219,6 +1277,11 @@
   var suppressNextTabClick = false;
   var TAB_DRAG_THRESHOLD = 5;
   var TAB_DETACH_DROP = 36; // px below the toolbar edge before a drag means "tear off"
+  // Chrome's group drag: grabbing a group's label moves the whole block
+  // (label pill + member tabs) as one unit. Populated on header mousedown,
+  // consumed by the document-level move/up handlers below.
+  var groupDrag = null;
+  var GROUP_DRAG_THRESHOLD = 5;
 
   function ensureTabElement(tab) {
     var el = tabElById[tab.id];
@@ -1414,6 +1477,23 @@
     if (tab.favicon) fav.src = tab.favicon; else fav.removeAttribute('src');
     hoverCard.querySelector('.thc-title').textContent = tab.loading ? 'Loading\u2026' : (tab.title || 'New Tab');
     hoverCard.querySelector('.thc-host').textContent = hostOf(tab.url) || 'New Tab';
+    // Memory Saver row: only parked tabs (frozen JS-paused, or fully
+    // discarded) carry a real saving — main.js measured it at park/discard
+    // time. Every other tab hides the row again. Request id guards the
+    // async answer against the card having moved on.
+    var memRow = hoverCard.querySelector('.thc-mem');
+    memRow.classList.remove('show');
+    if (tab.frozen || tab.discarded) {
+      window.api.tabMemInfo(tab.id).then(function (info) {
+        if (req !== hoverCardReqId || hoverCardTabId !== tab.id) return;
+        if (info && info.savedMB >= 1) {
+          memRow.querySelector('span').textContent =
+            (info.tier === 'discarded' ? 'Discarded by Memory Saver \u2014 saving ' : 'Frozen by Memory Saver \u2014 saving ')
+            + info.savedMB + ' MB';
+          memRow.classList.add('show');
+        }
+      }).catch(function () { /* no number, no row */ });
+    }
     // Placeholder first, then the screenshot fades in over it when the
     // capture/cache round-trip answers.
     applyHoverCardShot(null, tab);
@@ -1493,23 +1573,34 @@
       el = document.createElement('div');
       el.className = 'group-header';
       el.dataset.groupId = g.id;
-      // Chip anatomy: solid color dot (the group's identity), name, and a
-      // member-count bubble that only appears while collapsed. Built once
-      // and updated in place, like the tab elements.
+      // Chrome's anatomy: a transparent full-height cell carrying the
+      // container outline's left/top edges, with a solid color pill inside
+      // it — dot + name while expanded, the group's initial (or just the
+      // dot when unnamed) while collapsed. Built once, updated in place,
+      // like the tab elements.
+      el._pill = document.createElement('div');
+      el._pill.className = 'gh-pill';
+      el.appendChild(el._pill);
       el._dot = document.createElement('span');
       el._dot.className = 'gh-dot';
-      el.appendChild(el._dot);
+      el._pill.appendChild(el._dot);
       el._name = document.createElement('span');
       el._name.className = 'gh-name';
-      el.appendChild(el._name);
-      el._count = document.createElement('span');
-      el._count.className = 'gh-count';
-      el.appendChild(el._count);
+      el._pill.appendChild(el._name);
       el.addEventListener('click', function () {
+        if (suppressNextTabClick) { suppressNextTabClick = false; return; }
         var cur = groupById(el.dataset.groupId);
         if (cur) window.api.setGroupProps(cur.id, { collapsed: !cur.collapsed });
       });
-      el.addEventListener('mousedown', function (e) { e.stopPropagation(); }); // never start a window drag
+      el.addEventListener('mousedown', function (e) {
+        if (e.button !== 0) return;
+        e.stopPropagation(); // never start a window drag
+        hideHoverCard();
+        // Grabbing the label drags the WHOLE group (Chrome's group drag);
+        // a click without movement still toggles collapse — the mouseup
+        // handler only commits a reorder once the drag actually started.
+        groupDrag = { gid: el.dataset.groupId, el: el, startX: e.clientX, startY: e.clientY, dragging: false };
+      });
       el.addEventListener('dblclick', function (e) { e.stopPropagation(); }); // never maximize
       el.addEventListener('contextmenu', function (e) {
         e.preventDefault();
@@ -1520,14 +1611,18 @@
       groupElById[g.id] = el;
     }
     var members = groupMembers(g.id).length;
-    // The tint and the dot both read the group color from the --gc custom
-    // property, so a recolor is a single property write.
+    // The tint, the pill and the outline all read the group color from the
+    // --gc custom property, so a recolor is a single property write.
     el.style.setProperty('--gc', g.color);
-    el._name.textContent = g.name || 'New group';
-    el._count.textContent = String(members);
-    el._count.style.display = collapsed ? '' : 'none';
+    el._name.textContent = collapsed ? (g.name ? g.name[0].toUpperCase() : '') : (g.name || '');
+    el._name.style.display = (collapsed && !g.name) ? 'none' : '';
+    // A collapsed NAMED group shows the initial alone (Chrome hides the dot
+    // there); every other state keeps the dot next to the name.
+    el._dot.style.display = (collapsed && g.name) ? 'none' : '';
+    el.classList.toggle('unnamed', !g.name);
     el.dataset.collapsed = collapsed ? '1' : '0';
-    el.title = (g.name || 'New group') + ' \u2014 click to ' + (collapsed ? 'expand' : 'collapse') + ', right-click for options';
+    el.title = (g.name || 'Unnamed group') + ' \u00b7 ' + members + (members === 1 ? ' tab' : ' tabs') +
+      ' \u2014 click to ' + (collapsed ? 'expand' : 'collapse') + ', drag to move, right-click for options';
     return el;
   }
 
@@ -1535,10 +1630,23 @@
     // Don't let a background state push (another tab's spinner, etc.) fight
     // the live drag-reorder preview below — it would snap the dragged tab
     // back to its pre-drag position mid-gesture. Normal rendering resumes
-    // the instant the drag ends.
+    // the instant the drag ends. Same guard for the group drag, which moves
+    // the whole block live.
     if (tabDrag && tabDrag.dragging) return;
+    if (groupDrag && groupDrag.dragging) return;
 
     var ordered = orderedTabs();
+    // Per-group member positions for the Chrome container look: the first
+    // member rounds its left corners and paints the left outline edge, the
+    // last rounds right and paints the right edge, the middle ones stay
+    // square, and a one-tab group gets the single-box treatment.
+    var grpCount = {};
+    var grpIdx = {};
+    ordered.forEach(function (tab) {
+      if (!tab.group) return;
+      grpCount[tab.group] = (grpCount[tab.group] || 0) + 1;
+      grpIdx[tab.id] = grpCount[tab.group] - 1;
+    });
     // appended tracks what actually landed in the strip this pass — members
     // of collapsed groups are NOT appended (their elements leave the DOM but
     // stay cached for when the group expands again).
@@ -1573,6 +1681,18 @@
       lastGroup = tab.group || null;
       appended[tab.id] = true;
       tabstrip.appendChild(el); // re-appending an already-attached node just reorders it, no re-animation
+      if (grp) {
+        var n = grpCount[grp.id], i = grpIdx[tab.id];
+        var pos = n === 1 ? 'g-single' : (i === 0 ? 'g-left' : (i === n - 1 ? 'g-right' : 'g-mid'));
+        if (el._gpos !== pos) {
+          el.classList.remove('g-left', 'g-mid', 'g-right', 'g-single');
+          el.classList.add(pos);
+          el._gpos = pos;
+        }
+      } else if (el._gpos) {
+        el.classList.remove('g-left', 'g-mid', 'g-right', 'g-single');
+        el._gpos = null;
+      }
     });
     Object.keys(tabElById).forEach(function (id) {
       if (!appended[id]) { tabElById[id].remove(); delete tabElById[id]; delete tabSigById[id]; }
@@ -1711,11 +1831,116 @@
       if (!inToolbar && !inNeutral) {
         window.api.dropTabOutside(tabDrag.id, tabDrag.screenX || 0, tabDrag.screenY || 0);
       } else {
-        window.api.reorderTabs(collectStripOrder());
+        // Pass the dragged tab's id: main.js applies its group join/leave
+        // rules to THIS tab only. Without it, membership was inferred from
+        // adjacency for every tab on the strip — which silently pulled an
+        // ungrouped bystander into a group it happened to end up inside.
+        window.api.reorderTabs(collectStripOrder(), tabDrag.id);
       }
       window.api.dragTabEnd(); // every window's insertion line goes away
     }
     tabDrag = null;
+  });
+
+  // ---- group drag (Chrome's label drag: the whole block moves as one) ----
+  // Insertion resolves exactly like a tab drag — before/after the element
+  // under the pointer by its midpoint — with two Chrome-parity exceptions:
+  // a drop aimed INSIDE another group snaps to that group's nearest
+  // boundary (groups are never split), and pinned tabs are never crossed.
+  // Collapsed groups drag by their header alone; collectStripOrder splices
+  // their hidden members back in at the header's position on drop.
+  document.addEventListener('mousemove', function (e) {
+    if (!groupDrag) return;
+    if (!groupDrag.dragging) {
+      if (Math.abs(e.clientX - groupDrag.startX) < GROUP_DRAG_THRESHOLD &&
+          Math.abs(e.clientY - groupDrag.startY) < GROUP_DRAG_THRESHOLD) return;
+      groupDrag.dragging = true;
+      groupDrag.el.classList.add('grp-dragging');
+    }
+    var overEl = document.elementFromPoint(e.clientX, e.clientY);
+    if (!overEl) return;
+    var seg = overEl.closest('.tab, .group-header');
+    var anchor = null; // block lands before this element; null = append at the end
+    if (seg && seg !== groupDrag.el) {
+      var tabRec = null;
+      if (seg.classList.contains('group-header')) {
+        if (seg.dataset.groupId === groupDrag.gid) return;
+        // Another group: approach its WHOLE block — before its header or
+        // after its last member, chosen by which half of the block the
+        // pointer is on. Members of a collapsed block are hidden; the
+        // block spans from its header to its next non-member element.
+        var segBlock = groupBlockElements(seg.dataset.groupId);
+        var firstEl = segBlock[0];
+        var lastEl = segBlock[segBlock.length - 1];
+        var r1 = firstEl.getBoundingClientRect();
+        var r2 = lastEl ? lastEl.getBoundingClientRect() : r1;
+        anchor = (e.clientX > (r1.left + r2.right) / 2) ? (lastEl ? lastEl.nextSibling : null) : firstEl;
+      } else {
+        tabRec = state.tabs.find(function (t) { return t.id === seg.dataset.tabId; });
+        if (!tabRec) return;
+        if (tabRec.group === groupDrag.gid) return; // hovering my own members
+        if (tabRec.pinned) return; // groups never cross the pinned boundary
+        if (tabRec.group) {
+          // An unexpanded member view of ANOTHER group: same snap-to-boundary
+          // rule so a drop between two of its tabs cannot split it.
+          var tgtBlock = groupBlockElements(tabRec.group);
+          var tFirst = tgtBlock[0];
+          var tLast = tgtBlock[tgtBlock.length - 1];
+          var tr1 = tFirst.getBoundingClientRect();
+          var tr2 = tLast ? tLast.getBoundingClientRect() : tr1;
+          anchor = (e.clientX > (tr1.left + tr2.right) / 2) ? (tLast ? tLast.nextSibling : null) : tFirst;
+        } else {
+          var rect = seg.getBoundingClientRect();
+          anchor = (e.clientX < rect.left + rect.width / 2) ? seg : seg.nextSibling;
+        }
+      }
+    } else if (overEl.id !== 'tabstrip') {
+      return; // released over toolbar bits below/above the strip — keep waiting
+    }
+    // Landing on one of the dragged group's own elements (or exactly where
+    // it already stands) is a no-op, not a move.
+    var selfBlock = groupBlockElements(groupDrag.gid);
+    if (anchor && selfBlock.indexOf(anchor) !== -1) return;
+    if (!anchor && selfBlock[selfBlock.length - 1].nextSibling === null) return;
+    if (anchor && anchor.classList && anchor.classList.contains('tab-drop-hint')) return;
+    selfBlock.forEach(function (el) {
+      if (anchor) tabstrip.insertBefore(el, anchor); else tabstrip.appendChild(el);
+    });
+  });
+
+  // The DOM elements of a group's block, in strip order: its header (if it
+  // is on the strip at all) plus every member tab whose element is in the
+  // strip right now (collapsed groups carry none — the header stands for
+  // the whole block, and collectStripOrder reconstructs the order on drop).
+  function groupBlockElements(gid) {
+    var els = [];
+    var header = groupElById[gid];
+    if (header && header.parentNode === tabstrip) els.push(header);
+    state.tabs.forEach(function (t) {
+      if (t.group !== gid) return;
+      var el = tabElById[t.id];
+      if (el && el.parentNode === tabstrip) els.push(el);
+    });
+    if (!els.length) {
+      // A group whose header is cached but detached (should not happen while
+      // dragging a live group) — fall back to the header element itself.
+      if (header) els.push(header);
+    }
+    return els;
+  }
+
+  document.addEventListener('mouseup', function () {
+    if (!groupDrag) return;
+    if (groupDrag.dragging) {
+      groupDrag.el.classList.remove('grp-dragging');
+      suppressNextTabClick = true;
+      // The block arrives still contiguous, so main.js's reorder keeps the
+      // group intact and merely relocates it. No moved tab id: a label drag
+      // moves the whole block as one and its members always keep their
+      // group.
+      window.api.reorderTabs(collectStripOrder(), null);
+    }
+    groupDrag = null;
   });
 
   // ---- cross-window drop hint (this window is the TARGET of a tab being
@@ -2644,7 +2869,7 @@
         it.appendChild(dot);
         var lbl = document.createElement('span');
         lbl.className = 'mi-label';
-        lbl.textContent = g.name || 'New group';
+        lbl.textContent = g.name || 'Unnamed group';
         it.appendChild(lbl);
         var cnt = document.createElement('span');
         cnt.className = 'mi-shortcut';
@@ -2740,6 +2965,10 @@
     }
     growToFit(groupContextMenu);
   }
+  document.getElementById('grpCtxNewTab').addEventListener('click', function () {
+    if (contextGroupId) window.api.newTabInGroup(contextGroupId);
+    closeAllMenus();
+  });
   document.getElementById('grpCtxRename').addEventListener('click', function () {
     var gid = contextGroupId;
     if (gid) openGroupEditor(gid); else closeAllMenus();
@@ -2767,7 +2996,10 @@
     grpEditId = gid;
     grpEditColor = g.color;
     grpEditName.value = g.name || '';
-    document.getElementById('grpEditorTitle').textContent = (g.name && g.name !== 'New group') ? 'Edit group' : 'Name this group';
+    // Groups start unnamed (a bare color dot), so an empty name means the
+    // group was never named yet — a named group (including a legacy
+    // "New group" from an older build) edits in place.
+    document.getElementById('grpEditorTitle').textContent = g.name ? 'Edit group' : 'Name this group';
     var row = document.getElementById('grpEditColors');
     row.innerHTML = '';
     GROUP_COLORS.forEach(function (c) {

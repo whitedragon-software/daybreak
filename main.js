@@ -1,4 +1,4 @@
-const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Menu, clipboard, dialog, safeStorage, screen, nativeImage } = require('electron');
+const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Menu, clipboard, dialog, safeStorage, screen, nativeImage, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -26,6 +26,15 @@ function getTwoFaHtml() {
 // console. Must be set before the app is ready.
 app.commandLine.appendSwitch('log-level', '3'); // fatal only
 app.commandLine.appendSwitch('disable-logging');
+
+// Pin Chromium's UI language to English. Without it the date/time input
+// pickers (the Calendar dialog), native select popups, context menus and
+// every Chromium-drawn control follow the OS locale — on a Chinese-language
+// machine the Calendar's time pickers read 上午/下午 and spell-check and
+// menu chrome localize too. Daybreak's own interface is English-only, so
+// the engine underneath it should speak the same language. Must be set
+// before the app is ready.
+app.commandLine.appendSwitch('lang', 'en-US');
 
 // Real compositor-level performance work, not app-side workarounds. Both
 // are well-established, broadly-shipped Chromium flags (used by e.g.
@@ -259,7 +268,11 @@ function createBrowserState(priv) {
     // collapsed, createdAt }. Members are tracked on the tabs themselves
     // (tab.group); a group with no members is pruned immediately, so what
     // the overlay is pushed always describes real, non-empty groups.
-    groups: new Map()
+    groups: new Map(),
+    // Spare renderer pool: pre-created, about:blank-parked WebContentsViews
+    // waiting to become real tabs with their renderer process already warm
+    // (see the topUpSpareView / createTabView pair).
+    spareViews: []
   };
 }
 
@@ -1589,33 +1602,72 @@ const AD_COSMETIC_CSS = `
 
 // ---------------- tabs ----------------
 
+// The webPreferences every tab view runs with — one source of truth for
+// both the fresh-view path and the spare-pool path, so a recycled spare is
+// configured exactly like a brand new view.
+function tabViewWebPreferences(st) {
+  return {
+    preload: path.join(__dirname, 'tab-preload.js'),
+    contextIsolation: true,
+    nodeIntegration: false,
+    sandbox: true,
+    // Private-window tabs get the in-memory partition; normal tabs stay
+    // on the default (persistent) session. undefined = default session.
+    partition: st.priv ? PRIVATE_PARTITION : undefined,
+    // Page-load speed, renderer side:
+    //   - v8CacheOptions 'bypassHeatCheckAndEagerCompile' makes V8
+    //     compile-and-cache page script eagerly instead of relying on
+    //     the usual heuristics, so a site's JavaScript is cached code on
+    //     its second and every later visit instead of being re-parsed
+    //     from scratch — a direct, repeat-visit load-time win.
+    //   - backgroundThrottling starts ALLOWED: Chromium's own background
+    //     throttling is the tab lifecycle's first tier. The policy in
+    //     setTabThrottled lifts it (false) for every tab that deserves
+    //     full speed — the active tab, anything loading, anything audible
+    //     and any page the user typed into — so background opens still
+    //     finish loading before the user clicks to them, while a settled
+    //     hidden tab stops burning CPU on timers and animations.
+    backgroundThrottling: true,
+    v8CacheOptions: 'bypassHeatCheckAndEagerCompile'
+  };
+}
+
+// ---------------- spare renderer pool (instant new tabs) ----------------
+//
+// A new tab used to pay Chromium's cold renderer-process start on every
+// open — a few hundred milliseconds before the requested page could even
+// begin to parse, very visible on internal pages whose HTML is otherwise
+// served from memory. One spare WebContentsView per window is kept
+// pre-created and parked on about:blank: its renderer process is already
+// alive, so createTab hands the user's URL to a view that EXISTS instead of
+// first spawning one. topUpSpareView refills the pool a beat after each
+// pop, so the tab after this one is covered too.
 function createTabView(st) {
-  return new WebContentsView({
-    webPreferences: {
-      preload: path.join(__dirname, 'tab-preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      // Private-window tabs get the in-memory partition; normal tabs stay
-      // on the default (persistent) session. undefined = default session.
-      partition: st.priv ? PRIVATE_PARTITION : undefined,
-      // Page-load speed, renderer side:
-      //   - v8CacheOptions 'bypassHeatCheckAndEagerCompile' makes V8
-      //     compile-and-cache page script eagerly instead of relying on
-      //     the usual heuristics, so a site's JavaScript is cached code on
-      //     its second and every later visit instead of being re-parsed
-      //     from scratch — a direct, repeat-visit load-time win.
-      //   - backgroundThrottling starts ALLOWED: Chromium's own background
-      //     throttling is the tab lifecycle's first tier. The policy in
-      //     setTabThrottled lifts it (false) for every tab that deserves
-      //     full speed — the active tab, anything loading, anything audible
-      //     and any page the user typed into — so background opens still
-      //     finish loading before the user clicks to them, while a settled
-      //     hidden tab stops burning CPU on timers and animations.
-      backgroundThrottling: true,
-      v8CacheOptions: 'bypassHeatCheckAndEagerCompile'
-    }
-  });
+  let view = null;
+  while (st.spareViews && st.spareViews.length) {
+    const spare = st.spareViews.pop();
+    if (spare && !spare.webContents.isDestroyed()) { view = spare; break; }
+  }
+  if (!view) return new WebContentsView({ webPreferences: tabViewWebPreferences(st) });
+  // The spare was parked on about:blank so its process would spawn; that
+  // placeholder must never surface as a back-button entry in the real tab.
+  try { view.webContents.stop(); } catch (e) { /* nothing loading */ }
+  try { view.webContents.navigationHistory.clear(); } catch (e) { /* fresh enough */ }
+  return view;
+}
+
+// Keeps exactly one warm spare per window. Runs asynchronously (a beat
+// after the previous view was taken) so it never competes with the load the
+// user is actually waiting for.
+function topUpSpareView(st) {
+  if (!winAlive(st)) return;
+  if (!st.spareViews) st.spareViews = [];
+  if (st.spareViews.length) return;
+  const view = new WebContentsView({ webPreferences: tabViewWebPreferences(st) });
+  st.spareViews.push(view);
+  // Park on about:blank: the navigation is what forces Chromium to allocate
+  // the renderer process — an un-navigated view would stay a husk.
+  view.webContents.loadURL('about:blank').catch(() => { /* a spare may die mid-load */ });
 }
 
 // Wires up everything a tab's WebContentsView needs. Used both when a tab
@@ -1808,7 +1860,14 @@ function attachTabListeners(st, id, tab) {
   });
 
   wc.on('before-input-event', (_e, input) => handleShortcut(st, input, id));
-  wc.on('context-menu', (_e, params) => { buildPageContextMenu(st, wc, params, id).popup({ window: st.win }); });
+  wc.on('context-menu', (_e, params) => {
+    // The Notes app draws its own in-page right-click menu (Google-Docs
+    // style, with formatting, paragraph, insert and markdown actions) —
+    // the native menu would fight it, so it stays out of the way there.
+    const pageUrl = safeCall(() => wc.getURL(), '');
+    if (/^daybreak:\/\/notes\/?$/i.test(pageUrl)) return;
+    buildPageContextMenu(st, wc, params, id).popup({ window: st.win });
+  });
   wc.on('found-in-page', (_e, result) => {
     if (overlayAlive(st)) st.overlay.webContents.send('find:result', { tabId: id, matches: result.matches, activeMatch: result.activeMatchOrdinal });
   });
@@ -2028,6 +2087,11 @@ function createTab(st, url, opts) {
   if (!winAlive(st)) return null;
   const id = randomUUID();
   const view = createTabView(st);
+  // The pool is one view smaller now (this tab took the spare, or the pool
+  // was empty and a cold view was built) — schedule the refill so the NEXT
+  // new tab opens from a warm renderer again. The delay keeps the spare's
+  // process spawn off the critical path of the load happening right now.
+  setTimeout(() => topUpSpareView(st), 250);
 
   const initialUrl = url || settings.homepage;
   const tab = {
@@ -2320,8 +2384,12 @@ function applyThrottleAll(st) {
 function freezeTab(st, id, tab) {
   if (settings.memorySaverEnabled !== true || tab.frozen) return false;
   if (!tab.view || tab.view.webContents.isDestroyed()) return false;
+  if (id === st.activeId) return false; // never park the tab on screen (re-check after any async capture)
   const wc = tab.view.webContents;
   if (safeCall(() => wc.isDevToolsOpened(), false)) return false;
+  // Baseline for the hover card's "saving ~N MB" row: the working set the
+  // renderer holds the instant before it is parked.
+  tab._memAtParkMB = tabWorkingSetMB(wc);
   const dbg = wc.debugger;
   try {
     if (dbg.isAttached()) dbg.detach(); // theme/no-picture client yields for the freeze
@@ -2515,6 +2583,7 @@ function forceFreshRenderer(st, id) {
   if (t.loadingCapTimer) { clearTimeout(t.loadingCapTimer); t.loadingCapTimer = null; }
   if (st.pwPrompt && st.pwPrompt.tabId === id) { st.pwPrompt = null; syncPwPrompt(st); }
   retirePermissionPrompts(st, id, null);
+  t._memGoneMB = tabWorkingSetMB(wc) || t._memGoneMB; // the process dies below — record what it freed
   st.win.contentView.removeChildView(t.view);
   if (!wc.isDestroyed()) wc.close();
   t.view = null;
@@ -2573,6 +2642,10 @@ async function discardTab(st, id) {
   const wc = tab.view.webContents;
   if (!wc.isDestroyed()) {
     if (tab.frozen) unfreezeTab(st, id);
+    // A discarded tab must still show its page under the hover card's
+    // saving figure — grab the thumbnail while the renderer can paint
+    // (bounded; a wedged page just keeps whatever older thumbnail exists).
+    try { await Promise.race([captureParkPreview(st, tab), new Promise((res) => setTimeout(() => res(null), 1100))]); } catch (e) { /* keep old */ }
     // ALWAYS capture fresh, not only when no snapshot exists: a born-hidden
     // tab's early visibilitychange can leave an EMPTY snapshot behind, and
     // the live page is strictly the better source. A frozen page cannot run
@@ -2594,6 +2667,9 @@ async function discardTab(st, id) {
 
   if (tab.loadingTimer) { clearTimeout(tab.loadingTimer); tab.loadingTimer = null; }
   if (tab.loadingCapTimer) { clearTimeout(tab.loadingCapTimer); tab.loadingCapTimer = null; }
+  // The renderer's whole working set is about to come back to the system —
+  // measure BEFORE the kill so the hover card can report the saving.
+  tab._memGoneMB = tabWorkingSetMB(wc) || tab._memGoneMB;
   if (winAlive(st)) st.win.contentView.removeChildView(tab.view);
   if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
   tab.view = null;
@@ -2660,6 +2736,48 @@ async function snapshotTabPreview(tab) {
     if (!jpeg || !jpeg.length) return;
     tab._preview = { url, data: PREVIEW_DATA_URL_PREFIX + jpeg.toString('base64') };
   } catch (e) { /* renderer gone or wedged — placeholder it is */ }
+}
+
+// Park-time thumbnail. A tab the Memory Saver is about to park is a
+// BACKGROUND tab, so its view sits at 0x0 and the plain capture path (which
+// only works on a full-size, on-screen view) can never have grabbed a frame
+// for it — hovering such a tab showed the placeholder instead of its page.
+// The fix: for the brief capture the parked tab's view is temporarily given
+// the window's own content size. It stays at the BOTTOM of the view stack,
+// fully covered by the active tab's view, so nothing flashes; after the
+// capture its old bounds go back exactly as they were. The result lands in
+// the same per-tab cache the hover card already reads, so a frozen AND a
+// discarded tab both show the page they were parked on — with the saving
+// figure beneath it (see tabs:memInfo). Failures stay silent and always
+// restore the bounds.
+async function captureParkPreview(st, tab) {
+  if (!tab || !tab.view || !winAlive(st)) return;
+  const view = tab.view;
+  const wc = view.webContents;
+  if (!wc || wc.isDestroyed() || tab.loading) return;
+  if (tab._preview && tab._preview.url === tab.url) return; // fresh enough already
+  let old = null;
+  try {
+    const content = st.win.getContentBounds();
+    if (!content || content.width < 2 || content.height < 2) return;
+    old = view.getBounds();
+    if (old.width < content.width || old.height < content.height) {
+      view.setBounds({ x: 0, y: 0, width: content.width, height: content.height });
+    } else {
+      old = null; // already full-size; nothing to restore
+    }
+    try { wc.invalidate(); } catch (e) { /* best effort */ }
+    const img = await wc.capturePage();
+    if (img && !img.isEmpty()) {
+      const jpeg = img.resize({ width: 360, quality: 'good' }).toJPEG(52);
+      if (jpeg && jpeg.length) {
+        tab._preview = { url: tab.url, data: PREVIEW_DATA_URL_PREFIX + jpeg.toString('base64') };
+      }
+    }
+  } catch (e) { /* placeholder it is */ }
+  if (old && view.webContents && !view.webContents.isDestroyed()) {
+    try { view.setBounds(old); } catch (e) { /* the sweep may have laid it out already */ }
+  }
 }
 
 function setActiveTab(st, id) {
@@ -2755,7 +2873,19 @@ function lifecycleSweepTab(st, id, tab) {
   }
   if (tab._liveFlags === undefined) return;
   if (tabLive(tab)) return; // websocket / webrtc: too alive to freeze
-  freezeTab(st, id, tab);
+  // Grab the hover-card thumbnail BEFORE the freeze (the frozen page can no
+  // longer paint) so a parked tab shows its page under the saving figure.
+  // Bounded by captureParkPreview itself; the active-tab guard inside
+  // freezeTab covers the tab the user clicks while the capture runs.
+  captureParkPreview(st, tab)
+    .catch(() => {})
+    .then(() => {
+      if (!winAlive(st)) return;
+      const cur = st.tabs.get(id);
+      if (cur !== tab || cur.frozen || cur.view !== tab.view) return;
+      if (hiddenFor(cur) < freezeDelayMs()) return; // revived and active again meanwhile
+      freezeTab(st, id, cur);
+    });
 }
 
 // System free RAM in MB, or null when the platform does not report it —
@@ -2786,6 +2916,21 @@ function discardUnderPressure() {
     pressure = freeMB !== null && freeMB < ramMB;
   }
   if (!pressure && capLeft <= 0) return;
+
+  // The spare renderer pool is the cheapest RAM in the app to give back:
+  // each is a full Chromium renderer parked on about:blank. Under real
+  // pressure they go first, then the parked tabs above.
+  for (const st of windows) {
+    if (st.spareViews && st.spareViews.length) {
+      for (const v of st.spareViews) {
+        if (!v.webContents.isDestroyed()) {
+          try { st.win.contentView.removeChildView(v); } catch (e) { /* never attached */ }
+          v.webContents.close();
+        }
+      }
+      st.spareViews.length = 0;
+    }
+  }
 
   const victims = [];
   for (const st of windows) {
@@ -2999,7 +3144,7 @@ function togglePinTab(st, id) {
   pushState(st);
 }
 
-function reorderTabs(st, orderedIds) {
+function reorderTabs(st, orderedIds, movedId) {
   // The UI always groups pinned tabs before unpinned ones, so enforce that
   // here regardless of what order the renderer's drag gesture produced —
   // this is the source of truth, not a mirror of it.
@@ -3014,55 +3159,41 @@ function reorderTabs(st, orderedIds) {
   newMap.forEach((v, k) => st.tabs.set(k, v));
 
   // Group bookkeeping after a strip reorder, using the same rules the
-  // desktop browsers use for dragging around groups:
-  //   - a tab dropped BETWEEN two tabs of the same group joins that group;
-  //   - a grouped tab with no group neighbor on either side has been dragged
-  //     out of its block and leaves the group (a group left with no members
-  //     is pruned);
+  // desktop browsers use — but applied ONLY to the tab the user actually
+  // dragged (the renderer passes it; a group-header drag passes no id and
+  // moves the whole block, whose members always keep their group). Bystander
+  // tabs never change membership from someone else's drag, which is the
+  // rule this function used to get wrong: inferring joins/evictions from
+  // adjacency alone made an ungrouped tab sitting BETWEEN the two halves of
+  // a torn group read as "dropped inside the group" and silently join it.
+  //   - the moved tab dropped BETWEEN two tabs of the same group joins it;
+  //   - the moved grouped tab with no group neighbor on either side has
+  //     been dragged out of its block and leaves the group (a group left
+  //     with no members is pruned);
+  //   - a grouped tab kept adjacent to its own block on either side stays;
   //   - groups never straddle the pinned boundary — pinned tabs carry no
   //     group at all (pinning one clears it, see togglePinTab).
-  // The renderer sends the FULL order (collapsed groups splice their hidden
-  // members back in at the header's position), so nothing here can strand a
-  // tab at the end just because it was not visible in the strip.
-  //
-  // Both rules are computed against a SNAPSHOT of the pre-drop memberships,
-  // in two phases. Deciding while mutating (the obvious single pass) is
-  // order-dependent: the first member to see "no group neighbor" would
-  // leave, which would then destroy the very evidence the tab dropped
-  // inside the block needed to join it. Snapshot first, then apply.
+  // Membership decisions read the PRE-DROP snapshot, so the order of the
+  // checks below cannot matter.
   const stripOrder = [...st.tabs.keys()];
   const snapshot = new Map();
   stripOrder.forEach((id) => {
     const t = st.tabs.get(id);
     snapshot.set(id, t && !t.pinned ? t.group : null);
   });
-
-  // Phase 1 — joins: the same group on BOTH sides means the tab was dropped
-  // inside that group's block. Snapshot-based, so the order of this sweep
-  // does not matter.
-  const assigned = new Map();
-  stripOrder.forEach((id, i) => {
-    const tab = st.tabs.get(id);
-    if (!tab || tab.pinned) return;
-    const prevGroup = i > 0 ? snapshot.get(stripOrder[i - 1]) : null;
-    const nextGroup = i < stripOrder.length - 1 ? snapshot.get(stripOrder[i + 1]) : null;
-    if (prevGroup && prevGroup === nextGroup) assigned.set(id, prevGroup);
-  });
-
   // How many members each group had BEFORE the drop — a group with exactly
   // one member is a legitimate singleton (the header shows it with a count
-  // of 1), so its lone member has no "block" to be dragged out of and is
-  // never evicted. Only multi-member groups can be left.
+  // of 1), so its lone member is never evicted from a group it still
+  // touches, and its membership travels with it wherever it lands.
   const snapMembers = new Map();
   stripOrder.forEach((id) => {
     const g = snapshot.get(id);
     if (g) snapMembers.set(g, (snapMembers.get(g) || 0) + 1);
   });
 
-  // Phase 2 — apply joins, then evict members of a MULTI-member group whose
-  // neighbors (evaluated AFTER the joins landed) are both outside it.
+  const moved = movedId && st.tabs.has(movedId) ? st.tabs.get(movedId) : null;
   let groupChanged = false;
-  const effectiveGroup = (id) => (assigned.has(id) ? assigned.get(id) : snapshot.get(id));
+
   stripOrder.forEach((id, i) => {
     const tab = st.tabs.get(id);
     if (!tab) return;
@@ -3077,23 +3208,31 @@ function reorderTabs(st, orderedIds) {
       }
       return;
     }
-    if (assigned.has(id)) {
-      if (tab.group !== assigned.get(id)) {
+    // Bystander tabs keep exactly what they had before the drop.
+    if (!moved || id !== movedId) return;
+    const prevGroup = i > 0 ? snapshot.get(stripOrder[i - 1]) : null;
+    const nextGroup = i < stripOrder.length - 1 ? snapshot.get(stripOrder[i + 1]) : null;
+    const current = snapshot.get(id);
+    if (prevGroup && prevGroup === nextGroup) {
+      // Dropped strictly between two members of one group — join it
+      // (leaving whatever group the tab came from).
+      if (current !== prevGroup) {
         const old = tab.group;
-        tab.group = assigned.get(id);
+        tab.group = prevGroup;
         pruneGroupIfEmpty(st, old);
         groupChanged = true;
       }
       return;
     }
-    const current = snapshot.get(id);
-    if (!current) return;
-    const prevGroup = i > 0 ? effectiveGroup(stripOrder[i - 1]) : null;
-    const nextGroup = i < stripOrder.length - 1 ? effectiveGroup(stripOrder[i + 1]) : null;
-    if (prevGroup !== current && nextGroup !== current && (snapMembers.get(current) || 0) > 1) {
-      tab.group = null;
-      pruneGroupIfEmpty(st, current);
-      groupChanged = true;
+    if (current && prevGroup !== current && nextGroup !== current) {
+      // Dragged away from its own block and dropped next to nothing it
+      // belonged to. A singleton group travels with its member instead —
+      // dragging the only tab of a group around is how that group moves.
+      if ((snapMembers.get(current) || 0) > 1) {
+        tab.group = null;
+        pruneGroupIfEmpty(st, current);
+        groupChanged = true;
+      }
     }
   });
   if (groupChanged) pushState(st);
@@ -3151,7 +3290,9 @@ function addTabToGroup(st, tabId, groupId) {
     const id = randomUUID();
     group = {
       id,
-      name: 'New group',
+      // Chrome's groups start unnamed — the strip shows the bare color dot
+      // until the user names the group from its editor.
+      name: '',
       color: GROUP_COLORS[st.groups.size % GROUP_COLORS.length],
       collapsed: false,
       createdAt: Date.now()
@@ -3325,6 +3466,12 @@ function createBrowserWindow(priv, firstUrl, atPoint, opts) {
     if (st.overlay && !st.overlay.webContents.isDestroyed()) {
       try { st.overlay.webContents.close(); } catch (err) { /* already gone */ }
     }
+    // The spare renderer pool dies with its window — an about:blank view
+    // nobody owns would linger as an invisible orphan otherwise.
+    (st.spareViews || []).forEach((v) => {
+      try { if (v && !v.webContents.isDestroyed()) v.webContents.close(); } catch (err) { /* already gone */ }
+    });
+    st.spareViews = [];
     for (const [, tab] of st.tabs) {
       if (tab.view && !tab.view.webContents.isDestroyed()) {
         try { tab.view.webContents.close(); } catch (err) { /* already gone */ }
@@ -3348,7 +3495,14 @@ function createBrowserWindow(priv, firstUrl, atPoint, opts) {
   // while the overlay isn't alive yet. A tab TEAR-OFF skips the seed tab:
   // the window is born empty and the dragged tab's live view moves in
   // immediately after (see moveTabToWindow), so it never reloads.
-  if (!(opts && opts.skipFirstTab)) createTab(st, firstUrl || settings.homepage);
+  if (!(opts && opts.skipFirstTab)) {
+    createTab(st, firstUrl || settings.homepage);
+    // The first tab's createTab already scheduled a refill; a fresh window
+    // also wants its spare warm without waiting for a second tab, so the
+    // first Ctrl+T after launch opens instantly too. createTab's own timer
+    // no-ops when the pool is already full.
+    setTimeout(() => topUpSpareView(st), 400);
+  }
 
   st.overlay = new WebContentsView({
     webPreferences: {
@@ -3550,12 +3704,82 @@ function serveInternalPage(key, build) {
     html = build();
     internalPageCache.set(key, html);
   }
-  return new Response(html, { headers: { 'content-type': 'text/html' } });
+  return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
 }
 
 // The internal-page handler is registered on BOTH sessions — tabs live in
 // either the default (persistent) session or the private in-memory one, and
 // daybreak:// pages must behave identically in both.
+
+// KaTeX assets for the Notes app. Served from the bundled dist folder with
+// an in-memory cache; only the exact asset shapes below are allowed, so a
+// request path can never become an arbitrary filesystem read.
+const KATEX_DIST = path.join(__dirname, 'node_modules', 'katex', 'dist');
+const katexCache = new Map();
+const KATEX_MIME = {
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf'
+};
+function serveKatexAsset(request) {
+  let rel = '';
+  try {
+    rel = decodeURIComponent(new URL(request.url).pathname.replace(/^\/+/, ''));
+  } catch (e) { return new Response('Not found', { status: 404 }); }
+  const isTop = rel === 'katex.min.css' || rel === 'katex.min.js';
+  const isFont = /^fonts\/KaTeX_[A-Za-z0-9-]+\.(woff2|woff|ttf)$/.test(rel);
+  if (!isTop && !isFont) return new Response('Not found', { status: 404 });
+  let buf = katexCache.get(rel);
+  if (buf === undefined) {
+    try { buf = fs.readFileSync(path.join(KATEX_DIST, rel)); } catch (e) { buf = null; }
+    katexCache.set(rel, buf);
+  }
+  if (!buf) return new Response('Not found', { status: 404 });
+  return new Response(buf, {
+    headers: {
+      'content-type': KATEX_MIME[rel.slice(rel.lastIndexOf('.'))] || 'application/octet-stream',
+      // The assets are content-hashed upstream and immutable here — a long
+      // cache keeps font requests off the wire after the first document.
+      'cache-control': 'max-age=31536000, immutable'
+    }
+  });
+}
+
+// Vendor assets for the Notes app's GitHub-style Markdown rendering (the
+// marked GFM parser and GitHub's own markdown stylesheet), served with the
+// same whitelist + memory-cache discipline as the KaTeX assets above. The
+// stylesheet ships as-is: the editor's page always renders on white paper
+// (dark chrome keeps the light page, like a word processor), so the light
+// variant is the correct one for both themes and no per-theme scoping is
+// needed.
+const VENDOR_DIST = {
+  'marked.min.js': { file: path.join(__dirname, 'node_modules', 'marked', 'lib', 'marked.umd.js'), mime: 'text/javascript; charset=utf-8' },
+  'github-markdown.min.css': { file: path.join(__dirname, 'node_modules', 'github-markdown-css', 'github-markdown-light.css'), mime: 'text/css; charset=utf-8' }
+};
+const vendorCache = new Map();
+function serveVendorAsset(request) {
+  let rel = '';
+  try { rel = decodeURIComponent(new URL(request.url).pathname.replace(/^\/+/, '')); } catch (e) { return new Response('Not found', { status: 404 }); }
+  const asset = VENDOR_DIST[rel];
+  if (!asset) return new Response('Not found', { status: 404 });
+  let buf = vendorCache.get(rel);
+  if (buf === undefined) {
+    try { buf = fs.readFileSync(asset.file); } catch (e) { buf = null; }
+    vendorCache.set(rel, buf);
+  }
+  if (!buf) return new Response('Not found', { status: 404 });
+  return new Response(buf, {
+    headers: {
+      'content-type': asset.mime,
+      // The parser bundle and the stylesheet are immutable for the app's
+      // lifetime — cache hard so a second Notes tab costs nothing on the wire.
+      'cache-control': 'max-age=31536000, immutable'
+    }
+  });
+}
+
 function handleDaybreakRequest(request) {
   const host = new URL(request.url).hostname.toLowerCase();
   switch (host) {
@@ -3573,6 +3797,22 @@ function handleDaybreakRequest(request) {
     case 'about': return serveInternalPage('about', pages.aboutPage);
     case 'apps': return serveInternalPage('apps', pages.appsPage);
     case 'performance': return serveInternalPage('performance', pages.performancePage);
+    // The Notes app (also listed in the Apps hub) — cached like the other
+    // internal pages: its HTML is pure, the document data arrives over IPC
+    // after load.
+    case 'notes': return serveInternalPage('notes', pages.notesPage);
+    // The Calendar app (also listed in the Apps hub) — cached like the other
+    // internal pages: its HTML is pure, events arrive over IPC after load.
+    case 'calendar': return serveInternalPage('calendar', pages.calendarPage);
+    // KaTeX assets for the Notes app's formula rendering. Files come from
+    // the bundled node_modules/katex/dist (see package.json build.files),
+    // are read from disk once and then served from memory. Only the exact
+    // asset shapes below are served — the request path is never turned into
+    // a filesystem path.
+    case 'katex': return serveKatexAsset(request);
+    // marked + the GitHub markdown stylesheet for the Notes app's
+    // GitHub-style rendering (see serveVendorAsset above).
+    case 'vendor': return serveVendorAsset(request);
     // Error pages are built per request from their query (failed URL, error
     // code, crash reason, go-back target) — every failure carries different
     // data, so unlike the pages above these are never cached. `back` is the
@@ -3603,13 +3843,28 @@ app.whenReady().then(async () => {
   protocol.handle('daybreak', handleDaybreakRequest);
   getPrivateSes().protocol.handle('daybreak', handleDaybreakRequest);
 
-  // Warm the internal-page string cache with the page every window opens
-  // first: the New Tab page is the default homepage, so its HTML (the
-  // largest generated page) is built once here instead of during the first
-  // tab's navigation, shaving the string build off the cold-start path.
-  // The cache lookup in serveInternalPage makes the first real request a
-  // pure serve.
-  serveInternalPage('newtab', pages.newTabPage);
+  // Warm the internal-page string cache for EVERY internal page up front,
+  // not just the one the first tab opens. The pages are pure generated
+  // strings (tens of KB each, no request data involved), so building them
+  // all once here costs a few milliseconds at startup and turns the first
+  // click on any of them into a pure serve from the cache — no string
+  // assembly on the navigation path, which is part of what made internal
+  // pages feel slower than a cached web page.
+  for (const [key, build] of [
+    ['newtab', pages.newTabPage],
+    ['bookmarks', pages.bookmarksPage],
+    ['history', pages.historyPage],
+    ['settings', pages.settingsPage],
+    ['downloads', pages.downloadsPage],
+    ['passwords', pages.passwordsPage],
+    ['clipboard', pages.clipboardPage],
+    ['adblock', pages.adblockPage],
+    ['about', pages.aboutPage],
+    ['apps', pages.appsPage],
+    ['performance', pages.performancePage],
+    ['notes', pages.notesPage],
+    ['calendar', pages.calendarPage]
+  ]) serveInternalPage(key, build);
 
   // Check the OS credential store and decrypt the saved-login store once,
   // before the first window exists.
@@ -3639,6 +3894,9 @@ app.on('before-quit', () => {
   });
   saveJSON('history.json', history);
   saveJSON('downloads.json', downloads.filter((d) => !d.priv));
+  // The notes store flushes the same way — a quit right after typing must
+  // not lose the last debounced autosave.
+  saveJSON('notes.json', notesDocs);
   // The clipboard watcher's debounced write is flushed the same way — a
   // quit right after copying something must not lose the entry.
   if (saveTimers['clipboard.json']) { clearTimeout(saveTimers['clipboard.json']); delete saveTimers['clipboard.json']; }
@@ -3823,6 +4081,18 @@ ipcMain.handle('tabs:groupRemove', (e, tabId) => {
   removeTabFromGroup(st, tabId);
   pushState(st);
 });
+// Chrome's group-menu "New tab in group": the tab is created in this
+// window, filed into the group right away (which also un-collapses the
+// block so the user sees what happened) and becomes the active tab.
+ipcMain.handle('tabs:groupNewTab', (e, groupId) => {
+  const st = stateFromGroupId(groupId);
+  if (!st) return null;
+  const id = createTab(st, settings.homepage);
+  if (!id) return null;
+  const group = addTabToGroup(st, id, groupId);
+  pushState(st);
+  return group ? { id: group.id, name: group.name, color: group.color, collapsed: group.collapsed } : null;
+});
 ipcMain.handle('tabs:groupProps', (e, groupId, patch) => {
   const st = stateFromGroupId(groupId);
   if (!st) return null;
@@ -3931,11 +4201,11 @@ ipcMain.handle('perf:getMetrics', () => {
   };
 });
 
-ipcMain.on('tabs:reorder', (e, orderedIds) => {
+ipcMain.on('tabs:reorder', (e, orderedIds, movedId) => {
   if (!Array.isArray(orderedIds)) return;
   const st = stateFromSender(e.sender);
   if (!st) return;
-  reorderTabs(st, orderedIds);
+  reorderTabs(st, orderedIds, typeof movedId === 'string' ? movedId : null);
   pushState(st);
 });
 
@@ -4095,6 +4365,50 @@ ipcMain.handle('tabs:archive', async (_e, id) => {
 // — the one moment the page can still run the collector — so the freeze
 // watchdog's cache-reload (and any later discard) can put the tab back
 // exactly where the user left it, typed values included.
+// ---- Memory Saver per-tab accounting ------------------------------------
+//
+// The hover card shows HOW MUCH memory a parked tab is freeing. The unit
+// is the tab's renderer process working set (app.getAppMetrics matched by
+// the renderer's OS PID — the same source the Performance page's task
+// table uses). Measured:
+//   - at the moment a tab is FROZEN (tier 2 / manual park) → _memAtParkMB;
+//     the hover then subtracts the process's CURRENT working set, so the
+//     number is the real, current saving, not a guess;
+//   - at the moment a tab is DISCARDED (tier 3 / pressure / force-fresh) →
+//     _memGoneMB: the process dies, so its whole working set at death is
+//     what came back to the system.
+// Every measurement failure is silent — a hover row that says nothing is
+// strictly better than a wrong number.
+function tabWorkingSetMB(wc) {
+  if (!wc || wc.isDestroyed()) return 0;
+  const pid = safeCall(() => wc.getOSProcessId(), 0);
+  if (!pid) return 0;
+  try {
+    const m = app.getAppMetrics().find((x) => x.pid === pid);
+    if (!m || !m.memory) return 0;
+    return Math.round((m.memory.workingSetSize || 0) / 1024); // KB → MB
+  } catch (e) { return 0; }
+}
+
+// The hover card's "how much is parked tab freeing" read. Only answers for
+// tabs the Memory Saver actually parked: frozen (tier 2 — saving is the
+// park-time working set minus what the frozen process still holds) or
+// discarded (tier 3 — the whole renderer working set at death). Memory
+// Saver off → no answer; the row simply never shows.
+ipcMain.handle('tabs:memInfo', (_e, id) => {
+  if (settings.memorySaverEnabled !== true) return null;
+  const hit = findTab(id);
+  if (!hit) return null;
+  const tab = hit.tab;
+  if (tab.frozen && tab._memAtParkMB > 0) {
+    const now = tab.view && !tab.view.webContents.isDestroyed() ? tabWorkingSetMB(tab.view.webContents) : 0;
+    const saved = Math.max(0, tab._memAtParkMB - now);
+    return saved >= 1 ? { tier: 'frozen', savedMB: saved } : null;
+  }
+  if (!tab.view && tab._memGoneMB > 0) return { tier: 'discarded', savedMB: tab._memGoneMB };
+  return null;
+});
+
 ipcMain.handle('tabs:memorySave', async (_e, id) => {
   const st = stateFromTabId(id);
   if (!st || settings.memorySaverEnabled !== true) return { ok: false, reason: 'off' };
@@ -4103,14 +4417,18 @@ ipcMain.handle('tabs:memorySave', async (_e, id) => {
   if (id === st.activeId || tab.pinned || tab.loading || tabAudible(tab)) return { ok: false, reason: 'protected' };
   if (safeCall(() => tab.view.webContents.isDevToolsOpened(), false)) return { ok: false, reason: 'protected' };
   if (tab.frozen) return { ok: true, frozen: true }; // already parked — idempotent
-  // Fresh snapshot while the page can still run it. Bounded: a page wedged
-  // by its own scripts must not hang the menu. On a failed read the EXISTING
-  // visibilitychange snapshot is kept — a stale snapshot still beats none.
+  // Fresh snapshot + thumbnail while the page can still run/paint. Both
+  // bounded: a page wedged by its own scripts must not hang the menu. On a
+  // failed read the EXISTING visibilitychange snapshot / older thumbnail is
+  // kept — a stale one still beats none.
   const wc = tab.view.webContents;
   try {
-    const snap = await Promise.race([
-      wc.executeJavaScript(LIFE_SNAPSHOT_SCRIPT, true),
-      new Promise((res) => setTimeout(() => res(null), 900))
+    const [snap] = await Promise.all([
+      Promise.race([
+        wc.executeJavaScript(LIFE_SNAPSHOT_SCRIPT, true),
+        new Promise((res) => setTimeout(() => res(null), 900))
+      ]),
+      captureParkPreview(st, tab)
     ]);
     if (typeof snap === 'string' && snap !== 'null') storePageState(tab, snap);
   } catch (e) { /* park it with the snapshot it has */ }
@@ -4144,7 +4462,11 @@ ipcMain.handle('tabs:preview', async (e, id) => {
   const tab = st.tabs.get(id);
   if (!tab) return { ok: false };
   const cached = tab._preview;
-  if (tab.view && !tab.view.webContents.isDestroyed() && !tab.loading) {
+  // Live capture needs a renderer that still paints — a FROZEN page's
+  // compositor is parked, so the capture request may never come back; the
+  // park-time thumbnail (captureParkPreview) is exactly the frame the user
+  // wants there anyway. Discarded tabs have no view at all.
+  if (tab.view && !tab.view.webContents.isDestroyed() && !tab.loading && !tab.frozen) {
     const wc = tab.view.webContents;
     try {
       const img = await wc.capturePage();
@@ -4544,7 +4866,16 @@ ipcMain.handle('folders:delete', (_e, id) => {
 
 // ---------------- IPC: history ----------------
 
-ipcMain.handle('history:list', () => history);
+// The list response decorates each entry with the site's learned favicon
+// from the shared cache (the same map the frequent tiles and the Passwords
+// page read), so the New Tab's Recently visited widget — and the History
+// page rows — can show the real site icon instead of a letter avatar
+// without a second IPC round-trip.
+ipcMain.handle('history:list', () => history.map((h) => {
+  if (!h || !/^https?:\/\//i.test(String(h.url || ''))) return h;
+  const fav = faviconCache.get(hostnameOf(h.url));
+  return fav ? Object.assign({}, h, { favicon: fav }) : h;
+}));
 ipcMain.handle('history:remove', (_e, id) => {
   history = history.filter((h) => h.id !== id);
   saveHistory();
@@ -4590,6 +4921,49 @@ function dialogParentFor(sender) {
   return hit && winAlive(hit.st) ? hit.st.win : null;
 }
 
+// Calendar export: the whole planner (calendars + events) as one versioned,
+// pretty-printed document. Events carry the NAME of their calendar — the
+// import pass recreates calendars by name and reattaches events, so ids
+// never leave the device. Nothing here is sensitive beyond what the user
+// chose to write down, so there is no warning dialog.
+async function exportCalendarDocument(e) {
+  let docs = '';
+  try { docs = app.getPath('documents'); } catch (err) { /* dialog picks its own default */ }
+  const { canceled, filePath } = await dialog.showSaveDialog(dialogParentFor(e.sender), {
+    title: 'Export calendar',
+    defaultPath: path.join(docs, 'daybreak-calendar-' + dateStamp() + '.json'),
+    filters: [{ name: 'JSON', extensions: ['json'] }]
+  });
+  if (canceled || !filePath) return { ok: false, canceled: true };
+  try {
+    const nameOf = (id) => {
+      const c = calendarStore.calendars.find((x) => x.id === id);
+      return c ? c.name : '';
+    };
+    const payload = {
+      app: 'daybreak',
+      kind: 'calendar',
+      version: EXPORT_VERSION,
+      exportedAt: new Date().toISOString(),
+      count: calendarStore.events.length,
+      calendars: calendarStore.calendars.map((c) => ({ name: c.name || 'Calendar', color: c.color || '#6d4aff' })),
+      events: calendarStore.events.filter(validEvent).map((ev) => ({
+        calendar: nameOf(ev.calId),
+        title: ev.title || '',
+        allDay: ev.allDay === true,
+        start: ev.start,
+        end: ev.end,
+        location: ev.location || '',
+        notes: ev.notes || ''
+      }))
+    };
+    fs.writeFileSync(filePath, JSON.stringify(payload, null, 2));
+    return { ok: true, path: filePath, count: payload.events.length };
+  } catch (err) {
+    return { ok: false, error: 'Could not write the file: ' + ((err && err.message) || 'unknown error') };
+  }
+}
+
 // One normalized shape for both kinds: {url, title, timestamp[, favicon]}.
 // Rows without a usable http(s) URL are dropped (the caller counts them as
 // skipped), so a daybreak:// URL or a search-query string can never become
@@ -4619,11 +4993,16 @@ function normalizeImportItem(raw, withFavicon) {
 }
 
 ipcMain.handle('data:export', async (e, kind) => {
-  if (kind !== 'bookmarks' && kind !== 'history' && kind !== 'passwords') return { ok: false, error: 'Unknown data type.' };
+  if (kind !== 'bookmarks' && kind !== 'history' && kind !== 'passwords' && kind !== 'calendar') return { ok: false, error: 'Unknown data type.' };
   // The export carries the data, not internal bookkeeping: ids are
   // regenerated on import, so they are left out here on purpose.
   let items;
-  if (kind === 'bookmarks') {
+  if (kind === 'calendar') {
+    // Calendars and events leave as one document: every event rides the
+    // NAME of its calendar (ids are regenerated on import, so names are
+    // the stable join key — the same contract the bookmark folders use).
+    return exportCalendarDocument(e);
+  } else if (kind === 'bookmarks') {
     // Folders ride along by NAME (ids are regenerated on import): each row
     // carries the name of its folder, and the folders list keeps empty
     // folders from being lost.
@@ -4764,7 +5143,7 @@ function normalizePasswordImport(raw) {
 }
 
 ipcMain.handle('data:import', async (e, kind) => {
-  if (kind !== 'bookmarks' && kind !== 'history' && kind !== 'passwords') return { ok: false, error: 'Unknown data type.' };
+  if (kind !== 'bookmarks' && kind !== 'history' && kind !== 'passwords' && kind !== 'calendar') return { ok: false, error: 'Unknown data type.' };
   let docs = '';
   try { docs = app.getPath('documents'); } catch (err) { /* dialog picks its own default */ }
   const { canceled, filePaths } = await dialog.showOpenDialog(dialogParentFor(e.sender), {
@@ -4781,13 +5160,86 @@ ipcMain.handle('data:import', async (e, kind) => {
   } catch (err) {
     return { ok: false, error: 'That file could not be read as JSON.' };
   }
+
+  let imported = 0;
+  let skipped = 0;
+
+  // ---- calendar import (events ride parsed.events, not parsed.items) ----
+  // Merged like everything else: calendars are matched by NAME (an existing
+  // calendar with the same name is reused — its color wins; new names are
+  // created, colors from the file ride along), and events dedupe by
+  // calendar + title + start + end + all-day, so re-importing the same file
+  // never doubles anything. Nothing already in the planner is overwritten.
+  if (kind === 'calendar') {
+    const fileEvents = parsed && Array.isArray(parsed.events) ? parsed.events
+      : (Array.isArray(parsed) ? parsed : null);
+    if (!fileEvents) return { ok: false, error: 'No events array found in that file.' };
+    const ensureCalendarImport = (name, color) => {
+      const n = String(name == null ? '' : name).trim().slice(0, 60) || 'Calendar';
+      let c = calendarStore.calendars.find((x) => (x.name || '').toLowerCase() === n.toLowerCase());
+      if (!c) {
+        c = {
+          id: randomUUID(),
+          name: n,
+          color: typeof color === 'string' && /^#[0-9a-fA-F]{6}$/.test(color)
+            ? color
+            : CALENDAR_COLORS[calendarStore.calendars.length % CALENDAR_COLORS.length]
+        };
+        calendarStore.calendars.push(c);
+      }
+      return c;
+    };
+    if (parsed && Array.isArray(parsed.calendars)) {
+      parsed.calendars.forEach((c) => { if (c && typeof c === 'object' && typeof c.name === 'string') ensureCalendarImport(c.name, c.color); });
+    }
+    const calNameOfId = (id) => {
+      const c = calendarStore.calendars.find((x) => x.id === id);
+      return c ? (c.name || '').toLowerCase() : '';
+    };
+    const evKey = (calName, title, start, end, allDay) =>
+      String(calName).toLowerCase() + '|' + String(title) + '|' + String(start) + '|' + String(end) + '|' + (allDay ? 1 : 0);
+    const seen = new Set(calendarStore.events.map((ev) => evKey(calNameOfId(ev.calId), ev.title, ev.start, ev.end, ev.allDay)));
+    let added = 0;
+    let calendarsAdded = 0;
+    const calendarsBefore = calendarStore.calendars.length;
+    for (const raw of fileEvents) {
+      if (added >= IMPORT_MAX_ITEMS) { skipped += fileEvents.length - added - skipped; break; }
+      if (!raw || typeof raw !== 'object') { skipped++; continue; }
+      const title = String(raw.title == null ? '' : raw.title).trim().slice(0, 300);
+      const start = Math.round(Number(raw.start));
+      const end = Math.round(Number(raw.end));
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) { skipped++; continue; }
+      if (!title && !raw.location && !raw.notes) { skipped++; continue; } // an empty shell — nothing to keep
+      const cal = ensureCalendarImport(raw.calendar, null);
+      const key = evKey(cal.name, title || 'Untitled event', start, end, raw.allDay === true);
+      if (seen.has(key)) { skipped++; continue; }
+      seen.add(key);
+      calendarStore.events.push(sanitizeEventIn({
+        id: randomUUID(),
+        calId: cal.id,
+        title,
+        allDay: raw.allDay === true,
+        start,
+        end,
+        location: raw.location,
+        notes: raw.notes
+      }));
+      added++;
+      imported++;
+    }
+    calendarsAdded = calendarStore.calendars.length - calendarsBefore;
+    if (added || calendarsAdded) {
+      saveJSONDebounced('calendar.json', () => calendarStore);
+      broadcastStore('calendar');
+    }
+    return { ok: true, path: filePath, imported, skipped };
+  }
+
   // Daybreak's own export wraps the rows in { items: [...] }; a bare array
   // (hand-edited files, other tools' simple lists) is accepted too.
   const rawItems = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.items) ? parsed.items : null);
   if (!rawItems) return { ok: false, error: 'No items array found in that file.' };
 
-  let imported = 0;
-  let skipped = 0;
   if (kind === 'bookmarks') {
     // Folders in the file are matched by NAME (ids are regenerated on
     // import); a folders array from Daybreak's own exports is merged in
@@ -6230,6 +6682,266 @@ ipcMain.handle('downloads:removeSiteFolder', (_e, payload) => {
   return { ok: true };
 });
 
+// ---------------- notes (daybreak://notes, the Apps hub's writing app) ----------------
+
+// A local document store for the Notes app: every document is
+// { id, title, content, createdAt, updatedAt }, with content carrying the
+// editor's own HTML (rich text; rendered formulas ride along as inert,
+// non-editable spans). Documents persist in notes.json behind the standard
+// debounced write, and every mutation broadcasts the 'notes' store kind so
+// the document list in any open Notes page re-renders itself in place.
+let notesDocs = loadJSON('notes.json', []);
+if (!Array.isArray(notesDocs)) notesDocs = [];
+
+function notesMeta(doc) {
+  return { id: doc.id, title: doc.title, createdAt: doc.createdAt, updatedAt: doc.updatedAt };
+}
+function noteById(id) {
+  return notesDocs.find((d) => d.id === id) || null;
+}
+
+ipcMain.handle('notes:list', () => notesDocs.map(notesMeta).sort((a, b) => b.updatedAt - a.updatedAt));
+// The Notes app's "Paste as plain text": the main process is the trusted
+// clipboard reader here — no permission dance, and web pages can never call
+// it (only internalAPI bridges reach this handler). Every read is wrapped:
+// on some Linux setups the native clipboard reader THROWS mid-read (the
+// Electron "processing clipboardBuffer is failed" crash) — a failure must
+// answer as an empty flavor, never as a rejected promise, so the page's
+// paste pipeline can carry on with whatever flavor did read back.
+ipcMain.handle('clip:read', () => {
+  try { return clipboard.readText() || ''; } catch (err) { return ''; }
+});
+// The Notes app's right-click "Paste": the same trusted reader, returning
+// BOTH clipboard flavors so the page can run its normal paste pipeline
+// (rich HTML sanitized, markdown detected, plain text escaped) without
+// relying on the renderer's own paste command — which silently fails when
+// the document lost focus to the context menu that opened it.
+ipcMain.handle('clip:readAll', () => {
+  let text = '';
+  let html = '';
+  try { text = clipboard.readText() || ''; } catch (err) { text = ''; }
+  try { html = clipboard.readHTML() || ''; } catch (err) { html = ''; }
+  return { text, html };
+});
+ipcMain.handle('notes:get', (_e, id) => {
+  const doc = noteById(String(id || ''));
+  return doc ? { id: doc.id, title: doc.title, content: doc.content, createdAt: doc.createdAt, updatedAt: doc.updatedAt } : null;
+});
+ipcMain.handle('notes:save', (_e, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const id = p.id ? String(p.id) : randomUUID();
+  const now = Date.now();
+  let doc = noteById(id);
+  if (!doc) {
+    doc = { id, title: '', content: '', createdAt: now, updatedAt: now };
+    notesDocs.push(doc);
+  }
+  if (typeof p.title === 'string') doc.title = p.title.slice(0, 300);
+  if (typeof p.content === 'string') doc.content = p.content.slice(0, 2 * 1024 * 1024); // a 2 MB ceiling per document
+  doc.updatedAt = now;
+  saveJSONDebounced('notes.json', () => notesDocs);
+  broadcastStore('notes');
+  return { id: doc.id, updatedAt: doc.updatedAt };
+});
+ipcMain.handle('notes:delete', (_e, id) => {
+  const i = notesDocs.findIndex((d) => d.id === String(id || ''));
+  if (i === -1) return { ok: false };
+  notesDocs.splice(i, 1);
+  saveJSONDebounced('notes.json', () => notesDocs);
+  broadcastStore('notes');
+  return { ok: true };
+});
+
+// ---------------- calendar (daybreak://calendar, the Apps hub's planner) ----------------
+
+// A local event store: calendars (color + name) and events
+// { id, calId, title, allDay, start, end, location, notes, createdAt,
+// updatedAt }. start/end are epoch milliseconds (UTC instants); an all-day
+// event carries local-midnight stamps the page renders date-only. Persists
+// in calendar.json behind the standard debounced write; every mutation
+// broadcasts the 'calendar' store kind so any open Calendar page re-renders
+// itself in place.
+const CALENDAR_COLORS = ['#6d4aff', '#1a73e8', '#188038', '#d93025', '#f9ab00', '#ea4aaa'];
+function defaultCalendarStore() {
+  return {
+    calendars: [
+      { id: 'personal', name: 'Personal', color: CALENDAR_COLORS[0] },
+      { id: 'work', name: 'Work', color: CALENDAR_COLORS[1] },
+      { id: 'family', name: 'Family', color: CALENDAR_COLORS[2] }
+    ],
+    events: []
+  };
+}
+let calendarStore = loadJSON('calendar.json', null);
+if (!calendarStore || !Array.isArray(calendarStore.calendars) || !Array.isArray(calendarStore.events)) {
+  calendarStore = defaultCalendarStore();
+  saveJSONDebounced('calendar.json', () => calendarStore);
+}
+// Events the user actually deleted are dropped for real, but anything a
+// malformed write could smuggle in (no title ever, garbage stamps) is
+// sanitized on the way in, so the store stays renderable forever.
+function validEvent(e) {
+  return e
+    && typeof e.id === 'string' && e.id
+    && typeof e.title === 'string'
+    && Number.isFinite(e.start) && Number.isFinite(e.end) && e.end >= e.start;
+}
+function sanitizeEventIn(e) {
+  const now = Date.now();
+  const out = {
+    id: String(e.id).slice(0, 64),
+    calId: typeof e.calId === 'string' && calendarStore.calendars.some((c) => c.id === e.calId)
+      ? e.calId
+      : (calendarStore.calendars[0] ? calendarStore.calendars[0].id : 'personal'),
+    title: String(e.title || '').slice(0, 300),
+    allDay: e.allDay === true,
+    start: Math.round(Number(e.start)),
+    end: Math.round(Number(e.end)),
+    location: String(e.location || '').slice(0, 300),
+    notes: String(e.notes || '').slice(0, 8000),
+    createdAt: Number.isFinite(e.createdAt) ? e.createdAt : now,
+    updatedAt: now
+  };
+  if (out.end < out.start) out.end = out.start;
+  return out;
+}
+
+ipcMain.handle('calendar:list', () => ({ calendars: calendarStore.calendars, events: calendarStore.events.filter(validEvent) }));
+ipcMain.handle('calendar:saveEvent', (_e, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const id = p.id ? String(p.id) : randomUUID();
+  const existing = calendarStore.events.find((ev) => ev.id === id);
+  const merged = sanitizeEventIn(Object.assign(existing ? { createdAt: existing.createdAt } : {}, p, { id }));
+  const i = calendarStore.events.findIndex((ev) => ev.id === id);
+  if (i === -1) calendarStore.events.push(merged);
+  else calendarStore.events[i] = merged;
+  saveJSONDebounced('calendar.json', () => calendarStore);
+  broadcastStore('calendar');
+  return { id: merged.id, updatedAt: merged.updatedAt };
+});
+ipcMain.handle('calendar:deleteEvent', (_e, id) => {
+  const before = calendarStore.events.length;
+  calendarStore.events = calendarStore.events.filter((ev) => ev.id !== String(id || ''));
+  if (calendarStore.events.length !== before) {
+    saveJSONDebounced('calendar.json', () => calendarStore);
+    broadcastStore('calendar');
+  }
+  return { ok: calendarStore.events.length !== before };
+});
+ipcMain.handle('calendar:saveCalendars', (_e, list) => {
+  // Only the visible set (names/colors) is user-editable today; ids stay
+  // stable so events never orphan. Unknown shapes are ignored wholesale.
+  if (!Array.isArray(list)) return { ok: false };
+  const kept = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const base = calendarStore.calendars.find((c) => c.id === raw.id) ||
+      { id: randomUUID(), name: 'Calendar', color: CALENDAR_COLORS[kept.length % CALENDAR_COLORS.length] };
+    kept.push({
+      id: base.id,
+      name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 60) : base.name,
+      color: typeof raw.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.color) ? raw.color : base.color
+    });
+  }
+  if (kept.length) {
+    // Events pointing at a removed calendar fold into the first surviving
+    // one — nothing is lost.
+    const foldId = kept[0].id;
+    calendarStore.events.forEach((ev) => { if (!kept.some((c) => c.id === ev.calId)) ev.calId = foldId; });
+    calendarStore.calendars = kept;
+    saveJSONDebounced('calendar.json', () => calendarStore);
+    broadcastStore('calendar');
+  }
+  return { ok: kept.length > 0, calendars: calendarStore.calendars };
+});
+
+// ---------------- weather (New Tab widget) ----------------
+//
+// The widget's network lives here, not in the page: net.fetch from the main
+// process has no CORS surprises, one cache serves every open New Tab, and a
+// failed request degrades to a clean "unavailable" instead of a dead widget.
+// Sources are key-less and free:
+//   - forecast + hourly + daily: api.open-meteo.com (national weather
+//     service models, `timezone=auto` so times come back local);
+//   - place search: geocoding-api.open-meteo.com;
+//   - automatic first location: ipwho.is (IP geolocation — city precision,
+//     no permission prompt), with ipapi.co as the fallback.
+// Every answer is cached in memory for its TTL: a burst of new tabs opening
+// at once costs ONE upstream request, not one per tab.
+const weatherCache = new Map(); // url → { at, data }
+function weatherCacheGet(url, ttlMs) {
+  const hit = weatherCache.get(url);
+  if (!hit || Date.now() - hit.at > ttlMs) return null;
+  return hit.data;
+}
+function weatherCachePut(url, data) {
+  weatherCache.set(url, { at: Date.now(), data });
+  // Keep the cache from growing without bound in a very long session.
+  if (weatherCache.size > 64) {
+    const oldest = [...weatherCache.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+    if (oldest) weatherCache.delete(oldest[0]);
+  }
+}
+async function fetchJsonCached(url, ttlMs, timeoutMs) {
+  const hit = weatherCacheGet(url, ttlMs);
+  if (hit) return hit;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs || 8000);
+  try {
+    const res = await net.fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    weatherCachePut(url, data);
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+ipcMain.handle('weather:current', (_e, lat, lon, unit) => {
+  const la = Number(lat), lo = Number(lon);
+  if (!Number.isFinite(la) || la < -90 || la > 90 || !Number.isFinite(lo) || lo < -180 || lo > 180) {
+    return { ok: false, reason: 'coords' };
+  }
+  const u = unit === 'f' ? 'fahrenheit' : 'celsius';
+  const wind = unit === 'f' ? 'mph' : 'kmh';
+  const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + la.toFixed(4) + '&longitude=' + lo.toFixed(4) +
+    '&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m' +
+    '&hourly=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min' +
+    '&timezone=auto&forecast_days=6&temperature_unit=' + u + '&wind_speed_unit=' + wind;
+  return fetchJsonCached(url, 10 * 60 * 1000, 8000)
+    .then((data) => ({ ok: true, data }))
+    .catch(() => ({ ok: false }));
+});
+ipcMain.handle('weather:geocode', (_e, query) => {
+  const q = String(query == null ? '' : query).trim().slice(0, 80);
+  if (!q) return { ok: false };
+  const url = 'https://geocoding-api.open-meteo.com/v1/search?name=' + encodeURIComponent(q) + '&count=8&language=en&format=json';
+  return fetchJsonCached(url, 60 * 60 * 1000, 8000)
+    .then((data) => ({ ok: true, results: Array.isArray(data.results) ? data.results : [] }))
+    .catch(() => ({ ok: false }));
+});
+ipcMain.handle('weather:locate', () => {
+  // IP geolocation, city precision. The six-hour cache also keeps a string
+  // of new tabs from hammering the provider.
+  const shape = (d) => {
+    if (!d || typeof d.latitude !== 'number' || typeof d.longitude !== 'number') return null;
+    // "Hong Kong, Hong Kong, Hong Kong" reads like a stutter — a name part
+    // that repeats a later part drops out of the display name.
+    const parts = [d.city, d.region, d.country].filter(Boolean);
+    const name = parts.filter((v, i) => parts.indexOf(v) === i).join(', ');
+    return { lat: d.latitude, lon: d.longitude, name: name || 'My location' };
+  };
+  return fetchJsonCached('https://ipwho.is/', 6 * 60 * 60 * 1000, 8000)
+    .then((d) => { const s = shape(d); if (!s) throw new Error('bad shape'); return { ok: true, place: s }; })
+    .catch(() => fetchJsonCached('https://ipapi.co/json/', 6 * 60 * 60 * 1000, 8000)
+      .then((d) => {
+        const s = shape(d) || (d && typeof d.latitude === 'number' ? { lat: d.latitude, lon: d.longitude, name: [d.city, d.region, d.country_name].filter(Boolean).join(', ') || 'My location' } : null);
+        if (!s) throw new Error('bad shape');
+        return { ok: true, place: s };
+      })
+      .catch(() => ({ ok: false })));
+});
+
 // ---------------- clipboard history ----------------
 
 // The Apps hub's Clipboard history tool. The system clipboard is global —
@@ -6261,7 +6973,9 @@ ipcMain.handle('downloads:removeSiteFolder', (_e, payload) => {
 // feature and are always recorded.
 const CLIPBOARD_MAX = 1000;           // entries kept, on disk and in memory
 const CLIPBOARD_TEXT_MAX = 100000;    // characters recorded per entry
-const CLIPBOARD_POLL_MS = 500;        // system clipboard sampled twice a second
+const CLIPBOARD_POLL_MS = 500;        // fast cadence while copies are arriving
+const CLIPBOARD_ACTIVE_MS = 12000;    // a change keeps the fast cadence alive this long
+const CLIPBOARD_IDLE_MS = 1600;       // relaxed cadence once the clipboard has gone quiet
 const CLIPBOARD_SUPPRESS_MS = 2500;   // suppression window after the app's own writes
 
 let clipboardHistory = (() => {
@@ -6292,24 +7006,53 @@ function saveClipboard() {
 // just skips that tick — the watcher can never throw out of the timer (an
 // uncaught timer exception would raise the app's fatal-error dialog and
 // freeze every window).
+//
+// CPU shaping: the poll is the only always-running timer in the app, so it
+// adapts instead of burning a fixed 500 ms cadence forever. While copies
+// are ACTIVELY changing (any change within the last CLIPBOARD_ACTIVE_MS)
+// it samples every CLIPBOARD_POLL_MS — that burst window is what protects
+// quick successive copies from collapsing. After it goes quiet the cadence
+// relaxes to CLIPBOARD_IDLE_MS (a fresh change snaps it straight back),
+// and with no window open at all the poll pauses entirely. The history
+// itself is unchanged — the same system clipboard is watched while
+// Daybreak runs.
 let clipboardPollBusy = false;
+let clipboardLastChangeAt = 0;
+function clipboardCadence() {
+  return (Date.now() - clipboardLastChangeAt) <= CLIPBOARD_ACTIVE_MS ? CLIPBOARD_POLL_MS : CLIPBOARD_IDLE_MS;
+}
+function scheduleClipboardPoll() {
+  clipboardPollTimer = setTimeout(() => { clipboardPollTimer = null; pollClipboard(); }, clipboardCadence());
+}
+function pollClipboard() {
+  // Nothing to serve while every window is closed — sleep; the next
+  // scheduleClipboardPoll wakes on the relaxed cadence until a window
+  // exists, then normal watching resumes.
+  if (!windows.length) { scheduleClipboardPoll(); return; }
+  if (clipboardPollBusy) { scheduleClipboardPoll(); return; }
+  clipboardPollBusy = true;
+  Promise.resolve(clipboard.readText()).then((raw) => {
+    clipboardPollBusy = false;
+    const text = String(raw == null ? '' : raw);
+    if (!text || !text.trim()) { clipboardLastText = text; scheduleClipboardPoll(); return; }
+    if (text === clipboardLastText) { scheduleClipboardPoll(); return; } // nothing changed since the last poll
+    clipboardLastText = text;
+    clipboardLastChangeAt = Date.now(); // a fresh copy — stay in the fast burst cadence
+    if (Date.now() < clipboardSuppressUntil) { scheduleClipboardPoll(); return; } // the app's own write — not a new copy
+    if (clipboardHistory.length && clipboardHistory[0].text === text) { scheduleClipboardPoll(); return; } // already the newest entry
+    clipboardHistory.unshift({ id: randomUUID(), text: text.slice(0, CLIPBOARD_TEXT_MAX), timestamp: Date.now() });
+    if (clipboardHistory.length > CLIPBOARD_MAX) clipboardHistory = clipboardHistory.slice(0, CLIPBOARD_MAX);
+    saveClipboard();
+    scheduleClipboardPoll();
+  }).catch(() => { clipboardPollBusy = false; scheduleClipboardPoll(); });
+}
+let clipboardPollTimer = null;
 function startClipboardWatcher() {
-  setInterval(() => {
-    if (clipboardPollBusy) return;
-    clipboardPollBusy = true;
-    Promise.resolve(clipboard.readText()).then((raw) => {
-      clipboardPollBusy = false;
-      const text = String(raw == null ? '' : raw);
-      if (!text || !text.trim()) { clipboardLastText = text; return; }
-      if (text === clipboardLastText) return; // nothing changed since the last poll
-      clipboardLastText = text;
-      if (Date.now() < clipboardSuppressUntil) return; // the app's own write — not a new copy
-      if (clipboardHistory.length && clipboardHistory[0].text === text) return; // already the newest entry
-      clipboardHistory.unshift({ id: randomUUID(), text: text.slice(0, CLIPBOARD_TEXT_MAX), timestamp: Date.now() });
-      if (clipboardHistory.length > CLIPBOARD_MAX) clipboardHistory = clipboardHistory.slice(0, CLIPBOARD_MAX);
-      saveClipboard();
-    }).catch(() => { clipboardPollBusy = false; });
-  }, CLIPBOARD_POLL_MS);
+  // The gate: with every window closed there is nothing the store serves,
+  // so the poll sleeps until a window exists again (checked on the same
+  // relaxed cadence — waking twice a second to check "any windows?" would
+  // defeat the purpose).
+  scheduleClipboardPoll();
 }
 
 ipcMain.handle('clipboard:list', () => clipboardHistory);

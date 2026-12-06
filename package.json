@@ -1,8 +1,8 @@
 {
   "name": "daybreak",
   "productName": "Daybreak",
-  "version": "1.3.0",
-  "description": "Daybreak \u2014 a minimal multi-tab Electron browser shell using BaseWindow + WebContentsView.",
+  "version": "1.4.0",
+  "description": "Daybreak — a minimal multi-tab Electron browser shell using BaseWindow + WebContentsView.",
   "author": {
     "name": "WhiteDragon303",
     "url": "https://github.com/whitedragon303"
@@ -32,7 +32,12 @@
       "pages.js",
       "index.html",
       "2FA.html",
-      "package.json"
+      "package.json",
+      "node_modules/katex/dist/katex.min.css",
+      "node_modules/katex/dist/katex.min.js",
+      "node_modules/katex/dist/fonts/**/*",
+      "node_modules/marked/lib/marked.umd.js",
+      "node_modules/github-markdown-css/github-markdown-light.css"
     ],
     "directories": {
       "output": "dist"
@@ -47,5 +52,10 @@
     "linux": {
       "target": "AppImage"
     }
+  },
+  "dependencies": {
+    "github-markdown-css": "^5.9.0",
+    "katex": "^0.19.1",
+    "marked": "^18.4.0"
   }
 }

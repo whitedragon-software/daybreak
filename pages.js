@@ -482,9 +482,145 @@ function escapeHtml(s) {
   });
 }
 
+// The New Tab page: a search-first hero above a small widget dashboard —
+// the Weather widget (automatic location, worldwide picker) and the
+// Recently visited widget (drag to reorder) side by side, with the
+// Frequently visited tiles below. The widgets are pure page code over the
+// existing bridges: weather data arrives through main.js's cached IPC, the
+// recent list is the visit history, and both widgets persist their own
+// layout in localStorage.
 function newTabPage() {
   const body = `
-    <div style="display:flex;flex-direction:column;align-items:center;padding-top:11vh">
+    <style>
+      /* ---- hero ---- */
+      .nb-hero { display:flex; flex-direction:column; align-items:center; padding-top:9vh; }
+      /* ---- widget dashboard ---- */
+      .nb-dash { width:100%; max-width:960px; margin:30px auto 0; padding:0 20px; box-sizing:border-box; }
+      .nb-grid { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:14px; align-items:stretch; }
+      @media (max-width: 860px) { .nb-grid { grid-template-columns:1fr; } }
+      .nb-card { background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:15px 17px 14px; min-width:0; }
+      /* ---- Vivaldi-style widget management ----
+         Every card is a widget: its header is the drag handle (the whole
+         card reorders live while dragging, DOM order IS the saved order),
+         a × on the header removes it, and "Add widget" below the grid
+         brings a removed one back. */
+      .nb-cardhead[data-drag] { cursor: grab; }
+      .nb-card.nb-dragging { opacity: .45; }
+      .nb-card.nb-dropring { box-shadow: 0 0 0 1.5px var(--accent) inset; }
+      .nb-card .nb-wremove { visibility: hidden; }
+      .nb-card:hover .nb-wremove { visibility: visible; }
+      .nb-cardhead[data-drag] .nb-cardtitle::before {
+        content: ''; display: inline-block; width: 8px; margin-left: -14px; margin-right: 6px;
+        border-top: 2px dotted var(--text-dim); opacity: .55; transform: translateY(-3px);
+      }
+      .nb-addrow { margin-top: 12px; display: flex; }
+      .nb-addbtn {
+        display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 14px;
+        border: 1px dashed var(--border); border-radius: 999px; background: transparent;
+        color: var(--text-dim); font-size: 12px; cursor: pointer;
+        transition: color .1s ease, border-color .1s ease;
+      }
+      .nb-addbtn:hover { color: var(--accent); border-color: var(--accent); }
+      .nb-addbtn svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+      .nb-cardhead { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:11px; }
+      .nb-cardtitle { font-size:11px; color:var(--text-dim); text-transform:uppercase; letter-spacing:.06em; font-weight:600; }
+      .nb-iconbtn {
+        display:inline-flex; align-items:center; justify-content:center; gap:5px;
+        height:26px; min-width:26px; padding:0 7px; border:none; border-radius:13px;
+        background:transparent; color:var(--text-dim); cursor:pointer; font-size:11.5px; flex-shrink:0;
+        transition:background-color .1s ease,color .1s ease;
+      }
+      .nb-iconbtn:hover { background:var(--hover); color:var(--text); }
+      .nb-iconbtn svg { width:13px; height:13px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+      /* ---- weather widget ---- */
+      .wx-place { font-size:12.5px; color:var(--text); font-weight:600; margin-bottom:8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .wx-now { display:flex; align-items:center; gap:14px; }
+      .wx-icon svg { width:52px; height:52px; fill:none; stroke:var(--text); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; display:block; }
+      .wx-temp { font-size:38px; font-weight:600; letter-spacing:-.02em; color:var(--text); line-height:1; }
+      .wx-temp sup { font-size:16px; font-weight:500; color:var(--text-dim); }
+      .wx-condbox { min-width:0; margin-left:2px; }
+      .wx-cond { font-size:12.5px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .wx-hl { font-size:11px; color:var(--text-dim); margin-top:3px; white-space:nowrap; }
+      .wx-stats { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:13px; }
+      .wx-stat { background:var(--hover); border-radius:9px; padding:7px 9px; min-width:0; }
+      .wx-stat b { display:block; font-size:12px; color:var(--text); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .wx-stat span { display:block; font-size:9.5px; color:var(--text-dim); margin-top:2px; text-transform:uppercase; letter-spacing:.05em; }
+      .wx-strip { display:grid; grid-template-columns:repeat(5,1fr); gap:6px; margin-top:13px; }
+      .wx-h { text-align:center; padding:7px 2px 6px; border-radius:9px; background:var(--hover); min-width:0; }
+      .wx-h b { display:block; font-size:10px; color:var(--text-dim); font-weight:500; }
+      .wx-h svg { width:17px; height:17px; fill:none; stroke:var(--text); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; margin:5px 0 4px; }
+      .wx-h i { font-style:normal; font-size:11.5px; color:var(--text); font-weight:600; }
+      .wx-days { margin-top:9px; }
+      .wx-day { display:flex; align-items:center; gap:10px; padding:6px 2px; border-top:1px solid var(--border); font-size:12px; color:var(--text); }
+      .wx-day span:first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .wx-day svg { width:17px; height:17px; fill:none; stroke:var(--text); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; flex-shrink:0; }
+      .wx-day .wx-hl2 { font-size:11px; color:var(--text-dim); white-space:nowrap; font-variant-numeric:tabular-nums; }
+      .wx-msg { font-size:12px; color:var(--text-dim); line-height:1.6; padding:8px 0 4px; }
+      .wx-skel { padding:10px 0 6px; }
+      .wx-skel i { display:block; height:10px; border-radius:5px; background:var(--hover); margin-bottom:9px; }
+      .wx-skel i:nth-child(1) { width:55%; height:14px; }
+      .wx-skel i:nth-child(2) { width:80%; }
+      .wx-skel i:nth-child(3) { width:40%; }
+      /* weather location picker — positioned absolutely in DOCUMENT
+         coordinates, so scrolling the page carries it together with the
+         button that opened it (a fixed popover stayed glued to the
+         viewport while the button scrolled away, which read as the
+         results bar detaching from its search field). */
+      .wx-pop {
+        position:absolute; z-index:60; width:330px; max-width:92vw; display:none;
+        background:var(--bg); border:1px solid var(--border); border-radius:12px;
+        box-shadow:0 12px 40px rgba(0,0,0,.24); padding:12px;
+      }
+      .wx-pop input[type="search"] {
+        width:100%; box-sizing:border-box; padding:8px 11px; border:1px solid var(--border); border-radius:8px;
+        background:var(--panel); color:var(--text); font-size:12.5px; outline:none;
+      }
+      .wx-pop input[type="search"]:focus { border-color:var(--accent); }
+      .wx-poplist { max-height:218px; overflow-y:auto; margin-top:8px; }
+      .wx-row {
+        display:flex; align-items:center; gap:9px; padding:7px 9px; border-radius:8px;
+        font-size:12.5px; color:var(--text); cursor:pointer; line-height:1.35;
+      }
+      .wx-row:hover { background:var(--hover); }
+      .wx-row.cur { color:var(--accent); font-weight:600; }
+      .wx-row .wx-rmain { flex:1; min-width:0; }
+      .wx-row .wx-rsub { font-size:10.5px; color:var(--text-dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:1px; }
+      .wx-row .wx-rdel { border:none; background:transparent; color:var(--text-dim); cursor:pointer; font-size:13px; padding:2px 6px; border-radius:5px; flex-shrink:0; }
+      .wx-row .wx-rdel:hover { background:color-mix(in srgb, var(--danger) 12%, transparent); color:var(--danger); }
+      .wx-popfoot { display:flex; justify-content:space-between; gap:8px; margin-top:8px; }
+      .wx-popfoot button {
+        border:1px solid var(--border); background:transparent; color:var(--text-dim);
+        font-size:11.5px; border-radius:999px; padding:5px 12px; cursor:pointer;
+      }
+      .wx-popfoot button:hover { color:var(--text); border-color:var(--accent); }
+      /* ---- recently visited widget ---- */
+      .rv-list { display:flex; flex-direction:column; }
+      .rv-row {
+        display:flex; align-items:center; gap:10px; padding:7px 8px; border-radius:9px;
+        cursor:grab; text-decoration:none; color:inherit; min-width:0;
+        transition:background-color .1s ease; border:1px solid transparent;
+      }
+      .rv-row:hover { background:var(--hover); }
+      .rv-row.dragging { opacity:.45; cursor:grabbing; }
+      .rv-row .rv-ic { width:26px; height:26px; border-radius:7px; flex-shrink:0; display:flex; align-items:center; justify-content:center; color:#fff; font-size:12px; font-weight:600; overflow:hidden; }
+      .rv-row .rv-ic img { width:26px; height:26px; border-radius:7px; object-fit:cover; display:block; }
+      .rv-row .rv-main { display:block; flex:1; min-width:0; }
+      /* Titles are <span>s — inline boxes ignore overflow/ellipsis, so a
+         long title painted right through the card boundary (the row's own
+         box stayed put while the text ran over). Blockifying the row's
+         text spans is what actually arms the ellipsis. */
+      .rv-row .rv-title { display:block; font-size:12px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .rv-row .rv-sub { display:block; font-size:10px; color:var(--text-dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:1px; }
+      .rv-row .rv-time { font-size:10px; color:var(--text-dim); flex-shrink:0; white-space:nowrap; }
+      .rv-empty { font-size:12px; color:var(--text-dim); line-height:1.6; padding:4px 2px 2px; }
+      /* ---- tiles card ---- */
+      #tiles { margin-top:2px; }
+      #restoreRow { margin-top:10px; }
+      /* keep the hero markup honest on small windows */
+      @media (max-width: 700px) { .nb-hero { padding-top:6vh; } }
+    </style>
+
+    <div class="nb-hero">
       <div style="width:40px;height:40px;border-radius:50%;border:2px solid var(--accent);
                   border-bottom-color:transparent;transform:rotate(-45deg);margin-bottom:22px"></div>
       <div id="greeting" style="font-size:26px;font-weight:600;letter-spacing:-.02em;margin-bottom:30px;color:var(--text)"></div>
@@ -507,18 +643,58 @@ function newTabPage() {
           Apps
         </a>
       </div>
+    </div>
 
-      <div style="width:100%;max-width:540px;margin-top:36px">
-        <div id="tilesLabel" style="font-size:11px;color:var(--text-dim);text-transform:uppercase;letter-spacing:.06em;
-             margin:0 0 10px 2px;display:none">Frequently visited</div>
-        <div id="tiles"></div>
-        <div id="restoreRow" style="display:none;margin-top:10px">
-          <button class="icon-btn" id="restoreBtn" style="border:1px solid var(--border);border-radius:999px;padding:4px 12px;font-size:11px"></button>
-        </div>
+    <div class="nb-dash">
+      <div class="nb-grid" id="nbGrid">
+        <section class="nb-card nb-w" id="wxCard" data-widget="weather" aria-label="Weather">
+          <div class="nb-cardhead" data-drag draggable="true" title="Drag to move this widget">
+            <div class="nb-cardtitle">Weather</div>
+            <div style="display:flex;gap:2px">
+              <button class="nb-iconbtn" id="wxUnitBtn" title="Switch between Celsius and Fahrenheit">&deg;C</button>
+              <button class="nb-iconbtn" id="wxLocBtn" title="Change location">
+                <svg viewBox="0 0 24 24"><path d="M12 21s-7-6.1-7-11a7 7 0 0 1 14 0c0 4.9-7 11-7 11z"/><circle cx="12" cy="10" r="2.6"/></svg>
+              </button>
+              <button class="nb-iconbtn nb-wremove" data-remove="weather" title="Remove widget">&times;</button>
+            </div>
+          </div>
+          <div id="wxBody">
+            <div class="wx-msg">Detecting your location&hellip;</div>
+          </div>
+        </section>
+
+        <section class="nb-card nb-w" id="recentCard" data-widget="recent" aria-label="Recently visited">
+          <div class="nb-cardhead" data-drag draggable="true" title="Drag to move this widget">
+            <div class="nb-cardtitle">Recently visited</div>
+            <button class="nb-iconbtn nb-wremove" data-remove="recent" title="Remove widget">&times;</button>
+          </div>
+          <div class="rv-list" id="recentList"><div class="rv-empty">Pages you visit will appear here.</div></div>
+        </section>
+
+        <section class="nb-card nb-w" id="tilesCard" data-widget="tiles" style="grid-column:1/-1" aria-label="Frequently visited">
+          <div class="nb-cardhead" data-drag draggable="true" title="Drag to move this widget">
+            <div class="nb-cardtitle" id="tilesLabel" style="display:none">Frequently visited</div>
+            <button class="nb-iconbtn nb-wremove" data-remove="tiles" title="Remove widget">&times;</button>
+          </div>
+          <div id="tiles"></div>
+          <div id="restoreRow" style="display:none">
+            <button class="icon-btn" id="restoreBtn" style="border:1px solid var(--border);border-radius:999px;padding:4px 12px;font-size:11px"></button>
+          </div>
+        </section>
+      </div>
+
+      <div class="nb-addrow">
+        <button class="nb-addbtn" id="nbAddBtn">
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add widget
+        </button>
       </div>
     </div>
 
+    <div id="nbAddMenu" class="ctx-menu" style="display:none"></div>
+
+    <div id="wxPop" class="wx-pop"></div>
     <div id="tileMenu" class="ctx-menu" style="display:none"></div>
+    <div id="recentMenu" class="ctx-menu" style="display:none"></div>
     <div id="tileEditor" style="position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;z-index:50">
       <div style="background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:18px;width:340px;max-width:90vw;box-shadow:0 10px 34px rgba(0,0,0,.22)">
         <div style="font-size:13.5px;font-weight:600;margin-bottom:12px">Edit tile</div>
@@ -533,6 +709,7 @@ function newTabPage() {
       </div>
     </div>
   `;
+
   const script = `
     var engines = {
       google: 'https://www.google.com/search?q=',
@@ -567,7 +744,7 @@ function newTabPage() {
     }
     function tile(url, title, favicon, id) {
       var host = '';
-      try { host = new URL(url).hostname.replace(/^www\./, ''); } catch (e) { host = url; }
+      try { host = new URL(url).hostname.replace(/^www\\./, ''); } catch (e) { host = url; }
       var letter = (host[0] || '?').toUpperCase();
       var hue = hueFor(host);
       // Everything below is page-controlled — escape before it enters markup.
@@ -779,16 +956,613 @@ function newTabPage() {
       });
     }
 
+    // ---- Recently visited widget ----
+    // A personal shortcut rail over the visit history: the newest real
+    // page per URL, newest first, drag-to-reorder persisted locally. A
+    // "Remove from list" hides the page from the moment it was removed —
+    // visiting it again brings it back, which is the point of the widget.
+    var recentOrder = [];
+    var recentRemoved = {};
+    try {
+      recentOrder = JSON.parse(localStorage.getItem('nbRecentOrder') || '[]');
+      if (!Array.isArray(recentOrder)) recentOrder = [];
+      recentRemoved = JSON.parse(localStorage.getItem('nbRecentRemoved') || '{}');
+      if (!recentRemoved || typeof recentRemoved !== 'object') recentRemoved = {};
+    } catch (e) { recentOrder = []; recentRemoved = {}; }
+
+    function relTime(ts) {
+      var s = Math.max(1, Math.round((Date.now() - ts) / 1000));
+      if (s < 60) return 'just now';
+      var m = Math.round(s / 60);
+      if (m < 60) return m + ' min ago';
+      var h = Math.round(m / 60);
+      if (h < 24) return h + ' h ago';
+      var d = Math.round(h / 24);
+      if (d < 7) return d + ' d ago';
+      return new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    }
+    function hostOf(url) {
+      try { return new URL(url).hostname.replace(/^www\\./, ''); } catch (e) { return url; }
+    }
+
+    function renderRecent(list) {
+      var el = document.getElementById('recentList');
+      if (!list.length) {
+        el.innerHTML = '<div class="rv-empty">Pages you visit will appear here.</div>';
+        return;
+      }
+      el.innerHTML = list.map(function (it) {
+        var host = hostOf(it.url);
+        var safeUrl = escapeHtml(it.url);
+        var hue = hueFor(host);
+        var icon = it.favicon
+          ? '<span class="rv-ic"><img src="' + escapeHtml(it.favicon) + '" alt="" onerror="this.remove()"></span>'
+          : '<span class="rv-ic" style="background:hsl(' + hue + ',55%,45%)">' + escapeHtml((host[0] || '?').toUpperCase()) + '</span>';
+        return '<a class="rv-row" href="' + safeUrl + '" data-url="' + safeUrl + '" draggable="true">' +
+          icon +
+          '<span class="rv-main"><span class="rv-title">' + escapeHtml(it.title || host) + '</span>' +
+          '<span class="rv-sub">' + escapeHtml(host) + '</span></span>' +
+          '<span class="rv-time">' + escapeHtml(relTime(it.timestamp)) + '</span></a>';
+      }).join('');
+      el.querySelectorAll('.rv-row').forEach(function (row) {
+        var url = row.getAttribute('data-url');
+        row.addEventListener('auxclick', function (e) {
+          if (e.button === 1) { e.preventDefault(); window.internalAPI.openInTab(url, { background: true }); }
+        });
+        row.addEventListener('click', function (e) {
+          if (e.ctrlKey || e.metaKey) { e.preventDefault(); window.internalAPI.openInTab(url, { background: true }); }
+        });
+        row.addEventListener('contextmenu', function (e) {
+          e.preventDefault();
+          openRecentMenu(e.clientX, e.clientY, url);
+        });
+        row.addEventListener('dragstart', function (e) {
+          dragEl = row;
+          row.classList.add('dragging');
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'move';
+            try { e.dataTransfer.setData('application/x-daybreak-reorder', '1'); } catch (err) { /* cosmetic */ }
+          }
+        });
+        row.addEventListener('dragend', function () {
+          row.classList.remove('dragging');
+          persistRecentOrder();
+        });
+        row.addEventListener('dragover', function (e) {
+          if (!dragEl || dragEl === row || !dragEl.classList || !dragEl.classList.contains('rv-row')) return;
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+          var r = row.getBoundingClientRect();
+          var before = (e.clientY - r.top) < r.height / 2;
+          if (before && row.previousSibling !== dragEl) el.insertBefore(dragEl, row);
+          else if (!before && row.nextSibling !== dragEl) el.insertBefore(dragEl, row.nextSibling);
+        });
+      });
+    }
+
+    function refreshRecent() {
+      window.internalAPI.getHistory().then(function (rows) {
+        if (!Array.isArray(rows)) return;
+        // Newest real visit per URL, hidden entries (removed after their
+        // last visit) filtered, then the manual order applied on top.
+        var best = {};
+        rows.forEach(function (r) {
+          if (!r || !/^https?:\\/\\//i.test(String(r.url || ''))) return;
+          if (recentRemoved[r.url] && r.timestamp <= recentRemoved[r.url]) return;
+          if (!best[r.url] || r.timestamp > best[r.url].timestamp) best[r.url] = r;
+        });
+        var list = Object.keys(best).map(function (u) { return best[u]; });
+        var pos = {};
+        recentOrder.forEach(function (u, i) { if (pos[u] === undefined) pos[u] = i; });
+        list.sort(function (a, b) {
+          var ia = pos[a.url] === undefined ? 9999 : pos[a.url];
+          var ib = pos[b.url] === undefined ? 9999 : pos[b.url];
+          if (ia !== ib) return ia - ib;
+          return b.timestamp - a.timestamp; // newer first among unordered
+        });
+        renderRecent(list.slice(0, 8));
+      }).catch(function () { /* the empty state stays */ });
+    }
+
+    function persistRecentOrder() {
+      var el = document.getElementById('recentList');
+      dragEl = null;
+      if (!el) return;
+      var urls = [];
+      el.querySelectorAll('.rv-row').forEach(function (r) { urls.push(r.getAttribute('data-url')); });
+      recentOrder = urls;
+      try { localStorage.setItem('nbRecentOrder', JSON.stringify(recentOrder)); } catch (e) { /* session-only then */ }
+    }
+
+    var recentMenu = document.getElementById('recentMenu');
+    var recentCtxUrl = '';
+    function closeRecentMenu() { recentMenu.style.display = 'none'; }
+    function openRecentMenu(x, y, url) {
+      recentCtxUrl = url;
+      recentMenu.innerHTML =
+        '<div class="ctx-item" data-act="open">Open</div>' +
+        '<div class="ctx-item" data-act="background">Open in background tab</div>' +
+        '<div class="ctx-item" data-act="remove">Remove from list</div>';
+      recentMenu.querySelectorAll('.ctx-item').forEach(function (item) {
+        item.addEventListener('click', function () {
+          var act = item.getAttribute('data-act');
+          closeRecentMenu();
+          if (act === 'open') location.href = recentCtxUrl;
+          else if (act === 'background') window.internalAPI.openInTab(recentCtxUrl, { background: true });
+          else if (act === 'remove') {
+            recentRemoved[recentCtxUrl] = Date.now();
+            try { localStorage.setItem('nbRecentRemoved', JSON.stringify(recentRemoved)); } catch (e) { /* session-only */ }
+            refreshRecent();
+          }
+        });
+      });
+      recentMenu.style.display = 'block';
+      var r = recentMenu.getBoundingClientRect();
+      recentMenu.style.left = Math.max(4, Math.min(x, window.innerWidth - r.width - 8)) + 'px';
+      recentMenu.style.top = Math.max(4, Math.min(y, window.innerHeight - r.height - 8)) + 'px';
+    }
+
+    // ---- Weather widget ----
+    // Data comes from main.js's cached IPC (Open-Meteo for forecasts and
+    // place search, IP geolocation for the automatic first location), so
+    // the widget itself only renders: one location picked from the saved
+    // list, current conditions, the next five hours and a three-day
+    // outlook. The saved list, the chosen unit and the manual order all
+    // live in localStorage; a private New Tab keeps its picks for the
+    // session only.
+    var wx = { locs: [], cur: 0, unit: 'c' };
+    try {
+      wx.locs = JSON.parse(localStorage.getItem('nbWxLocs') || '[]');
+      wx.cur = parseInt(localStorage.getItem('nbWxCur') || '0', 10) || 0;
+      wx.unit = localStorage.getItem('nbWxUnit') === 'f' ? 'f' : 'c';
+      if (!Array.isArray(wx.locs)) wx.locs = [];
+    } catch (e) { wx.locs = []; }
+
+    function wxSave() {
+      try {
+        localStorage.setItem('nbWxLocs', JSON.stringify(wx.locs));
+        localStorage.setItem('nbWxCur', String(wx.cur));
+        localStorage.setItem('nbWxUnit', wx.unit);
+      } catch (e) { /* session-only then */ }
+    }
+    function wxCur() { return wx.locs[wx.cur] || wx.locs[0] || null; }
+
+    // WMO weather interpretation codes (Open-Meteo) → label + icon kind.
+    function wxLabel(code) {
+      var L = { 0:'Clear sky',1:'Mainly clear',2:'Partly cloudy',3:'Overcast',45:'Fog',48:'Rime fog',
+        51:'Light drizzle',53:'Drizzle',55:'Dense drizzle',56:'Freezing drizzle',57:'Freezing drizzle',
+        61:'Light rain',63:'Rain',65:'Heavy rain',66:'Freezing rain',67:'Freezing rain',
+        71:'Light snow',73:'Snow',75:'Heavy snow',77:'Snow grains',
+        80:'Light showers',81:'Showers',82:'Violent showers',85:'Snow showers',86:'Heavy snow showers',
+        95:'Thunderstorm',96:'Thunderstorm, hail',99:'Thunderstorm, hail' };
+      return L[code] || 'Cloudy';
+    }
+    function wxKind(code) {
+      if (code === 0) return 'clear';
+      if (code === 1 || code === 2) return 'partly';
+      if (code === 3) return 'cloud';
+      if (code === 45 || code === 48) return 'fog';
+      if (code >= 51 && code <= 57) return 'drizzle';
+      if ((code >= 61 && code <= 67) || (code >= 80 && code <= 82)) return 'rain';
+      if ((code >= 71 && code <= 77) || code === 85 || code === 86) return 'snow';
+      if (code >= 95) return 'thunder';
+      return 'cloud';
+    }
+    function wxSvg(kind, day) {
+      var sun = '<circle cx="12" cy="12" r="4.2"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/>';
+      var moon = '<path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/>';
+      var cloud = '<path d="M6.5 18a4 4 0 0 1-.6-7.95A5.5 5.5 0 0 1 16.5 9a3.9 3.9 0 0 1 1 7.7"/>';
+      var drops = function (n) {
+        var s = '';
+        for (var i = 0; i < n; i++) s += '<path d="M' + (8 + i * 3.6) + ' 19l1-2.4" stroke-width="1.7"/>';
+        return s;
+      };
+      var flakes = '<path d="M8 19.6h.01M11.6 19.6h.01M15.2 19.6h.01" stroke-width="2.4"/>';
+      var bolt = '<path d="M12.6 13.5l-2.4 4.2h2.8l-1.6 3.8"/>';
+      if (kind === 'clear') return '<svg viewBox="0 0 24 24">' + (day ? sun : moon) + '</svg>';
+      if (kind === 'partly') return '<svg viewBox="0 0 24 24">' + (day ? '<circle cx="8.4" cy="7.4" r="2.9"/><path d="M8.4 2.6v1.4M3.6 7.4h-1.4M4.9 3.9l1 1M13.3 3.9l-1 1" stroke-width="1.6"/>' : '<path d="M18.6 8.2a5 5 0 0 1-4.4-4.4A4.6 4.6 0 1 0 18.6 8.2z"/>') + cloud + '</svg>';
+      if (kind === 'cloud') return '<svg viewBox="0 0 24 24">' + cloud + '</svg>';
+      if (kind === 'fog') return '<svg viewBox="0 0 24 24">' + cloud + '<path d="M5 20.2h14M7 22h10" stroke-width="1.6"/></svg>';
+      if (kind === 'drizzle') return '<svg viewBox="0 0 24 24">' + cloud + drops(3) + '</svg>';
+      if (kind === 'rain') return '<svg viewBox="0 0 24 24">' + cloud + '<path d="M8 18.6l1.4-3.4M12 20l1.4-3.4M16 18.6l1.4-3.4" stroke-width="1.7"/></svg>';
+      if (kind === 'snow') return '<svg viewBox="0 0 24 24">' + cloud + flakes + '</svg>';
+      if (kind === 'thunder') return '<svg viewBox="0 0 24 24">' + cloud + bolt + '</svg>';
+      return '<svg viewBox="0 0 24 24">' + cloud + '</svg>';
+    }
+
+    function wxLoading() {
+      var el = document.getElementById('wxBody');
+      el.innerHTML = '<div class="wx-place">' + escapeHtml(wxCur() ? wxCur().name : 'Detecting your location&hellip;') + '</div>' +
+        '<div class="wx-skel"><i></i><i></i><i></i></div>';
+    }
+    function wxError(msg, retryLabel) {
+      var el = document.getElementById('wxBody');
+      el.innerHTML = '<div class="wx-msg">' + escapeHtml(msg) + '</div>' +
+        '<div style="display:flex;gap:8px;margin-top:6px">' +
+        '<button class="nb-iconbtn" id="wxRetry" style="border:1px solid var(--border);border-radius:999px;height:28px;padding:0 12px">' + escapeHtml(retryLabel || 'Retry') + '</button>' +
+        '<button class="nb-iconbtn" id="wxPick" style="border:1px solid var(--border);border-radius:999px;height:28px;padding:0 12px">Choose a city</button>' +
+        '</div>';
+      document.getElementById('wxRetry').addEventListener('click', wxLoad);
+      document.getElementById('wxPick').addEventListener('click', function (e) { openWxPop(e); });
+    }
+
+    function renderWeather(data) {
+      var c = data && data.current;
+      if (!c) { wxError('Weather is not available for this place right now.'); return; }
+      var kind = wxKind(c.weather_code), day = c.is_day !== 0;
+      var deg = wx.unit === 'f' ? '&deg;F' : '&deg;C';
+      var windUnit = wx.unit === 'f' ? 'mph' : 'km/h';
+      var el = document.getElementById('wxBody');
+      var hourly = '';
+      try {
+        var times = data.hourly && data.hourly.time ? data.hourly.time : [];
+        var idx = times.indexOf(String(c.time || ''));
+        if (idx < 0) {
+          for (var t = 0; t < times.length; t++) { if (times[t] > String(c.time || '')) { idx = t; break; } }
+        }
+        if (idx >= 0) {
+          var cells = '';
+          for (var i = idx; i < Math.min(times.length, idx + 5); i++) {
+            var hh = String(times[i]).slice(11, 16);
+            cells += '<div class="wx-h"><b>' + escapeHtml(i === idx ? 'Now' : hh) + '</b>' +
+              wxSvg(wxKind(data.hourly.weather_code[i]), 1) +
+              '<i>' + Math.round(data.hourly.temperature_2m[i]) + '&deg;</i></div>';
+          }
+          if (cells) hourly = '<div class="wx-strip">' + cells + '</div>';
+        }
+      } catch (e) { hourly = ''; }
+      var days = '';
+      try {
+        var dts = data.daily && data.daily.time ? data.daily.time : [];
+        var names = ['Today', 'Tomorrow'];
+        for (var d = 0; d < Math.min(3, dts.length); d++) {
+          var dn = d < names.length ? names[d] : new Date(dts[d] + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'long' });
+          days += '<div class="wx-day"><span>' + escapeHtml(dn) + '</span>' +
+            wxSvg(wxKind(data.daily.weather_code[d]), 1) +
+            '<span class="wx-hl2">' + Math.round(data.daily.temperature_2m_max[d]) + '&deg; / ' + Math.round(data.daily.temperature_2m_min[d]) + '&deg;</span></div>';
+        }
+        if (days) days = '<div class="wx-days">' + days + '</div>';
+      } catch (e2) { days = ''; }
+      el.innerHTML =
+        '<div class="wx-place">' + escapeHtml(wxCur() ? wxCur().name : '') + '</div>' +
+        '<div class="wx-now">' +
+          '<span class="wx-icon">' + wxSvg(kind, day) + '</span>' +
+          '<span class="wx-temp">' + Math.round(c.temperature_2m) + '<sup>' + deg + '</sup></span>' +
+          '<span class="wx-condbox"><span class="wx-cond">' + escapeHtml(wxLabel(c.weather_code)) + '</span>' +
+          '<span class="wx-hl">H ' + Math.round(data.daily && data.daily.temperature_2m_max ? data.daily.temperature_2m_max[0] : c.temperature_2m) + '&deg; &middot; L ' + Math.round(data.daily && data.daily.temperature_2m_min ? data.daily.temperature_2m_min[0] : c.temperature_2m) + '&deg;</span></span>' +
+        '</div>' +
+        '<div class="wx-stats">' +
+          '<div class="wx-stat"><b>' + Math.round(c.apparent_temperature) + '&deg;</b><span>Feels like</span></div>' +
+          '<div class="wx-stat"><b>' + Math.round(c.relative_humidity_2m) + '%</b><span>Humidity</span></div>' +
+          '<div class="wx-stat"><b>' + Math.round(c.wind_speed_10m) + ' ' + windUnit + '</b><span>Wind</span></div>' +
+        '</div>' +
+        hourly + days;
+    }
+
+    function wxLoad() {
+      var loc = wxCur();
+      if (!loc) { wxDetect(true); return; }
+      wxLoading();
+      window.internalAPI.weatherCurrent(loc.lat, loc.lon, wx.unit).then(function (res) {
+        if (res && res.ok) renderWeather(res.data);
+        else wxError('Weather is not available right now — check the connection.');
+      }).catch(function () { wxError('Weather is not available right now — check the connection.'); });
+    }
+
+    function wxDetect(openPickerAfter) {
+      var el = document.getElementById('wxBody');
+      el.innerHTML = '<div class="wx-msg">Detecting your location&hellip;</div>';
+      window.internalAPI.weatherLocate().then(function (res) {
+        if (res && res.ok && res.place) {
+          // Reuse an identical saved place instead of stacking duplicates.
+          var hit = wx.locs.findIndex(function (l) { return Math.abs(l.lat - res.place.lat) < 0.05 && Math.abs(l.lon - res.place.lon) < 0.05; });
+          if (hit === -1) { wx.locs.push(res.place); hit = wx.locs.length - 1; }
+          wx.cur = hit;
+          wxSave();
+          wxLoad();
+          if (openPickerAfter) renderWxPop('');
+        } else {
+          wxError('Could not detect your location automatically. Search for your city below.');
+          if (openPickerAfter) renderWxPop('');
+        }
+      }).catch(function () {
+        wxError('Could not detect your location automatically. Search for your city below.');
+        if (openPickerAfter) renderWxPop('');
+      });
+    }
+
+    document.getElementById('wxUnitBtn').addEventListener('click', function () {
+      wx.unit = wx.unit === 'c' ? 'f' : 'c';
+      wxSave();
+      this.textContent = wx.unit === 'c' ? '\\u00b0C' : '\\u00b0F';
+      wxLoad();
+    });
+    document.getElementById('wxUnitBtn').textContent = wx.unit === 'c' ? '\\u00b0C' : '\\u00b0F';
+
+    // ---- location picker popover ----
+    var wxPop = document.getElementById('wxPop');
+    var wxSearchTimer = null;
+    function closeWxPop() { wxPop.style.display = 'none'; }
+    function openWxPop() {
+      renderWxPop('');
+      var btn = document.getElementById('wxLocBtn').getBoundingClientRect();
+      wxPop.style.display = 'block';
+      var r = wxPop.getBoundingClientRect();
+      // Absolute positioning measures from the document origin, but
+      // getBoundingClientRect() measures from the viewport — add the
+      // current scroll offsets so the card lands exactly under the button
+      // and then travels with the page when it scrolls.
+      var left = Math.min(btn.left + window.scrollX, window.innerWidth + window.scrollX - r.width - 10);
+      var top = btn.bottom + window.scrollY + 6;
+      // When the card would reach past the document's bottom edge, flip it
+      // above the button instead (it clamps against the document top).
+      if (top + r.height > document.documentElement.scrollHeight - 8) {
+        top = Math.max(8, btn.top + window.scrollY - r.height - 6);
+      }
+      wxPop.style.left = Math.max(8, left) + 'px';
+      wxPop.style.top = top + 'px';
+      var inp = wxPop.querySelector('input');
+      if (inp) inp.focus();
+    }
+    function renderWxPop(q) {
+      var rows = '';
+      wx.locs.forEach(function (l, i) {
+        rows += '<div class="wx-row' + (i === wx.cur ? ' cur' : '') + '" data-i="' + i + '">' +
+          '<span class="wx-rmain"><span>' + escapeHtml(l.name) + '</span></span>' +
+          (l.auto ? '<span style="font-size:9.5px;color:var(--text-dim);border:1px solid var(--border);border-radius:999px;padding:1px 7px;flex-shrink:0">Auto</span>' : '') +
+          '<button class="wx-rdel" data-del="' + i + '" title="Remove">&times;</button></div>';
+      });
+      var body = rows
+        ? '<div class="wx-poplist" id="wxSaved">' + rows + '</div>'
+        : '<div class="wx-msg">No saved places yet. Search for a city below, or use your current location.</div>';
+      wxPop.innerHTML =
+        '<input type="search" placeholder="Search any city worldwide&hellip;" value="' + escapeHtml(q || '') + '" aria-label="Search for a city">' +
+        '<div class="wx-poplist" id="wxResults"></div>' + body +
+        '<div class="wx-popfoot"><button id="wxDetectBtn">Use my location</button><button id="wxCloseBtn">Done</button></div>';
+      var inp = wxPop.querySelector('input');
+      inp.addEventListener('input', function () {
+        if (wxSearchTimer) clearTimeout(wxSearchTimer);
+        var val = inp.value.trim();
+        wxSearchTimer = setTimeout(function () { wxSearch(val); }, 380);
+      });
+      inp.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeWxPop(); });
+      wxPop.querySelectorAll('.wx-row').forEach(function (row) {
+        row.addEventListener('click', function (e) {
+          if (e.target.closest('.wx-rdel')) return;
+          wx.cur = parseInt(row.getAttribute('data-i'), 10) || 0;
+          wxSave();
+          closeWxPop();
+          wxLoad();
+        });
+      });
+      wxPop.querySelectorAll('.wx-rdel').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          var i = parseInt(btn.getAttribute('data-del'), 10);
+          wx.locs.splice(i, 1);
+          if (wx.cur >= wx.locs.length) wx.cur = Math.max(0, wx.locs.length - 1);
+          wxSave();
+          if (!wx.locs.length) { closeWxPop(); wxDetect(false); }
+          else { renderWxPop(''); wxLoad(); }
+        });
+      });
+      wxPop.querySelector('#wxDetectBtn').addEventListener('click', function () { closeWxPop(); wxDetect(false); });
+      wxPop.querySelector('#wxCloseBtn').addEventListener('click', closeWxPop);
+    }
+    function wxSearch(q) {
+      var box = document.getElementById('wxResults');
+      if (!box) return;
+      if (!q) { box.innerHTML = ''; return; }
+      box.innerHTML = '<div class="wx-msg">Searching&hellip;</div>';
+      window.internalAPI.weatherGeocode(q).then(function (res) {
+        if (!box.isConnected) return;
+        var list = res && res.ok && Array.isArray(res.results) ? res.results : [];
+        if (!list.length) { box.innerHTML = '<div class="wx-msg">No place found for "' + escapeHtml(q) + '".</div>'; return; }
+        box.innerHTML = list.map(function (r, i) {
+          var sub = [r.admin1, r.country].filter(Boolean).join(', ');
+          return '<div class="wx-row" data-ri="' + i + '"><span class="wx-rmain"><span>' + escapeHtml(r.name) + '</span>' +
+            (sub ? '<span class="wx-rsub">' + escapeHtml(sub) + '</span>' : '') + '</span></div>';
+        }).join('');
+        box.querySelectorAll('.wx-row').forEach(function (row) {
+          row.addEventListener('click', function () {
+            var r = list[parseInt(row.getAttribute('data-ri'), 10)];
+            if (!r) return;
+            var place = { name: r.name + (r.country ? ', ' + r.country : ''), lat: r.latitude, lon: r.longitude };
+            var hit = wx.locs.findIndex(function (l) { return Math.abs(l.lat - place.lat) < 0.05 && Math.abs(l.lon - place.lon) < 0.05; });
+            if (hit === -1) { wx.locs.push(place); hit = wx.locs.length - 1; }
+            wx.cur = hit;
+            wxSave();
+            closeWxPop();
+            wxLoad();
+          });
+        });
+      }).catch(function () {
+        if (box.isConnected) box.innerHTML = '<div class="wx-msg">Search is not available right now.</div>';
+      });
+    }
+    document.getElementById('wxLocBtn').addEventListener('click', function (e) {
+      if (wxPop.style.display === 'block') { closeWxPop(); return; }
+      openWxPop();
+    });
+    document.addEventListener('mousedown', function (e) {
+      if (wxPop.style.display === 'block' && !wxPop.contains(e.target) && !e.target.closest('#wxLocBtn')) closeWxPop();
+    });
+    window.addEventListener('blur', closeWxPop);
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeWxPop(); });
+
+    // Refresh the open weather widget every 10 minutes while its page is
+    // actually visible AND the widget is actually on the board; a hidden
+    // New Tab tab (or a removed Weather widget) skips the fetch entirely.
+    function wxCardShown() {
+      var c = document.getElementById('wxCard');
+      return !!(c && c.style.display !== 'none');
+    }
+    setInterval(function () {
+      if (document.hidden || !wxCur() || !wxCardShown()) return;
+      wxLoad();
+    }, 10 * 60 * 1000);
+
+    if (!wxCur()) { if (wxCardShown()) wxDetect(false); }
+    else if (wxCardShown()) wxLoad();
+
+    // Auto-sync: the tiles are a view of the visit history (the frequency
+    // model), the bookmarks tree (the boost + entry points), the tile
+    // preferences and the shared favicon cache (a tile with no stored icon
+    // borrows the site's learned favicon), so a change to any of the four —
+    // made here, by browsing, or in any other tab or window — re-renders
+    // the grid without a manual reload. The recent list rides the history
+    // and favicon stores the same way.
+    onStoreSync('bookmarks', refreshTiles);
+    onStoreSync('history', function () { refreshTiles(); refreshRecent(); });
+    onStoreSync('settings', refreshTiles);
+    onStoreSync('favicons', function () { refreshTiles(); refreshRecent(); });
+
+    refreshTiles().catch(function () {});
+    refreshRecent();
+
+    // ---- Vivaldi-style widget management ----
+    // The dashboard is a widget board now. Each card is a widget the user
+    // owns: grab its header and the card reorders live among the others
+    // (the visible order IS the saved order), the × on the header takes a
+    // widget off the board, and the "Add widget" pill below the grid lists
+    // every removed widget to bring one back. The layout lives in
+    // localStorage as one ordered id list — hidden widgets keep their DOM
+    // and state (display:none, never destroyed), so restoring one costs no
+    // re-fetch of weather data or history and all the wiring survives.
+    var WIDGET_LABELS = { weather: 'Weather', recent: 'Recently visited', tiles: 'Frequently visited' };
+    var WIDGET_IDS = ['weather', 'recent', 'tiles'];
+    var nbGrid = document.getElementById('nbGrid');
+    var nbWidgetOrder = [];
+    try {
+      nbWidgetOrder = JSON.parse(localStorage.getItem('nbWidgetOrder') || 'null') || [];
+      if (!Array.isArray(nbWidgetOrder)) nbWidgetOrder = [];
+      nbWidgetOrder = nbWidgetOrder.filter(function (id) { return WIDGET_IDS.indexOf(id) !== -1; });
+      WIDGET_IDS.forEach(function (id) { if (nbWidgetOrder.indexOf(id) === -1) nbWidgetOrder.push(id); }); // upgrade: new widgets join the board
+    } catch (e) { nbWidgetOrder = WIDGET_IDS.slice(); }
+    function saveWidgetOrder() {
+      try { localStorage.setItem('nbWidgetOrder', JSON.stringify(nbWidgetOrder)); } catch (e) { /* session-only then */ }
+    }
+    function widgetCard(id) { return document.querySelector('.nb-card[data-widget="' + id + '"]'); }
+    // Layout = move every active card into saved order (appendChild moves,
+    // it does not re-render) and hide the rest. Nothing is rebuilt, so a
+    // reorder costs a couple of DOM moves, not a data refresh.
+    function applyWidgetLayout() {
+      nbWidgetOrder.forEach(function (id) {
+        var card = widgetCard(id);
+        if (!card) return;
+        card.style.display = '';
+        nbGrid.appendChild(card);
+      });
+      WIDGET_IDS.forEach(function (id) {
+        if (nbWidgetOrder.indexOf(id) !== -1) return;
+        var card = widgetCard(id);
+        if (card) card.style.display = 'none';
+      });
+    }
+    // ---- drag-to-reorder whole cards ----
+    var dragCardEl = null;
+    nbGrid.querySelectorAll('.nb-cardhead[data-drag]').forEach(function (head) {
+      var card = head.closest('.nb-card');
+      head.addEventListener('dragstart', function (e) {
+        if (dragEl) return; // a row/tile drag is in flight; the board does not react
+        dragCardEl = card;
+        card.classList.add('nb-dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          try { e.dataTransfer.setData('application/x-daybreak-reorder', '1'); } catch (err) { /* cosmetic */ }
+        }
+      });
+      head.addEventListener('dragend', function () {
+        card.classList.remove('nb-dragging');
+        if (dragCardEl !== card) return;
+        dragCardEl = null;
+        nbGrid.querySelectorAll('.nb-card').forEach(function (c) { c.classList.remove('nb-dropring'); });
+        nbWidgetOrder = [];
+        nbGrid.querySelectorAll('.nb-card[data-widget]').forEach(function (c) {
+          if (c.style.display !== 'none') nbWidgetOrder.push(c.getAttribute('data-widget'));
+        });
+        WIDGET_IDS.forEach(function (id) { if (nbWidgetOrder.indexOf(id) === -1 && widgetCard(id) && widgetCard(id).style.display !== 'none') nbWidgetOrder.push(id); });
+        saveWidgetOrder();
+        renderAddMenu();
+      });
+    });
+    nbGrid.querySelectorAll('.nb-card').forEach(function (card) {
+      card.addEventListener('dragover', function (e) {
+        if (!dragCardEl || dragCardEl === card || dragEl) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        var r = card.getBoundingClientRect();
+        var after = e.clientY > r.top + r.height / 2; // works for the full-width tiles card and the 2-column cells alike
+        if (after && card.nextSibling !== dragCardEl) nbGrid.insertBefore(dragCardEl, card.nextSibling);
+        else if (!after && card.previousSibling !== dragCardEl) nbGrid.insertBefore(dragCardEl, card);
+        card.classList.add('nb-dropring');
+      });
+      card.addEventListener('dragleave', function () { card.classList.remove('nb-dropring'); });
+    });
+    // ---- remove (×) + the Add widget menu ----
+    function renderAddMenu() {
+      var missing = WIDGET_IDS.filter(function (id) { return nbWidgetOrder.indexOf(id) === -1; });
+      var menu = document.getElementById('nbAddMenu');
+      if (!missing.length) {
+        menu.innerHTML = '<div class="ctx-item" style="pointer-events:none;color:var(--text-dim)">Every widget is on the board</div>';
+      } else {
+        menu.innerHTML = missing.map(function (id) {
+          return '<div class="ctx-item" data-add="' + id + '">' + escapeHtml(WIDGET_LABELS[id] || id) + '</div>';
+        }).join('');
+        menu.querySelectorAll('.ctx-item[data-add]').forEach(function (item) {
+          item.addEventListener('click', function () {
+            closeAddMenu();
+            var id = item.getAttribute('data-add');
+            nbWidgetOrder.push(id);
+            saveWidgetOrder();
+            applyWidgetLayout();
+            renderAddMenu();
+            if (id === 'weather') { if (!wxCur()) wxDetect(false); else wxLoad(); } // a restored card never shows stale data
+          });
+        });
+      }
+    }
+    var addMenu = document.getElementById('nbAddMenu');
+    function closeAddMenu() { addMenu.style.display = 'none'; }
+    document.getElementById('nbAddBtn').addEventListener('click', function (e) {
+      if (addMenu.style.display === 'block') { closeAddMenu(); return; }
+      renderAddMenu();
+      addMenu.style.display = 'block';
+      var r = addMenu.getBoundingClientRect();
+      addMenu.style.left = Math.max(8, Math.min(e.clientX, window.innerWidth - r.width - 8)) + 'px';
+      addMenu.style.top = Math.max(8, e.clientY - r.height - 8) + 'px';
+    });
+    nbGrid.querySelectorAll('.nb-wremove').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var id = btn.getAttribute('data-remove');
+        nbWidgetOrder = nbWidgetOrder.filter(function (x) { return x !== id; });
+        saveWidgetOrder();
+        var card = widgetCard(id);
+        if (card) card.style.display = 'none';
+        renderAddMenu();
+        showToast((WIDGET_LABELS[id] || 'Widget') + ' removed — "Add widget" brings it back');
+      });
+    });
+    document.addEventListener('mousedown', function (e) {
+      if (addMenu.style.display === 'block' && !addMenu.contains(e.target) && !e.target.closest('#nbAddBtn')) closeAddMenu();
+    });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeAddMenu(); });
+    window.addEventListener('blur', closeAddMenu);
+    applyWidgetLayout();
+    saveWidgetOrder(); // the seeded/upgrade order persists at boot, so the key always exists
+
     // One-time wiring: everything below survives the re-renders above
-    // (only the grid itself is rebuilt per render).
-    document.addEventListener('dragover', function (e) { if (dragEl) e.preventDefault(); });
-    document.addEventListener('drop', function (e) { if (dragEl) e.preventDefault(); }); // dropping a dragged tile must never navigate the page
+    // (only the grids themselves are rebuilt per render).
+    document.addEventListener('dragover', function (e) { if (dragEl || dragCardEl) e.preventDefault(); });
+    document.addEventListener('drop', function (e) { if (dragEl || dragCardEl) e.preventDefault(); }); // dropping a dragged tile or widget must never navigate the page
     document.addEventListener('mousedown', function (e) {
       if (menuEl.style.display === 'block' && !menuEl.contains(e.target)) closeTileMenu();
+      if (recentMenu.style.display === 'block' && !recentMenu.contains(e.target)) closeRecentMenu();
     });
-    window.addEventListener('blur', closeTileMenu);
+    window.addEventListener('blur', function () { closeTileMenu(); closeRecentMenu(); });
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape') { closeTileMenu(); if (editCtx) closeTileEditor(); }
+      if (e.key === 'Escape') { closeTileMenu(); closeRecentMenu(); if (editCtx) closeTileEditor(); }
     });
     document.getElementById('editCancel').addEventListener('click', closeTileEditor);
     document.getElementById('editSave').addEventListener('click', saveTileEditor);
@@ -801,19 +1575,6 @@ function newTabPage() {
     document.getElementById('restoreBtn').addEventListener('click', function () {
       window.internalAPI.restoreTiles().then(function (s) { tileData.settings = s || tileData.settings; renderTiles(); });
     });
-
-    // Auto-sync: the tiles are a view of the visit history (the frequency
-    // model), the bookmarks tree (the boost + entry points), the tile
-    // preferences and the shared favicon cache (a tile with no stored icon
-    // borrows the site's learned favicon), so a change to any of the four —
-    // made here, by browsing, or in any other tab or window — re-renders
-    // the grid without a manual reload.
-    onStoreSync('bookmarks', refreshTiles);
-    onStoreSync('history', refreshTiles);
-    onStoreSync('settings', refreshTiles);
-    onStoreSync('favicons', refreshTiles);
-
-    refreshTiles().catch(function () {});
   `;
   return shell('New Tab', body, script);
 }
@@ -1392,7 +2153,7 @@ function historyPage() {
             '<a class="p-title-link" href="' + escapeHtml(h.url) + '"><span style="min-width:0">' +
             '<div class="p-title">' + escapeHtml(h.title || h.url) + '</div>' +
             '<div class="p-sub">' + escapeHtml(h.url) + '</div></span></a>' +
-            '<span class="p-meta">' + date.toLocaleString() + '</span>' +
+            '<span class="p-meta">' + date.toLocaleString('en-US') + '</span>' +
             '<button class="icon-btn" data-id="' + escapeHtml(h.id) + '">Remove</button></div>';
         }).join('');
         el.querySelectorAll('button[data-id]').forEach(function (btn) {
@@ -2445,7 +3206,7 @@ function adblockPage() {
         if (!s.bySite || !s.bySite.length) byEl.innerHTML = '<div class="empty">Nothing blocked yet</div>';
         else byEl.innerHTML = s.bySite.map(function (r) {
           return '<div class="p-row" data-filter><div class="p-main"><div class="p-title ab-site">' + escapeHtml(r.site) + '</div></div>' +
-            '<span class="p-meta">' + Number(r.count).toLocaleString() + ' blocked</span></div>';
+            '<span class="p-meta">' + Number(r.count).toLocaleString('en-US') + ' blocked</span></div>';
         }).join('');
       }
       var allowEl = document.getElementById('abAllowList');
@@ -2528,37 +3289,78 @@ function adblockPage() {
 function passwordsPage() {
   const body = `
     <style>
-      /* ---- Full-screen Pass-style vault ----
-         The one internal page that runs without the shared shell: it
-         fills the window edge to edge with its own three panes — the
-         category rail, the item list and the detail card — the shape a
-         dedicated password manager uses. The panes are NOT glued together
-         with hairlines: each is a floating rounded card on a quiet canvas,
-         rows are pills, fields in the detail pane are their own small
-         cards, and every weight on the page is kept as light as it can be
-         while staying readable. */
+      /* ---- Full-screen Proton Pass vault ----
+         The one internal page that runs without the shared shell: it fills
+         the window edge to edge with its own three panes — the category
+         rail, the item list and the detail pane — the shape a dedicated
+         password manager uses. Styled after Proton Pass's app window: the
+         panes are glued edge to edge with hairline separators (no floating
+         cards, no outer margins), the interaction color is Proton purple,
+         text sits at .85/.6 alpha over white or a near-black purple base,
+         and detail fields are full-width rows ruled off by hairlines
+         instead of boxed cards. */
       html, body { height: 100%; }
       body { overflow: hidden; }
       .pwpro-root { height: 100vh; display: flex; flex-direction: column; }
+      /* Proton's design tokens, applied page-wide (the modals included):
+         purple #6d4aff interactions; dark theme on a near-black purple
+         base with the sidebar one step darker than the content. */
+      body {
+        --accent: #6d4aff;
+        --text: rgba(0, 0, 0, .85);
+        --text-dim: rgba(0, 0, 0, .65);
+        --border: rgba(0, 0, 0, .1);
+        --hover: rgba(0, 0, 0, .055);
+        --bg: #ffffff;
+        --panel: #ffffff;
+        --card: #ffffff;
+        --pw-sidebg: #f7f7fa;
+      }
+      body.dark {
+        --accent: #8f7bff;
+        --text: rgba(255, 255, 255, .9);
+        --text-dim: rgba(255, 255, 255, .6);
+        --border: rgba(255, 255, 255, .11);
+        --hover: rgba(255, 255, 255, .07);
+        --bg: #141318;
+        --panel: #1c1b22;
+        --card: #1c1b22;
+        --pw-sidebg: #0e0d12;
+      }
       .pw-warn {
-        margin: 10px 10px 0; padding: 9px 14px; font-size: 12px; color: var(--text); flex-shrink: 0;
+        margin: 0; padding: 9px 16px; font-size: 12px; color: var(--text); flex-shrink: 0;
         background: color-mix(in srgb, var(--danger) 12%, transparent);
-        border-radius: 10px;
+        border-bottom: 1px solid var(--border);
       }
       .pwpro {
         flex: 1; min-height: 0;
-        display: grid; grid-template-columns: 224px minmax(300px, 384px) minmax(0, 1fr);
-        gap: 10px; padding: 10px;
+        display: flex; gap: 0; padding: 0;
       }
-      .pwpro-root { background: #f1f3f4; --card: #ffffff; }
-      body.dark .pwpro-root { background: #202124; --card: #292a2d; }
+      .pwpro-content { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+      .pwpro-panes {
+        flex: 1; min-height: 0;
+        display: grid; grid-template-columns: minmax(300px, 400px) minmax(0, 1fr);
+        gap: 0;
+      }
       .pwpro-side, .pwpro-listpane, .pwpro-detail {
-        background: var(--card); border-radius: 14px; min-height: 0; min-width: 0;
+        border-radius: 0; min-height: 0; min-width: 0;
       }
       .pwpro-side {
+        width: 232px; flex-shrink: 0;
+        background: var(--pw-sidebg); border-right: 1px solid var(--border);
         padding: 14px 10px 12px;
         display: flex; flex-direction: column; gap: 12px; overflow: hidden;
       }
+      .pwpro-listpane { background: var(--bg); border-right: 1px solid var(--border); display: flex; flex-direction: column; }
+      .pwpro-detail { background: var(--bg); }
+      /* Top bar: the centered search and the purple New item button, the
+         Proton Pass header shape. */
+      .pwpro-top {
+        display: flex; align-items: center; gap: 14px;
+        padding: 10px 16px; background: var(--bg); border-bottom: 1px solid var(--border); flex-shrink: 0;
+      }
+      .pwpro-top .pwpro-search { flex: 1; max-width: 560px; margin: 0 auto; }
+      .pwpro-top .pwpro-new { width: auto; padding: 0 16px; flex-shrink: 0; }
       .pwpro-brand { display: flex; align-items: center; gap: 9px; padding: 0 9px; font-size: 13.5px; font-weight: 600; color: var(--text); flex-shrink: 0; letter-spacing: -.01em; }
       .pwpro-mark {
         width: 16px; height: 16px; border-radius: 50%; flex-shrink: 0;
@@ -2566,11 +3368,11 @@ function passwordsPage() {
         transform: rotate(-45deg);
       }
       .pwpro-new {
-        width: 100%; text-align: center; flex-shrink: 0; height: 34px; border-radius: 10px;
+        width: 100%; text-align: center; flex-shrink: 0; height: 36px; border-radius: 8px;
         border: none; background: var(--accent); color: #fff; font-size: 12.5px; font-weight: 600;
         cursor: pointer; transition: filter .1s ease;
       }
-      .pwpro-new:hover { filter: brightness(1.06); }
+      .pwpro-new:hover { filter: brightness(1.08); }
       .pwpro-cats { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
       .pcat {
         display: flex; align-items: center; gap: 9px;
@@ -2612,11 +3414,13 @@ function passwordsPage() {
       .pcat-sep { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); padding: 8px 10px 2px; flex-shrink: 0; }
       .pwpro-side-foot { padding-top: 8px; display: flex; flex-direction: column; gap: 1px; flex-shrink: 0; }
       /* Accent theme: the vault's own color choice, independent of the
-         browser theme. Six tints, each with a dark-mode variant; "blue" is
-         the out-of-the-box look and needs no override. The attribute sits
-         on <body>, so the modals outside the three panes follow too. */
-      body[data-pwaccent="purple"] { --accent: #7c5bff; }
-      body.dark[data-pwaccent="purple"] { --accent: #ab99ff; }
+         browser theme. Proton purple is the out-of-the-box look; five
+         further tints one click away. The attribute sits on <body>, so the
+         modals outside the three panes follow too. */
+      body[data-pwaccent="purple"] { --accent: #6d4aff; }
+      body.dark[data-pwaccent="purple"] { --accent: #8f7bff; }
+      body[data-pwaccent="blue"] { --accent: #1a73e8; }
+      body.dark[data-pwaccent="blue"] { --accent: #8ab4f8; }
       body[data-pwaccent="green"] { --accent: #12855c; }
       body.dark[data-pwaccent="green"] { --accent: #4ec48f; }
       body[data-pwaccent="rose"] { --accent: #d23b6d; }
@@ -2655,16 +3459,15 @@ function passwordsPage() {
       .pwpro-listpane { display: flex; flex-direction: column; }
       .pwpro-listhead { display: flex; align-items: center; gap: 8px; padding: 16px 16px 8px; flex-shrink: 0; }
       .pwpro-listtitlewrap { flex: 1; min-width: 0; }
-      .pwpro-listtitle { font-size: 15px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: -.01em; }
+      .pwpro-listtitle { font-size: 14px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: -.01em; }
       .pwpro-listcount { font-size: 11px; color: var(--text-dim); margin-top: 2px; }
-      .pwpro-searchrow { padding: 0 12px 8px; flex-shrink: 0; }
-      .pwpro-search { position: relative; }
+      .pwpro-search { position: relative; flex: 1; }
       .pwpro-search input {
-        width: 100%; padding: 8px 12px 8px 30px; border: 1px solid transparent;
-        border-radius: 999px; background: var(--hover); color: var(--text);
-        font-size: 12.5px; outline: none; transition: background-color .12s ease, border-color .12s ease;
+        width: 100%; padding: 8px 12px 8px 32px; border: 1px solid var(--border);
+        border-radius: 8px; background: transparent; color: var(--text);
+        font-size: 12.5px; outline: none; transition: border-color .12s ease, background-color .12s ease;
       }
-      .pwpro-search input:focus { background: var(--bg); border-color: var(--accent); }
+      .pwpro-search input:focus { background: var(--hover); border-color: var(--accent); }
       .pwpro-search svg {
         position: absolute; left: 11px; top: 50%; transform: translateY(-50%);
         width: 13px; height: 13px; fill: none; stroke: var(--text-dim); stroke-width: 2;
@@ -2682,17 +3485,17 @@ function passwordsPage() {
         background: color-mix(in srgb, var(--accent) 12%, transparent);
       }
       .pwmon-chip b { font-weight: 600; }
-      .pwpro-items { flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 12px; }
+      .pwpro-items { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 14px; }
       .pwrow {
         display: flex; align-items: center; gap: 11px;
-        padding: 8px 11px; border-radius: 10px; cursor: pointer;
+        padding: 8px 11px; border-radius: 8px; cursor: pointer;
         transition: background-color .1s ease;
       }
       .pwrow:hover { background: var(--hover); }
       .pwrow.sel { background: color-mix(in srgb, var(--accent) 12%, transparent); }
       .pwrow.row-dragging { opacity: 0.5; }
       .pw-avatar {
-        width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0;
+        width: 30px; height: 30px; border-radius: 8px; flex-shrink: 0;
         object-fit: cover; display: inline-block;
       }
       .pw-avatar.pw-avatar-lg { width: 42px; height: 42px; }
@@ -2701,7 +3504,7 @@ function passwordsPage() {
         display: inline-flex; align-items: center; justify-content: center;
       }
       span.pw-avatar.pw-avatar-lg { font-size: 15px; }
-      #iconPreview { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; border: 1px solid var(--border); background: var(--hover); flex-shrink: 0; }
+      #iconPreview { width: 30px; height: 30px; border-radius: 8px; object-fit: cover; border: 1px solid var(--border); background: var(--hover); flex-shrink: 0; }
       .pwrow-main { flex: 1; min-width: 0; }
       .pwrow-title { font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .pwrow-sub { font-size: 11px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
@@ -2716,13 +3519,13 @@ function passwordsPage() {
       .pw-detail-title { font-size: 17.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: -.01em; }
       .pw-detail-sub { font-size: 12px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 3px; }
       .pw-lede { font-size: 12.5px; color: var(--text-dim); line-height: 1.65; margin: 12px 0 0; }
-      /* Detail fields are their own small cards — label in tiny caps on
-         top, the value and its actions on one quiet row below. This is the
-         dedicated-manager field shape: every piece of data sits in its own
-         bordered box instead of sharing one long ruled table. */
+      /* Detail fields are full-width rows ruled off by a bottom hairline —
+         label in tiny caps on top, the value and its actions on one row —
+         the Proton Pass field shape, instead of each field being its own
+         bordered card. */
       .pw-field {
-        background: var(--card); border: 1px solid var(--border); border-radius: 12px;
-        padding: 11px 14px; margin: 0 0 10px;
+        background: transparent; border: none; border-bottom: 1px solid var(--border);
+        border-radius: 0; padding: 12px 2px; margin: 0 0 2px;
       }
       .pw-field-label { font-size: 10.5px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .07em; font-weight: 600; margin-bottom: 7px; }
       .pw-field-row { display: flex; align-items: center; gap: 10px; }
@@ -2745,7 +3548,7 @@ function passwordsPage() {
       .pw-note-pre {
         white-space: pre-wrap; word-break: break-word;
         font: 12px/1.55 ui-monospace, Consolas, Menlo, monospace;
-        background: var(--hover); border-radius: 10px; padding: 13px; margin: 10px 0 0;
+        background: var(--hover); border-radius: 8px; padding: 13px; margin: 10px 0 0;
       }
       .pw-meta-line { font-size: 11px; color: var(--text-dim); margin-top: 14px; }
       .pw-detail-actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
@@ -2762,7 +3565,7 @@ function passwordsPage() {
       .pw-gen-out {
         font-family: ui-monospace, Consolas, Menlo, monospace;
         font-size: 16px; line-height: 1.5; background: var(--hover);
-        padding: 16px 14px; border-radius: 12px; word-break: break-all;
+        padding: 16px 14px; border-radius: 8px; word-break: break-all;
         text-align: center; letter-spacing: .04em; margin-top: 10px;
       }
       input[type="range"] { accent-color: var(--accent); flex: 1.4; }
@@ -2792,6 +3595,9 @@ function passwordsPage() {
         body { overflow: auto; }
         .pwpro-root { height: auto; min-height: 100vh; }
         .pwpro { display: block; }
+        .pwpro-content { display: block; }
+        .pwpro-panes { display: block; }
+        .pwpro-top { flex-wrap: wrap; }
         .pwpro-cats { flex-direction: row; flex-wrap: wrap; overflow: visible; }
         .pcat { width: auto; }
         .pcat-sep { width: 100%; padding-top: 2px; }
@@ -2807,7 +3613,6 @@ function passwordsPage() {
       <div class="pwpro">
         <aside class="pwpro-side">
           <div class="pwpro-brand"><span class="pwpro-mark" aria-hidden="true"></span>Passwords</div>
-          <button class="action pwpro-new" id="newItemBtn">+ New item</button>
           <nav class="pwpro-cats" id="pwCats" aria-label="Password categories"></nav>
           <div class="pwpro-theme">
             <div class="pwpro-theme-label">Theme</div>
@@ -2820,26 +3625,31 @@ function passwordsPage() {
             <a class="pwpro-navlink" href="daybreak://settings">Settings</a>
           </div>
         </aside>
-        <section class="pwpro-listpane">
-          <div class="pwpro-listhead">
-            <div class="pwpro-listtitlewrap">
-              <div class="pwpro-listtitle" id="listTitle">All items</div>
-              <div class="pwpro-listcount" id="listCount"></div>
-            </div>
-            <button class="secondary danger-text pw-hide" id="emptyTrashBtn" type="button">Empty trash</button>
-          </div>
-          <div class="pwpro-searchrow">
+        <div class="pwpro-content">
+          <div class="pwpro-top">
             <div class="pwpro-search">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="16.5" y1="16.5" x2="21" y2="21"></line></svg>
               <input type="search" id="pwSearch" placeholder="Search passwords" autocomplete="off" aria-label="Search passwords">
             </div>
+            <button class="action pwpro-new" id="newItemBtn">+ New item</button>
           </div>
-          <div class="pwmon-chips pw-hide" id="monChips"></div>
-          <div class="pwpro-items" id="pwList"><div class="empty">Loading&hellip;</div></div>
-        </section>
-        <section class="pwpro-detail" id="pwDetail">
-          <div class="pw-empty-detail">Select an item to see its details</div>
-        </section>
+          <div class="pwpro-panes">
+            <section class="pwpro-listpane">
+              <div class="pwpro-listhead">
+                <div class="pwpro-listtitlewrap">
+                  <div class="pwpro-listtitle" id="listTitle">All items</div>
+                  <div class="pwpro-listcount" id="listCount"></div>
+                </div>
+                <button class="secondary danger-text pw-hide" id="emptyTrashBtn" type="button">Empty trash</button>
+              </div>
+              <div class="pwmon-chips pw-hide" id="monChips"></div>
+              <div class="pwpro-items" id="pwList"><div class="empty">Loading&hellip;</div></div>
+            </section>
+            <section class="pwpro-detail" id="pwDetail">
+              <div class="pw-empty-detail">Select an item to see its details</div>
+            </section>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -2994,7 +3804,7 @@ function passwordsPage() {
     }
     function fmtDate(ts) {
       var d = Number(ts);
-      return d ? new Date(d).toLocaleDateString() : '';
+      return d ? new Date(d).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '';
     }
     function searchActive() {
       var b = document.getElementById('pwSearch');
@@ -4104,21 +4914,22 @@ function passwordsPage() {
 
     // ---- vault accent theme ----
     // The vault carries its own color choice, independent of the browser
-    // theme: blue out of the box, five further tints one click away. The
-    // choice persists in settings.json (settings.pwAccent) and every
-    // passwords page follows it live through the settings broadcast.
+    // theme: Proton purple out of the box, five further tints one click
+    // away. The choice persists in settings.json (settings.pwAccent) and
+    // every passwords page follows it live through the settings broadcast.
     var PW_ACCENTS = [
+      { key: 'purple', swatch: '#6d4aff' },
       { key: 'blue', swatch: '#1a73e8' },
-      { key: 'purple', swatch: '#7c5bff' },
       { key: 'green', swatch: '#12855c' },
       { key: 'rose', swatch: '#d23b6d' },
       { key: 'orange', swatch: '#d96c0f' },
       { key: 'teal', swatch: '#0d7f95' }
     ];
     function applyPwAccent(key) {
-      var wanted = PW_ACCENTS.some(function (a) { return a.key === key; }) ? key : 'blue';
-      if (wanted === 'blue') delete document.body.dataset.pwaccent;
-      else document.body.dataset.pwaccent = wanted;
+      var wanted = PW_ACCENTS.some(function (a) { return a.key === key; }) ? key : 'purple';
+      // Every tint (the Proton purple default included) rides the same
+      // data-pwaccent attribute, so switching is always one class flip.
+      document.body.dataset.pwaccent = wanted;
       var sw = document.getElementById('pwSwatches');
       if (sw) sw.querySelectorAll('.pw-swatch').forEach(function (s) {
         s.classList.toggle('active', s.getAttribute('data-accent') === wanted);
@@ -4245,10 +5056,3163 @@ function viewSourcePage(url, html) {
   return panelShell({ title: 'View Source', active: '', body: body, script: '' });
 }
 
+// ------------------------------------------------------------------
+// Notes (daybreak://notes) — the Apps hub's writing app.
+//
+// A Google-Docs-shaped editor: a document-list sidebar, a borderless
+// document title, a Docs-style toolbar (styles, fonts, sizes, colors,
+// alignment, lists, checklists, links, indent, horizontal rules, clear
+// formatting), a white "paper" canvas with print/PDF support, autosave,
+// word count — plus Markdown shortcuts as you type (headings, lists,
+// quotes, bold/italic/code, checklists, rules) and REAL formula rendering
+// through the bundled KaTeX: $$…$$/$…$ converts on the space key, the
+// toolbar inserts display formulas, and double-clicking any formula opens
+// a live TeX editor popover. Documents persist in notes.json (main.js).
+// ------------------------------------------------------------------
+function notesPage() {
+  const body = `
+    <style>
+      /* ---- full-screen writing app: sidebar + editor, no shell ---- */
+      html, body { height: 100%; }
+      body { overflow: hidden; }
+      .nt-root { height: 100vh; display: flex; }
+      /* sidebar: document list */
+      .nt-side {
+        width: 240px; flex-shrink: 0; display: flex; flex-direction: column;
+        background: #f6f8fa; border-right: 1px solid var(--border);
+      }
+      body.dark .nt-side { background: #232427; }
+      .nt-brand {
+        display: flex; align-items: center; gap: 9px; padding: 16px 16px 10px;
+        font-size: 13.5px; font-weight: 600; color: var(--text); letter-spacing: -.01em;
+      }
+      .nt-mark {
+        width: 16px; height: 16px; border-radius: 50%; flex-shrink: 0;
+        border: 2px solid var(--accent); border-bottom-color: transparent; transform: rotate(-45deg);
+      }
+      .nt-new {
+        margin: 2px 12px 10px; height: 34px; border: none; border-radius: 17px;
+        background: var(--accent); color: #fff; font-size: 12.5px; font-weight: 600;
+        cursor: pointer; transition: filter .1s ease; flex-shrink: 0;
+      }
+      .nt-new:hover { filter: brightness(1.06); }
+      .nt-search { position: relative; margin: 0 12px 8px; flex-shrink: 0; }
+      .nt-search input {
+        width: 100%; padding: 7px 10px 7px 28px; border: 1px solid transparent; border-radius: 8px;
+        background: var(--hover); color: var(--text); font-size: 12.5px; outline: none;
+        transition: background-color .12s ease, border-color .12s ease;
+      }
+      .nt-search input:focus { background: var(--bg); border-color: var(--accent); }
+      .nt-search svg {
+        position: absolute; left: 9px; top: 50%; transform: translateY(-50%);
+        width: 12px; height: 12px; fill: none; stroke: var(--text-dim); stroke-width: 2; stroke-linecap: round;
+      }
+      .nt-list { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 6px 10px; }
+      .nt-docrow {
+        padding: 8px 10px; border-radius: 8px; cursor: pointer; position: relative;
+        transition: background-color .1s ease;
+      }
+      .nt-docrow:hover { background: var(--hover); }
+      .nt-docrow.cur { background: color-mix(in srgb, var(--accent) 13%, transparent); }
+      .nt-docrow.cur::before {
+        content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px;
+        border-radius: 2px; background: var(--accent);
+      }
+      .nt-docrow-title { font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .nt-docrow-date { font-size: 10.5px; color: var(--text-dim); margin-top: 2px; }
+      .nt-docrow-del {
+        position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+        display: none; border: none; background: transparent; color: var(--text-dim);
+        cursor: pointer; font-size: 11px; padding: 3px 6px; border-radius: 5px;
+      }
+      .nt-docrow:hover .nt-docrow-del { display: block; }
+      .nt-docrow-del:hover { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
+      .nt-side-foot { flex-shrink: 0; padding: 8px 16px 12px; border-top: 1px solid var(--border); }
+      .nt-side-foot a { font-size: 11.5px; color: var(--text-dim); text-decoration: none; }
+      .nt-side-foot a:hover { color: var(--text); }
+      /* main column */
+      .nt-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+      .nt-topbar {
+        height: 46px; flex-shrink: 0; display: flex; align-items: center; gap: 10px;
+        padding: 0 14px; background: var(--bg); border-bottom: 1px solid var(--border);
+      }
+      .nt-title {
+        flex: 1; min-width: 0; max-width: 520px; border: none; outline: none; background: transparent;
+        font-size: 16px; color: var(--text); padding: 6px 8px; border-radius: 6px;
+      }
+      .nt-title:hover { background: var(--hover); }
+      .nt-title:focus { background: var(--hover); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 30%, transparent); }
+      .nt-status { font-size: 11px; color: var(--text-dim); flex-shrink: 0; white-space: nowrap; }
+      .nt-count { font-size: 11px; color: var(--text-dim); flex-shrink: 0; white-space: nowrap; }
+      .nt-tb-btn {
+        border: none; background: transparent; color: var(--text-dim); cursor: pointer;
+        height: 28px; padding: 0 9px; border-radius: 14px; font-size: 11.5px; flex-shrink: 0;
+        transition: background-color .1s ease, color .1s ease;
+      }
+      .nt-tb-btn:hover { background: var(--hover); color: var(--text); }
+      .nt-tb-btn.danger-text:hover { color: var(--danger); }
+      /* toolbar */
+      .nt-toolbar {
+        height: 40px; flex-shrink: 0; display: flex; align-items: center;
+        padding: 0 10px; background: var(--bg); border-bottom: 1px solid var(--border);
+        overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+      }
+      .nt-toolbar::-webkit-scrollbar { display: none; }
+      .nt-sep { width: 1px; height: 22px; background: var(--border); margin: 0 6px; flex-shrink: 0; }
+      .nt-tb {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 28px; height: 28px; border: none; border-radius: 4px; flex-shrink: 0;
+        background: transparent; color: var(--text); cursor: pointer;
+        transition: background-color .1s ease;
+      }
+      .nt-tb:hover { background: var(--hover); }
+      .nt-tb.on { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+      .nt-tb svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+      .nt-tb svg .f { fill: currentColor; stroke: none; }
+      .nt-sel {
+        height: 26px; border: 1px solid transparent; border-radius: 4px; background: transparent;
+        color: var(--text); font-size: 12px; outline: none; cursor: pointer; flex-shrink: 0;
+        max-width: 128px; padding: 0 4px;
+      }
+      .nt-sel:hover { border-color: var(--border); background: var(--hover); }
+      .nt-sel option { background: var(--bg); color: var(--text); }
+      /* canvas + paper */
+      .nt-canvas { flex: 1; min-height: 0; overflow-y: auto; background: #f1f3f4; }
+      body.dark .nt-canvas { background: #1b1c1f; }
+      .nt-empty { max-width: 420px; margin: 18vh auto 0; text-align: center; }
+      .nt-empty-mark {
+        width: 52px; height: 52px; margin: 0 auto 16px; border-radius: 50%;
+        border: 3px solid var(--accent); border-bottom-color: transparent; transform: rotate(-45deg);
+      }
+      .nt-empty-title { font-size: 14.5px; color: var(--text); margin-bottom: 6px; font-weight: 600; }
+      .nt-empty-sub { font-size: 12px; color: var(--text-dim); margin-bottom: 18px; line-height: 1.6; }
+      .nt-page {
+        width: 816px; min-height: 1056px; margin: 26px auto 30px; background: #ffffff;
+        padding: 88px 96px; box-shadow: 0 1px 3px rgba(0,0,0,.18), 0 4px 14px rgba(0,0,0,.06);
+      }
+      .nt-doc {
+        outline: none; color: #202124; font-size: 15px; line-height: 1.62;
+        font-family: Arial, 'Segoe UI', sans-serif; word-wrap: break-word;
+      }
+      .nt-doc:empty::before { content: attr(data-placeholder); color: #9aa0a6; }
+      .nt-doc h1 { font-size: 26px; line-height: 1.3; margin: 22px 0 10px; }
+      .nt-doc h2 { font-size: 21px; line-height: 1.3; margin: 20px 0 9px; }
+      .nt-doc h3 { font-size: 17.5px; line-height: 1.35; margin: 18px 0 8px; }
+      .nt-doc p { margin: 0 0 10px; }
+      .nt-doc blockquote {
+        margin: 14px 0; padding: 2px 18px; border-left: 3px solid #dadce0;
+        color: #5f6368; font-style: italic;
+      }
+      .nt-doc code {
+        font-family: 'Courier New', ui-monospace, Consolas, monospace; font-size: 13px;
+        background: #f1f3f4; border-radius: 3px; padding: 1.5px 5px;
+      }
+      .nt-doc hr { border: none; border-top: 1px solid #dadce0; margin: 20px 0; }
+      .nt-doc ul, .nt-doc ol { margin: 10px 0; padding-left: 28px; }
+      .nt-doc img { max-width: 100%; }
+      .nt-doc a { color: #1a73e8; }
+      /* deeper headings + real code blocks + tables (GFM markdown render) */
+      .nt-doc h4 { font-size: 16px; line-height: 1.35; margin: 16px 0 7px; }
+      .nt-doc h5 { font-size: 14.5px; line-height: 1.35; margin: 15px 0 6px; }
+      .nt-doc h6 { font-size: 13px; color: #5f6368; line-height: 1.35; margin: 14px 0 6px; }
+      .nt-doc pre {
+        background: #f6f8fa; border: 1px solid #e3e6ea; border-radius: 8px;
+        padding: 12px 14px; margin: 14px 0; overflow-x: auto;
+        font-family: 'Courier New', ui-monospace, Consolas, monospace; font-size: 12.5px; line-height: 1.55;
+        white-space: pre; word-wrap: normal; color: #202124;
+      }
+      .nt-doc pre code { background: transparent; padding: 0; font-size: inherit; border-radius: 0; }
+      .nt-doc table {
+        border-collapse: collapse; margin: 14px 0; max-width: 100%;
+        font-size: 13.5px; display: block; overflow-x: auto;
+      }
+      .nt-doc th, .nt-doc td {
+        border: 1px solid #dadce0; padding: 6px 12px; text-align: left; min-width: 64px;
+      }
+      .nt-doc th { background: #f1f3f4; font-weight: 600; }
+      .nt-doc s, .nt-doc strike { color: inherit; }
+      /* right-click context menu (Google-Docs style: icon rows, separators,
+         disabled states, right-aligned shortcut hints, submenus) */
+      .nt-ctx {
+        position: fixed; z-index: 80; min-width: 218px; padding: 6px;
+        background: var(--bg); border: 1px solid var(--border); border-radius: 12px;
+        box-shadow: 0 12px 40px rgba(0,0,0,.22), 0 2px 8px rgba(0,0,0,.08);
+        user-select: none; -webkit-user-select: none;
+      }
+      .nt-ctx-item {
+        display: flex; align-items: center; gap: 9px; padding: 6px 10px;
+        border-radius: 8px; font-size: 12.5px; color: var(--text); cursor: pointer;
+        line-height: 1.35;
+      }
+      .nt-ctx-item:hover { background: var(--hover); }
+      .nt-ctx-item.dis { color: var(--text-dim); opacity: .55; pointer-events: none; }
+      .nt-ctx-item .ni { width: 16px; height: 16px; flex-shrink: 0; display: inline-flex; }
+      .nt-ctx-item .ni svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; display: block; }
+      .nt-ctx-item .nl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .nt-ctx-item .nk { font-size: 10.5px; color: var(--text-dim); flex-shrink: 0; padding-left: 14px; }
+      .nt-ctx-item .na { font-size: 11px; color: var(--text-dim); flex-shrink: 0; }
+      .nt-ctx-sep { height: 1px; background: var(--border); margin: 5px 8px; }
+      .nt-ctx-foot {
+        display: flex; justify-content: space-between; gap: 14px;
+        padding: 6px 10px 3px; font-size: 10.5px; color: var(--text-dim);
+        border-top: 1px solid var(--border); margin-top: 5px;
+      }
+      .nt-ctx-foot span:last-child { text-align: right; }
+      /* the table-size picker inside Insert ▸ Table */
+      .nt-ctx-grid {
+        display: grid; grid-template-columns: repeat(5, 16px); grid-template-rows: repeat(5, 16px);
+        gap: 3px; padding: 8px 10px; background: var(--bg);
+      }
+      .nt-ctx-grid b {
+        border: 1px solid var(--border); border-radius: 3px; cursor: pointer;
+        background: var(--hover);
+      }
+      .nt-ctx-grid b.on { background: var(--accent); border-color: var(--accent); }
+      /* checklists */
+      .nt-doc ul.nt-check { list-style: none; padding-left: 6px; }
+      .nt-doc ul.nt-check li { position: relative; padding-left: 26px; }
+      .nt-doc ul.nt-check li::before { content: none; }
+      .nt-check-box {
+        position: absolute; left: 2px; top: 5px; width: 14px; height: 14px;
+        border: 1.5px solid #5f6368; border-radius: 3px; cursor: pointer;
+        background: #fff; box-sizing: border-box;
+      }
+      .nt-check-box.checked { background: var(--accent); border-color: var(--accent); }
+      .nt-check-box.checked::after {
+        content: ''; position: absolute; left: 3.5px; top: .5px; width: 4px; height: 8px;
+        border: solid #fff; border-width: 0 1.8px 1.8px 0; transform: rotate(42deg);
+      }
+      li.nt-checked { color: #5f6368; text-decoration: line-through; }
+      /* formulas */
+      .ntx { cursor: pointer; color: #000; border-radius: 3px; }
+      .ntx:hover { background: rgba(26,115,232,.1); }
+      .ntx-block { display: block; text-align: center; margin: 14px 0; overflow-x: auto; padding: 2px 0; }
+      .ntx-editing { outline: 2px solid var(--accent); }
+      /* popovers (formula editor, link) */
+      .nt-pop {
+        position: fixed; z-index: 60; background: var(--bg); border: 1px solid var(--border);
+        border-radius: 10px; padding: 12px; width: 330px; box-shadow: 0 10px 34px rgba(0,0,0,.24);
+      }
+      .nt-pop-title { font-size: 12px; font-weight: 600; margin-bottom: 8px; color: var(--text); }
+      .nt-pop textarea {
+        width: 100%; min-height: 74px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+        background: var(--panel); color: var(--text);
+        font: 12px/1.5 'Courier New', ui-monospace, Consolas, monospace;
+        outline: none; resize: vertical; box-sizing: border-box;
+      }
+      .nt-pop textarea:focus { border-color: var(--accent); }
+      .nt-pop-preview {
+        min-height: 44px; margin-top: 8px; padding: 8px 10px; border-radius: 8px;
+        background: #f8f9fa; color: #202124; font-size: 14px; overflow-x: auto;
+      }
+      body.dark .nt-pop-preview { background: #292a2d; }
+      .nt-pop-preview:empty::before { content: 'Preview'; color: #9aa0a6; font-size: 12px; }
+      .nt-pop-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+      .nt-pop .nt-linkrow { display: flex; gap: 8px; }
+      .nt-pop input[type="text"] {
+        flex: 1; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px;
+        background: var(--panel); color: var(--text); font-size: 12.5px; outline: none;
+      }
+      .nt-pop input[type="text"]:focus { border-color: var(--accent); }
+      /* markdown modal */
+      .nt-md-backdrop {
+        position: fixed; left: 0; top: 0; right: 0; bottom: 0; background: rgba(0,0,0,.35);
+        display: none; align-items: center; justify-content: center; z-index: 55;
+      }
+      .nt-md-card {
+        background: var(--bg); border: 1px solid var(--border); border-radius: 14px;
+        padding: 18px; width: 560px; max-width: 92vw; box-shadow: 0 16px 48px rgba(0,0,0,.2);
+      }
+      .nt-md-card textarea {
+        width: 100%; min-height: 220px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
+        background: var(--panel); color: var(--text); font: 12.5px/1.55 'Courier New', ui-monospace, Consolas, monospace;
+        outline: none; resize: vertical; box-sizing: border-box;
+      }
+      .nt-md-hint { font-size: 11px; color: var(--text-dim); margin: 8px 0 12px; line-height: 1.6; }
+      /* color inputs ride hidden next to their toolbar buttons */
+      .nt-color { width: 0; height: 0; border: none; padding: 0; position: absolute; opacity: 0; pointer-events: none; }
+      /* print: only the paper */
+      @media print {
+        .nt-side, .nt-topbar, .nt-toolbar, #toast, .nt-pop, .nt-md-backdrop { display: none !important; }
+        .nt-canvas { background: #fff; overflow: visible; }
+        .nt-page { box-shadow: none; margin: 0; width: auto; min-height: 0; padding: 0; }
+        .ntx:hover { background: none; }
+      }
+    </style>
+
+    <div class="nt-root">
+      <aside class="nt-side">
+        <div class="nt-brand"><span class="nt-mark" aria-hidden="true"></span>Notes</div>
+        <button class="nt-new" id="ntNewBtn">+ New doc</button>
+        <div class="nt-search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="16.5" y1="16.5" x2="21" y2="21"></line></svg>
+          <input type="search" id="ntSearch" placeholder="Search documents" autocomplete="off" aria-label="Search documents">
+        </div>
+        <nav class="nt-list" id="ntList" aria-label="Documents"></nav>
+        <div class="nt-side-foot"><a href="daybreak://apps">&larr; All apps</a></div>
+      </aside>
+      <main class="nt-main">
+        <div class="nt-topbar">
+          <input id="ntTitle" class="nt-title" placeholder="Untitled document" spellcheck="false" aria-label="Document title">
+          <span class="nt-status" id="ntSaveState"></span>
+          <span class="nt-count" id="ntCount" title="Words in this document"></span>
+          <button class="nt-tb-btn" id="ntPrintBtn" title="Print or save as PDF (Ctrl+P)">Print</button>
+          <button class="nt-tb-btn danger-text" id="ntDeleteBtn" title="Delete this document">Delete</button>
+        </div>
+        <div class="nt-toolbar" id="ntToolbar">
+          <button class="nt-tb" id="tbUndo" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M8.5 5.5L4 10l4.5 4.5"/><path d="M4 10h9.5a6.5 6.5 0 0 1 0 13H9"/></svg></button>
+          <button class="nt-tb" id="tbRedo" title="Redo (Ctrl+Y)"><svg viewBox="0 0 24 24"><path d="M15.5 5.5L20 10l-4.5 4.5"/><path d="M20 10h-9.5a6.5 6.5 0 0 0 0 13H15"/></svg></button>
+          <span class="nt-sep"></span>
+          <select class="nt-sel" id="selStyle" title="Paragraph style" aria-label="Paragraph style">
+            <option value="P">Normal text</option>
+            <option value="H1">Heading 1</option>
+            <option value="H2">Heading 2</option>
+            <option value="H3">Heading 3</option>
+            <option value="BLOCKQUOTE">Quote</option>
+          </select>
+          <select class="nt-sel" id="selFont" title="Font" aria-label="Font">
+            <option value="">Font</option>
+            <option value="Arial">Arial</option>
+            <option value="Georgia">Georgia</option>
+            <option value="'Times New Roman'">Times New Roman</option>
+            <option value="Verdana">Verdana</option>
+            <option value="'Trebuchet MS'">Trebuchet MS</option>
+            <option value="'Courier New'">Courier New</option>
+          </select>
+          <select class="nt-sel" id="selSize" title="Font size" aria-label="Font size">
+            <option value="">Size</option>
+            <option value="11">11</option><option value="12">12</option><option value="13">13</option>
+            <option value="14">14</option><option value="15">15</option><option value="16">16</option>
+            <option value="18">18</option><option value="20">20</option><option value="24">24</option>
+            <option value="28">28</option><option value="32">32</option>
+          </select>
+          <span class="nt-sep"></span>
+          <button class="nt-tb" data-cmd="bold" title="Bold (Ctrl+B)"><svg viewBox="0 0 24 24"><path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z" stroke-width="1.9"/></svg></button>
+          <button class="nt-tb" data-cmd="italic" title="Italic (Ctrl+I)"><svg viewBox="0 0 24 24"><line x1="14.5" y1="5" x2="9.5" y2="19"/><path d="M16 5h-5M13 19H8"/></svg></button>
+          <button class="nt-tb" data-cmd="underline" title="Underline (Ctrl+U)"><svg viewBox="0 0 24 24"><path d="M7 4v7a5 5 0 0 0 10 0V4"/><line x1="6" y1="20" x2="18" y2="20"/></svg></button>
+          <button class="nt-tb" data-cmd="strikeThrough" title="Strikethrough"><svg viewBox="0 0 24 24"><path d="M7 4v4M17 4v4M5 12h14M7 16v3M17 16v3"/><path d="M7 4h10M7 20h10" opacity="0"/><path d="M8.5 16.5c.8 1.6 2.6 2.5 4.4 2.5 2.4 0 4-1.2 4-3 0-4-8-2.5-8-6.5 0-1.7 1.5-3 3.9-3 1.7 0 3.1.7 3.9 1.9" opacity="0"/><path d="M7 20c1 1 2.6 1.6 4.5 1.6 3 0 5-1.5 5-3.6 0-4.5-9-3-9-7.5C7.5 8.5 9.5 7 12 7"/></svg></button>
+          <button class="nt-tb" data-cmd="superscript" title="Superscript"><svg viewBox="0 0 24 24"><path d="M5 19L12 7l7 12"/><path d="M16.5 6.5c0-1 .8-1.8 1.8-1.8s1.7.7 1.7 1.6c0 1.4-2.5 2.7-3.5 3.7h3.6" stroke-width="1.4"/></svg></button>
+          <button class="nt-tb" data-cmd="subscript" title="Subscript"><svg viewBox="0 0 24 24"><path d="M5 17L12 5l7 12"/><path d="M16.5 19.5c0-1 .8-1.8 1.8-1.8s1.7.7 1.7 1.6c0 1.4-2.5 2.7-3.5 3.7h3.6" stroke-width="1.4" transform="translate(0,-3.5)"/></svg></button>
+          <span class="nt-sep"></span>
+          <button class="nt-tb" id="tbForeColor" title="Text color"><svg viewBox="0 0 24 24"><path d="M11.5 4L5 19M12.5 4L19 19M7.2 14h8.6" /><path d="M4.5 4.5h0" opacity="0"/></svg><svg viewBox="0 0 24 24" style="position:absolute"><path d="M3 19h18v3H3z" class="f" opacity="0"/></svg></button>
+          <button class="nt-tb" id="tbHilite" title="Highlight color"><svg viewBox="0 0 24 24"><path d="M9 15l-4 4 3 1 3-3M14.5 4.5l5 5L11 18H6v-5z"/></svg></button>
+          <button class="nt-tb" id="tbLink" title="Insert link (Ctrl+K)"><svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 1 0-5.7-5.7l-1.5 1.5"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 1 0 5.7 5.7l1.5-1.5"/></svg></button>
+          <button class="nt-tb" data-cmd="removeFormat" title="Clear formatting"><svg viewBox="0 0 24 24"><path d="M7 5h10M9.5 5l2.5 10h-5zM5 19h8"/><line x1="16" y1="15" x2="21" y2="20"/><line x1="21" y1="15" x2="16" y2="20"/></svg></button>
+          <span class="nt-sep"></span>
+          <button class="nt-tb" data-cmd="insertUnorderedList" title="Bulleted list"><svg viewBox="0 0 24 24"><line x1="9" y1="6.5" x2="20" y2="6.5"/><line x1="9" y1="12" x2="20" y2="12"/><line x1="9" y1="17.5" x2="20" y2="17.5"/><circle cx="5" cy="6.5" r="1.4" class="f"/><circle cx="5" cy="12" r="1.4" class="f"/><circle cx="5" cy="17.5" r="1.4" class="f"/></svg></button>
+          <button class="nt-tb" data-cmd="insertOrderedList" title="Numbered list"><svg viewBox="0 0 24 24"><line x1="9.5" y1="6.5" x2="20" y2="6.5"/><line x1="9.5" y1="12" x2="20" y2="12"/><line x1="9.5" y1="17.5" x2="20" y2="17.5"/><text x="3.5" y="8.5" font-size="7" fill="currentColor" stroke="none">1</text><text x="3.5" y="14" font-size="7" fill="currentColor" stroke="none">2</text><text x="3.5" y="19.5" font-size="7" fill="currentColor" stroke="none">3</text></svg></button>
+          <button class="nt-tb" id="tbChecklist" title="Checklist"><svg viewBox="0 0 24 24"><rect x="4" y="4.5" width="6.5" height="6.5" rx="1.5"/><path d="M5.8 7.6l1.5 1.6 2.6-3" stroke-width="1.6"/><line x1="14" y1="8" x2="20.5" y2="8"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><line x1="14" y1="17" x2="20.5" y2="17"/></svg></button>
+          <button class="nt-tb" data-cmd="outdent" title="Decrease indent"><svg viewBox="0 0 24 24"><line x1="10" y1="6.5" x2="20" y2="6.5"/><line x1="10" y1="12" x2="20" y2="12"/><line x1="10" y1="17.5" x2="20" y2="17.5"/><path d="M3 7v10"/><path d="M6.5 9.5L4 12l2.5 2.5"/></svg></button>
+          <button class="nt-tb" data-cmd="indent" title="Increase indent"><svg viewBox="0 0 24 24"><line x1="10" y1="6.5" x2="20" y2="6.5"/><line x1="10" y1="12" x2="20" y2="12"/><line x1="10" y1="17.5" x2="20" y2="17.5"/><path d="M3 7v10"/><path d="M4 9.5L6.5 12 4 14.5"/></svg></button>
+          <span class="nt-sep"></span>
+          <button class="nt-tb" data-cmd="justifyLeft" title="Align left"><svg viewBox="0 0 24 24"><line x1="4" y1="6.5" x2="20" y2="6.5"/><line x1="4" y1="12" x2="14" y2="12"/><line x1="4" y1="17.5" x2="17" y2="17.5"/></svg></button>
+          <button class="nt-tb" data-cmd="justifyCenter" title="Align center"><svg viewBox="0 0 24 24"><line x1="4" y1="6.5" x2="20" y2="6.5"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="6" y1="17.5" x2="18" y2="17.5"/></svg></button>
+          <button class="nt-tb" data-cmd="justifyRight" title="Align right"><svg viewBox="0 0 24 24"><line x1="4" y1="6.5" x2="20" y2="6.5"/><line x1="10" y1="12" x2="20" y2="12"/><line x1="7" y1="17.5" x2="20" y2="17.5"/></svg></button>
+          <button class="nt-tb" data-cmd="justifyFull" title="Justify"><svg viewBox="0 0 24 24"><line x1="4" y1="6.5" x2="20" y2="6.5"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17.5" x2="20" y2="17.5"/></svg></button>
+          <span class="nt-sep"></span>
+          <button class="nt-tb" id="tbFormula" title="Insert formula (KaTeX)"><svg viewBox="0 0 24 24"><path d="M5 19c2.8 0 3.4-2.6 3.8-5.5C9.2 10.4 9.6 7 12.5 7"/><path d="M6.5 11h8"/><path d="M14.5 11c2.5 0 3 2 3 4s.7 4 3.5 4" stroke-width="1.6"/></svg></button>
+          <button class="nt-tb" data-cmd="insertHorizontalRule" title="Horizontal rule"><svg viewBox="0 0 24 24"><line x1="4" y1="12" x2="20" y2="12" stroke-width="1.9"/><line x1="8" y1="7" x2="16" y2="7" opacity=".45"/><line x1="8" y1="17" x2="16" y2="17" opacity=".45"/></svg></button>
+          <button class="nt-tb" id="tbMdAuto" title="Markdown auto-format is on — click to turn it off"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 14.5V9.5l2.5 3 2.5-3v5"/><path d="M16.5 9.5v5M16.5 14.5l-2-2.2M16.5 14.5l2-2.2" transform="translate(0,.4)"/></svg></button>
+          <button class="nt-tb" id="tbMarkdown" title="Insert Markdown (paste and convert)"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 14.5V9.5l2.5 3 2.5-3v5"/><path d="M16.5 9.5v5M16.5 14.5l-2-2.2M16.5 14.5l2-2.2" transform="translate(0,.4)"/></svg></button>
+          <input type="color" id="foreColorInput" class="nt-color" value="#202124">
+          <input type="color" id="hiliteInput" class="nt-color" value="#fff475">
+        </div>
+        <div class="nt-canvas" id="ntCanvas">
+          <div class="nt-empty" id="ntEmpty" style="display:none">
+            <div class="nt-empty-mark" aria-hidden="true"></div>
+            <div class="nt-empty-title">No document open</div>
+            <div class="nt-empty-sub">Create a document to start writing. Everything autosaves on this device &mdash; with rich text, Markdown shortcuts and real math formulas.</div>
+            <button class="nt-new" id="ntEmptyNew" style="margin:0 auto; width:150px">+ New doc</button>
+          </div>
+          <div class="nt-page" id="ntPage" style="display:none">
+            <div id="ntDoc" class="nt-doc markdown-body" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="true" aria-label="Document body" data-placeholder="Start writing &mdash; Markdown shortcuts like '# ', '- ' and '**bold**' work as you type"></div>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <div id="ntFormulaPop" class="nt-pop" style="display:none">
+      <div class="nt-pop-title">Edit formula</div>
+      <textarea id="ntTex" spellcheck="false" placeholder="LaTeX, e.g. \\frac{a}{b} or \\sum_{i=1}^{n} i^2"></textarea>
+      <div class="nt-pop-preview" id="ntTexPreview"></div>
+      <div class="nt-pop-actions">
+        <button class="secondary danger-text" id="ntTexRemove">Remove</button>
+        <button class="secondary" id="ntTexCancel">Cancel</button>
+        <button class="action" id="ntTexDone">Done</button>
+      </div>
+    </div>
+
+    <div id="ntLinkPop" class="nt-pop" style="display:none; width:300px">
+      <div class="nt-pop-title">Link</div>
+      <div class="nt-linkrow">
+        <input type="text" id="ntLinkUrl" placeholder="https://example.com" spellcheck="false">
+        <button class="action" id="ntLinkApply">Apply</button>
+      </div>
+      <div class="nt-pop-actions">
+        <button class="secondary danger-text" id="ntLinkRemove">Remove link</button>
+      </div>
+    </div>
+
+    <div id="ntMdBackdrop" class="nt-md-backdrop">
+      <div class="nt-md-card">
+        <div class="nt-pop-title">Insert Markdown</div>
+        <textarea id="ntMdText" spellcheck="false" placeholder="Paste or type Markdown here&hellip;"></textarea>
+        <div class="nt-md-hint">GitHub-flavored Markdown, rendered the way github.com renders it: # headings, **bold**, *italic*, ~~strike~~, &#96;code&#96;, code fences, $inline$ and $$display$$ formulas, - / 1. lists, [ ] task lists, &gt; quotes, tables, images, --- rules and [text](url) links. This dialog converts on Insert even when Markdown auto-format is off.</div>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button class="secondary" id="ntMdCancel">Cancel</button>
+          <button class="action" id="ntMdInsert">Insert into document</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="ntImagePop" class="nt-pop" style="display:none; width:300px">
+      <div class="nt-pop-title">Insert image from URL</div>
+      <div class="nt-linkrow">
+        <input type="text" id="ntImgUrl" placeholder="https://example.com/pic.png" spellcheck="false">
+        <button class="action" id="ntImgApply">Insert</button>
+      </div>
+    </div>
+
+    <!-- the in-page right-click menu (Google-Docs style) — built fresh on
+         every open from a model array; submenus render as nested cards -->
+    <div id="ntCtx" class="nt-ctx" style="display:none"></div>
+    <div id="ntCtxSub" class="nt-ctx" style="display:none"></div>
+  `;
+
+  const script = `
+    var api = window.internalAPI;
+    var docs = [];
+    var currentId = null;
+    var current = null;
+    var searchQ = '';
+    var saveTimer = null;
+    var doc = document.getElementById('ntDoc');
+    var titleEl = document.getElementById('ntTitle');
+    var listEl = document.getElementById('ntList');
+    var stateEl = document.getElementById('ntSaveState');
+    var countEl = document.getElementById('ntCount');
+    var emptyEl = document.getElementById('ntEmpty');
+    var pageEl = document.getElementById('ntPage');
+    var formulaPop = document.getElementById('ntFormulaPop');
+    var texEl = document.getElementById('ntTex');
+    var texPreview = document.getElementById('ntTexPreview');
+    var editingFormula = null; // the .ntx span being edited; null while inserting a new one
+    var linkPop = document.getElementById('ntLinkPop');
+    var mdBackdrop = document.getElementById('ntMdBackdrop');
+    var savedRange = null; // the document selection, kept alive across toolbar clicks
+
+    function hasKatex() { return typeof katex !== 'undefined'; }
+
+    // ---- KaTeX rendering ----
+    function renderTexInto(el, tex, display) {
+      if (hasKatex()) {
+        try { katex.render(tex, el, { displayMode: !!display, throwOnError: false, strict: false }); return; }
+        catch (e) { /* fall through to the plain-text fallback */ }
+      }
+      el.textContent = tex;
+    }
+    function formulaSpan(tex, display) {
+      var s = document.createElement('span');
+      s.className = 'ntx' + (display ? ' ntx-block' : '');
+      s.setAttribute('contenteditable', 'false');
+      s.setAttribute('data-tex', tex);
+      renderTexInto(s, tex, display);
+      return s;
+    }
+    // The saved HTML carries each formula's rendered output for fidelity;
+    // re-rendering on open guarantees the current KaTeX always draws it.
+    function renderAllFormulas(root) {
+      (root || doc).querySelectorAll('.ntx').forEach(function (s) {
+        renderTexInto(s, s.getAttribute('data-tex') || '', s.classList.contains('ntx-block'));
+      });
+    }
+
+    // ---- sanitization (for stored content and everything pasted) ----
+    function sanitizeNode(root) {
+      root.querySelectorAll('script,style,iframe,object,embed,link,meta,form,base').forEach(function (n) { n.remove(); });
+      root.querySelectorAll('*').forEach(function (n) {
+        for (var i = n.attributes.length - 1; i >= 0; i--) {
+          var a = n.attributes[i];
+          var name = (a.name || '').toLowerCase();
+          if (name.indexOf('on') === 0) { n.removeAttribute(a.name); continue; }
+          if ((name === 'href' || name === 'src' || name === 'xlink:href') && /^\\s*javascript:/i.test(a.value)) n.removeAttribute(a.name);
+        }
+      });
+    }
+    function sanitizeHtml(html) {
+      var d = new DOMParser().parseFromString(String(html == null ? '' : html), 'text/html');
+      sanitizeNode(d.body);
+      return d.body.innerHTML;
+    }
+
+    // ---- autosave ----
+    function setSaveState(t) { stateEl.textContent = t || ''; }
+    function flushSave() {
+      if (!current) return Promise.resolve();
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+      return api.saveNote({ id: currentId, title: titleEl.value, content: doc.innerHTML }).then(function (res) {
+        if (res && res.updatedAt) current.updatedAt = res.updatedAt;
+        setSaveState('Saved');
+      }).catch(function () { setSaveState('Could not save'); });
+    }
+    function scheduleSave() {
+      if (!current) return;
+      setSaveState('Saving\\u2026');
+      if (saveTimer) clearTimeout(saveTimer);
+      saveTimer = setTimeout(function () { saveTimer = null; flushSave(); }, 700);
+    }
+    // Leaving the tab (switching away, minimizing) flushes the pending
+    // autosave at once — the last keystrokes must never ride on a debounce
+    // that outlives the page.
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden && current && saveTimer) flushSave();
+    });
+
+    // ---- word count ----
+    function updateCount() {
+      if (!current) { countEl.textContent = ''; return; }
+      var text = (doc.innerText || '').replace(/[\\u00a0\\u200b]/g, ' ');
+      var words = text.split(/\\s+/).filter(function (w) { return w.length; }).length;
+      countEl.textContent = words + (words === 1 ? ' word' : ' words');
+    }
+
+    // ---- document list ----
+    function syncList() {
+      return api.getNotes().then(function (list) {
+        docs = list || [];
+        renderList();
+        // A document deleted in another window while open here: drop back
+        // to the empty state instead of editing a ghost.
+        if (currentId && !docs.some(function (d) { return d.id === currentId; })) {
+          currentId = null; current = null;
+          showEmpty();
+        }
+        // Opening the app with nothing open resumes the most recently
+        // edited document.
+        if (!currentId && docs.length) openDoc(docs[0].id);
+        else if (!currentId) showEmpty();
+      }).catch(function () { /* the list stays as-is */ });
+    }
+    function renderList() {
+      var q = searchQ.toLowerCase();
+      var rows = docs.filter(function (d) { return !q || String(d.title || '').toLowerCase().indexOf(q) !== -1; });
+      listEl.innerHTML = '';
+      if (!rows.length) {
+        var empty = document.createElement('div');
+        empty.style.cssText = 'font-size:11.5px;color:var(--text-dim);padding:10px 8px;text-align:center';
+        empty.textContent = q ? ('No documents match "' + q + '"') : 'No documents yet';
+        listEl.appendChild(empty);
+        return;
+      }
+      rows.forEach(function (d) {
+        var row = document.createElement('div');
+        row.className = 'nt-docrow' + (d.id === currentId ? ' cur' : '');
+        row.dataset.docId = d.id; // the right-click menu's delete targets this
+        var t = document.createElement('div');
+        t.className = 'nt-docrow-title';
+        t.textContent = d.id === currentId ? (titleEl.value || 'Untitled document') : (d.title || 'Untitled document');
+        var dt = document.createElement('div');
+        dt.className = 'nt-docrow-date';
+        dt.textContent = fmtDate(d.updatedAt);
+        var del = document.createElement('button');
+        del.className = 'nt-docrow-del';
+        del.type = 'button';
+        del.textContent = 'Delete';
+        del.title = 'Delete this document';
+        del.addEventListener('click', function (e) { e.stopPropagation(); deleteDoc(d.id); });
+        row.appendChild(t); row.appendChild(dt); row.appendChild(del);
+        row.addEventListener('click', function () { openDoc(d.id); });
+        listEl.appendChild(row);
+      });
+    }
+    function fmtDate(ts) {
+      var d = Number(ts);
+      if (!d) return '';
+      var dt = new Date(d);
+      var now = new Date();
+      var sameDay = dt.getFullYear() === now.getFullYear() && dt.getMonth() === now.getMonth() && dt.getDate() === now.getDate();
+      return sameDay
+        ? ('Edited ' + dt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }))
+        : ('Edited ' + dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }));
+    }
+
+    // ---- open / create / delete ----
+    function showEmpty() {
+      emptyEl.style.display = '';
+      pageEl.style.display = 'none';
+      titleEl.value = '';
+      countEl.textContent = '';
+      setSaveState('');
+    }
+    function showEditor() {
+      emptyEl.style.display = 'none';
+      pageEl.style.display = '';
+    }
+    function openDoc(id) {
+      if (currentId === id) return;
+      var p = saveTimer ? flushSave() : Promise.resolve();
+      p.then(function () { return api.getNote(id); }).then(function (d) {
+        if (!d) { showToast('That document no longer exists'); syncList(); return; }
+        currentId = d.id;
+        current = d;
+        savedRange = null;
+        titleEl.value = d.title || '';
+        doc.innerHTML = sanitizeHtml(d.content || '');
+        normalizeChecklists();
+        normalizeCodeBlocks();
+        renderAllFormulas(doc);
+        setSaveState('Saved');
+        showEditor();
+        updateCount();
+        renderList();
+      }).catch(function () { showToast('Could not open the document'); });
+    }
+    function createDoc() {
+      api.saveNote({ title: '', content: '' }).then(function (res) {
+        if (!res || !res.id) return;
+        syncList();
+        openDoc(res.id);
+        setTimeout(function () { titleEl.focus(); }, 60);
+      }).catch(function () { showToast('Could not create the document'); });
+    }
+    function deleteDoc(id) {
+      var d = docs.find(function (x) { return x.id === id; });
+      var name = d ? (d.title || 'Untitled document') : 'this document';
+      if (!window.confirm('Delete "' + name + '"? This cannot be undone.')) return;
+      api.deleteNote(id).then(function () {
+        if (id === currentId) { currentId = null; current = null; showEmpty(); }
+        showToast('Document deleted');
+        syncList();
+      }).catch(function () { showToast('Could not delete the document'); });
+    }
+
+    // ---- checklists ----
+    function normalizeChecklists() {
+      // marked's GFM task lists arrive as <li><input type="checkbox" disabled>…
+      // inside plain <ul> elements — convert them to the editor's own inert
+      // checkbox spans (which the click-toggle below already understands) so
+      // GitHub task lists are tickable here like any other checklist.
+      doc.querySelectorAll('li > input[type="checkbox"]').forEach(function (inp) {
+        var li = inp.parentElement;
+        var checked = inp.hasAttribute('checked');
+        var box = document.createElement('span');
+        box.className = 'nt-check-box' + (checked ? ' checked' : '');
+        box.setAttribute('contenteditable', 'false');
+        li.insertBefore(box, li.firstChild);
+        li.classList.toggle('nt-checked', checked);
+        inp.remove();
+        var ul = li.parentElement;
+        if (ul && (ul.tagName || '').toLowerCase() === 'ul') {
+          ul.classList.add('nt-check');
+          // Mark the list as converted-from-GFM: a mixed GitHub list can
+          // hold plain items between task items, and those must stay plain
+          // (GitHub renders no box for them) — the fill pass below is for
+          // the editor's own typed checklists only.
+          ul.setAttribute('data-gh', '1');
+        }
+      });
+      doc.querySelectorAll('ul.nt-check li').forEach(function (li) {
+        var ul = li.parentElement;
+        if (ul && ul.getAttribute && ul.getAttribute('data-gh') === '1') return;
+        if (!li.querySelector('.nt-check-box')) {
+          var box = document.createElement('span');
+          box.className = 'nt-check-box';
+          box.setAttribute('contenteditable', 'false');
+          li.insertBefore(box, li.firstChild);
+        }
+        li.classList.toggle('nt-checked', !!li.querySelector('.nt-check-box.checked'));
+      });
+    }
+    doc.addEventListener('click', function (e) {
+      var box = e.target.closest ? e.target.closest('.nt-check-box') : null;
+      if (!box) return;
+      box.classList.toggle('checked');
+      var li = box.closest('li');
+      if (li) li.classList.toggle('nt-checked', box.classList.contains('checked'));
+      scheduleSave();
+    });
+
+    // ---- selection helpers ----
+    doc.addEventListener('blur', function () {
+      var s = window.getSelection();
+      savedRange = (s && s.rangeCount) ? s.getRangeAt(0).cloneRange() : null;
+    });
+    function focusDoc() {
+      if (emptyEl.style.display !== 'none') return; // no document open
+      doc.focus();
+      if (savedRange) {
+        try {
+          var s = window.getSelection();
+          s.removeAllRanges();
+          s.addRange(savedRange);
+        } catch (e) { /* the stored range may reference removed nodes */ }
+      }
+    }
+    function blockOfSelection() {
+      var s = window.getSelection();
+      if (!s.rangeCount) return null;
+      var n = s.anchorNode;
+      if (!n || !doc.contains(n)) return null;
+      var el = (n.nodeType === 3) ? n.parentElement : n;
+      while (el && el !== doc) {
+        var tag = (el.tagName || '').toLowerCase();
+        if (tag === 'p' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'li' || tag === 'blockquote' || tag === 'div') return el;
+        el = el.parentElement;
+      }
+      return doc;
+    }
+    function blockTextToCaret() {
+      var s = window.getSelection();
+      if (!s.rangeCount || !s.isCollapsed) return null;
+      var block = blockOfSelection();
+      if (!block) return null;
+      try {
+        var r = document.createRange();
+        r.setStart(block, 0);
+        r.setEnd(s.anchorNode, s.anchorOffset);
+        return r.toString();
+      } catch (e) { return null; }
+    }
+    function deleteToBlockStart() {
+      var s = window.getSelection();
+      var block = blockOfSelection();
+      if (!block || !s.rangeCount) return;
+      try {
+        var r = document.createRange();
+        r.setStart(block, 0);
+        r.setEnd(s.anchorNode, s.anchorOffset);
+        r.deleteContents();
+      } catch (e) { /* nothing to delete */ }
+    }
+    function caretInfo() {
+      var s = window.getSelection();
+      if (!s.rangeCount || !s.isCollapsed) return null;
+      var node = s.anchorNode;
+      if (!node || node.nodeType !== 3 || !doc.contains(node)) return null;
+      return { node: node, offset: s.anchorOffset };
+    }
+    // Replaces the last tailLen characters before the caret with the given
+    // node and follows it with a non-breaking space (the space key that
+    // triggered the conversion). Returns the caret after the space.
+    function swapTailWithNode(info, tailLen, node) {
+      try {
+        var r = document.createRange();
+        r.setStart(info.node, Math.max(0, info.offset - tailLen));
+        r.setEnd(info.node, info.offset);
+        r.deleteContents();
+        r.insertNode(node);
+        var after = document.createTextNode('\\u00a0');
+        if (node.parentNode) node.parentNode.insertBefore(after, node.nextSibling);
+        var s = window.getSelection();
+        var r2 = document.createRange();
+        r2.setStart(after, 1);
+        r2.collapse(true);
+        s.removeAllRanges();
+        s.addRange(r2);
+      } catch (e) { /* a failed conversion must never eat the keystroke */ }
+      scheduleSave();
+      updateCount();
+    }
+    function wrapSpan(text, tag) {
+      var el = document.createElement(tag);
+      el.textContent = text;
+      return el;
+    }
+    function insertNodeAtCaret(node, blockFollow) {
+      var s = window.getSelection();
+      if (s && s.rangeCount) {
+        var r = s.getRangeAt(0);
+        r.deleteContents();
+        r.insertNode(node);
+      } else {
+        doc.appendChild(node);
+      }
+      if (blockFollow) {
+        var p = document.createElement('p');
+        p.innerHTML = '<br>';
+        if (node.parentNode) node.parentNode.insertBefore(p, node.nextSibling);
+        try {
+          var r2 = document.createRange();
+          r2.setStart(p, 0);
+          r2.collapse(true);
+          s.removeAllRanges();
+          s.addRange(r2);
+        } catch (e) { /* caret placement is cosmetic */ }
+      }
+    }
+
+    // ---- Markdown as you type ----
+    function tryInlineMarkdown() {
+      if (!markdownAuto()) return false; // auto-format off: keep every symbol literal
+      var info = caretInfo();
+      if (!info) return false;
+      var before = info.node.textContent.slice(0, info.offset);
+      var m;
+      if ((m = /\\$\\$([^$]+?)\\$\\$$/.exec(before))) {
+        if (!m[1].trim()) return false;
+        swapTailWithNode(info, m[0].length, formulaSpan(m[1], true)); return true;
+      }
+      // Inline $..$ is picky: no space hugging the delimiters and the segment
+      // must look like math (see inlineMd's mathyTex) — "cost $5 to $10 today"
+      // must never eat itself into a broken formula.
+      if ((m = /\\$([^$\\n]+?)\\$$/.exec(before))) {
+        if (!mathyTex(m[1])) return false;
+        swapTailWithNode(info, m[0].length, formulaSpan(m[1], false)); return true;
+      }
+      if ((m = /\\*\\*\\*([^*\\n]+?)\\*\\*\\*$/.exec(before))) { swapTailWithNode(info, m[0].length, wrapBoldItalic(m[1])); return true; }
+      if ((m = /\\*\\*([^*\\n]+?)\\*\\*$/.exec(before))) { swapTailWithNode(info, m[0].length, wrapSpan(m[1], 'b')); return true; }
+      if ((m = /(?<!\\*)\\*([^*\\n]+?)\\*(?!\\*)$/.exec(before))) { swapTailWithNode(info, m[0].length, wrapSpan(m[1], 'i')); return true; }
+      if ((m = /~~([^~\\n]+?)~~$/.exec(before))) { swapTailWithNode(info, m[0].length, wrapSpan(m[1], 's')); return true; }
+      if ((m = /\\x60([^\\x60\\n]+?)\\x60$/.exec(before))) { swapTailWithNode(info, m[0].length, wrapSpan(m[1], 'code')); return true; }
+      return false;
+    }
+    function wrapBoldItalic(text) {
+      var b = document.createElement('b');
+      var i = document.createElement('i');
+      i.textContent = text;
+      b.appendChild(i);
+      return b;
+    }
+    function makeChecklistOfCurrent(checked) {
+      var block = blockOfSelection();
+      var li = block && block.closest ? block.closest('li') : null;
+      var ul = li ? li.parentElement : null;
+      if (ul && ul.tagName === 'UL') {
+        ul.classList.add('nt-check');
+        if (li && !li.querySelector('.nt-check-box')) {
+          var box = document.createElement('span');
+          box.className = 'nt-check-box' + (checked ? ' checked' : '');
+          box.setAttribute('contenteditable', 'false');
+          li.insertBefore(box, li.firstChild);
+          if (checked) li.classList.add('nt-checked');
+        }
+      }
+      scheduleSave();
+      refreshToolbarState();
+    }
+
+    // ---- toolbar ----
+    try { document.execCommand('styleWithCSS', false, true); } catch (e) { /* cosmetic */ }
+    document.getElementById('ntToolbar').addEventListener('mousedown', function (e) {
+      // Keep the document selection alive across toolbar clicks — otherwise
+      // every button would first have to restore what the user selected.
+      if (e.target.closest && e.target.closest('select')) return;
+      e.preventDefault();
+    });
+    function fmtBlock(tag) {
+      var before = '';
+      try { before = String(document.queryCommandValue('formatBlock') || '').toLowerCase(); } catch (e) {}
+      document.execCommand('formatBlock', false, tag);
+      var after = '';
+      try { after = String(document.queryCommandValue('formatBlock') || '').toLowerCase(); } catch (e) {}
+      if (after === before) {
+        try { document.execCommand('formatBlock', false, '<' + tag.toLowerCase() + '>'); } catch (e) {}
+      }
+      scheduleSave();
+      refreshToolbarState();
+    }
+    function syncStyleSelect() {
+      var v = '';
+      try { v = String(document.queryCommandValue('formatBlock') || '').toLowerCase().replace(/[<>]/g, ''); } catch (e) {}
+      document.getElementById('selStyle').value = ({ h1: 'H1', h2: 'H2', h3: 'H3', blockquote: 'BLOCKQUOTE', p: 'P', div: 'P' }[v] || 'P');
+    }
+    function refreshToolbarState() {
+      var tracked = ['bold', 'italic', 'underline', 'strikeThrough', 'superscript', 'subscript', 'insertUnorderedList', 'insertOrderedList', 'justifyLeft', 'justifyCenter', 'justifyRight', 'justifyFull'];
+      document.querySelectorAll('.nt-tb[data-cmd]').forEach(function (btn) {
+        var c = btn.getAttribute('data-cmd');
+        var on = false;
+        if (tracked.indexOf(c) !== -1) { try { on = document.queryCommandState(c); } catch (e) { on = false; } }
+        btn.classList.toggle('on', !!on);
+      });
+      syncStyleSelect();
+    }
+    document.addEventListener('selectionchange', refreshToolbarState);
+    document.querySelectorAll('.nt-tb[data-cmd]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        if (emptyEl.style.display !== 'none') { showToast('Create a document first'); return; }
+        focusDoc();
+        document.execCommand(btn.getAttribute('data-cmd'), false, null);
+        scheduleSave();
+        setTimeout(refreshToolbarState, 0);
+      });
+    });
+    document.getElementById('tbUndo').addEventListener('click', function () {
+      if (emptyEl.style.display !== 'none') return;
+      focusDoc(); document.execCommand('undo', false, null); scheduleSave();
+    });
+    document.getElementById('tbRedo').addEventListener('click', function () {
+      if (emptyEl.style.display !== 'none') return;
+      focusDoc(); document.execCommand('redo', false, null); scheduleSave();
+    });
+    document.getElementById('selStyle').addEventListener('change', function () {
+      if (emptyEl.style.display !== 'none') return;
+      focusDoc(); fmtBlock(this.value);
+    });
+    document.getElementById('selFont').addEventListener('change', function () {
+      if (!this.value || emptyEl.style.display !== 'none') { this.value = ''; return; }
+      focusDoc();
+      document.execCommand('fontName', false, this.value);
+      this.value = '';
+      scheduleSave();
+    });
+    document.getElementById('selSize').addEventListener('change', function () {
+      if (!this.value || emptyEl.style.display !== 'none') { this.value = ''; return; }
+      focusDoc();
+      applyFontSize(Number(this.value));
+      this.value = '';
+      scheduleSave();
+    });
+    // execCommand('fontSize') only speaks sizes 1-7; with styleWithCSS on,
+    // Chromium emits 'xxx-large' spans, which are rewritten to real pixels.
+    function applyFontSize(px) {
+      document.execCommand('fontSize', false, '7');
+      doc.querySelectorAll('span[style]').forEach(function (s) {
+        if ((s.getAttribute('style') || '').indexOf('xxx-large') !== -1) s.style.fontSize = px + 'px';
+      });
+      doc.querySelectorAll('font[size="7"]').forEach(function (f) {
+        var s = document.createElement('span');
+        s.style.fontSize = px + 'px';
+        while (f.firstChild) s.appendChild(f.firstChild);
+        if (f.parentNode) f.parentNode.replaceChild(s, f);
+      });
+    }
+    document.getElementById('tbForeColor').addEventListener('click', function () { document.getElementById('foreColorInput').click(); });
+    document.getElementById('foreColorInput').addEventListener('input', function () {
+      focusDoc(); document.execCommand('foreColor', false, this.value); scheduleSave();
+    });
+    document.getElementById('tbHilite').addEventListener('click', function () { document.getElementById('hiliteInput').click(); });
+    document.getElementById('hiliteInput').addEventListener('input', function () {
+      focusDoc(); document.execCommand('hiliteColor', false, this.value); scheduleSave();
+    });
+    document.getElementById('tbChecklist').addEventListener('click', function () {
+      if (emptyEl.style.display !== 'none') { showToast('Create a document first'); return; }
+      focusDoc();
+      var wasList = false;
+      try { wasList = document.queryCommandState('insertUnorderedList'); } catch (e) {}
+      document.execCommand('insertUnorderedList', false, null);
+      if (!wasList) makeChecklistOfCurrent(false);
+      scheduleSave();
+      setTimeout(refreshToolbarState, 0);
+    });
+
+    // ---- formula popover ----
+    function updateTexPreview() {
+      texPreview.innerHTML = '';
+      var tex = texEl.value.trim();
+      if (!tex) return;
+      if (hasKatex()) {
+        try { texPreview.innerHTML = katex.renderToString(tex, { displayMode: true, throwOnError: false, strict: false }); return; }
+        catch (e) { texPreview.textContent = tex; return; }
+      }
+      texPreview.textContent = tex;
+    }
+    function openFormulaPopover(existing) {
+      editingFormula = existing || null;
+      texEl.value = existing ? (existing.getAttribute('data-tex') || '') : '';
+      updateTexPreview();
+      formulaPop.style.display = 'block';
+      var top = 96, left = (window.innerWidth - 330) / 2;
+      if (existing) {
+        var r = existing.getBoundingClientRect();
+        top = r.bottom + 8;
+        left = r.left;
+      }
+      formulaPop.style.top = Math.max(8, Math.min(top, window.innerHeight - 280)) + 'px';
+      formulaPop.style.left = Math.max(8, Math.min(left, window.innerWidth - 346)) + 'px';
+      if (editingFormula) editingFormula.classList.add('ntx-editing');
+      texEl.focus();
+    }
+    function closeFormulaPopover() {
+      if (editingFormula) editingFormula.classList.remove('ntx-editing');
+      editingFormula = null;
+      formulaPop.style.display = 'none';
+    }
+    texEl.addEventListener('input', updateTexPreview);
+    texEl.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); document.getElementById('ntTexDone').click(); }
+      if (e.key === 'Escape') { e.preventDefault(); closeFormulaPopover(); }
+    });
+    document.getElementById('ntTexDone').addEventListener('click', function () {
+      var tex = texEl.value.trim();
+      if (!tex) { closeFormulaPopover(); return; }
+      if (editingFormula) {
+        editingFormula.setAttribute('data-tex', tex);
+        renderTexInto(editingFormula, tex, editingFormula.classList.contains('ntx-block'));
+        scheduleSave();
+      } else {
+        focusDoc();
+        insertNodeAtCaret(formulaSpan(tex, true), true);
+        scheduleSave();
+        updateCount();
+      }
+      closeFormulaPopover();
+    });
+    document.getElementById('ntTexCancel').addEventListener('click', closeFormulaPopover);
+    document.getElementById('ntTexRemove').addEventListener('click', function () {
+      if (editingFormula && editingFormula.parentNode) editingFormula.remove();
+      closeFormulaPopover();
+      scheduleSave();
+    });
+    document.getElementById('tbFormula').addEventListener('click', function () {
+      if (emptyEl.style.display !== 'none') { showToast('Create a document first'); return; }
+      focusDoc();
+      openFormulaPopover(null);
+    });
+    doc.addEventListener('dblclick', function (e) {
+      var f = e.target.closest ? e.target.closest('.ntx') : null;
+      if (f) { e.preventDefault(); openFormulaPopover(f); }
+    });
+    document.addEventListener('mousedown', function (e) {
+      if (formulaPop.style.display !== 'block') return;
+      if (formulaPop.contains(e.target) || (e.target.closest && e.target.closest('#tbFormula'))) return;
+      closeFormulaPopover();
+    });
+
+    // ---- link popover ----
+    function openLinkPopover() {
+      if (emptyEl.style.display !== 'none') { showToast('Create a document first'); return; }
+      var sel = window.getSelection();
+      if (!sel || sel.isCollapsed) { showToast('Select the text to link first'); return; }
+      focusDoc();
+      linkPop.style.display = 'block';
+      var top = 96;
+      if (savedRange && savedRange.getBoundingClientRect) {
+        var r = savedRange.getBoundingClientRect();
+        if (r && (r.top || r.bottom)) top = r.bottom + 8;
+      }
+      linkPop.style.top = Math.max(8, Math.min(top, window.innerHeight - 130)) + 'px';
+      linkPop.style.left = Math.max(8, Math.min((window.innerWidth - 300) / 2, window.innerWidth - 308)) + 'px';
+      var urlEl = document.getElementById('ntLinkUrl');
+      urlEl.value = '';
+      urlEl.focus();
+    }
+    document.getElementById('tbLink').addEventListener('click', openLinkPopover);
+    document.getElementById('ntLinkApply').addEventListener('click', function () {
+      var url = document.getElementById('ntLinkUrl').value.trim();
+      linkPop.style.display = 'none';
+      if (!url) return;
+      if (!/^https?:\\/\\//i.test(url)) url = 'https://' + url;
+      focusDoc();
+      document.execCommand('createLink', false, url);
+      scheduleSave();
+    });
+    document.getElementById('ntLinkRemove').addEventListener('click', function () {
+      linkPop.style.display = 'none';
+      focusDoc();
+      document.execCommand('unlink', false, null);
+      scheduleSave();
+    });
+    document.getElementById('ntLinkUrl').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); document.getElementById('ntLinkApply').click(); }
+      if (e.key === 'Escape') linkPop.style.display = 'none';
+    });
+    document.addEventListener('mousedown', function (e) {
+      if (linkPop.style.display !== 'block') return;
+      if (linkPop.contains(e.target) || (e.target.closest && e.target.closest('#tbLink'))) return;
+      linkPop.style.display = 'none';
+    });
+
+    // ---- Markdown ----
+    // A per-app switch (the M↓ toolbar button): when ON, plain-text pastes
+    // that clearly ARE markdown convert and the typing shortcuts run; when
+    // OFF nothing converts implicitly and only the explicit paths (this
+    // dialog, the right-click "Render Markdown") do. The switch exists so
+    // the editor never surprises a user who wants their asterisks and
+    // dollar signs kept literally.
+    var mdAuto = null;
+    function markdownAuto() {
+      if (mdAuto === null) {
+        try { mdAuto = localStorage.getItem('ntMdAuto') !== 'off'; }
+        catch (e) { mdAuto = true; }
+      }
+      return mdAuto;
+    }
+    function setMarkdownAuto(on) {
+      mdAuto = !!on;
+      try { localStorage.setItem('ntMdAuto', mdAuto ? 'on' : 'off'); } catch (e) { /* session-only then */ }
+      var b = document.getElementById('tbMdAuto');
+      b.classList.toggle('on', mdAuto);
+      b.title = mdAuto ? 'Markdown auto-format is on — click to turn it off'
+                       : 'Markdown auto-format is off — click to turn it on';
+      showToast(mdAuto ? 'Markdown auto-format on' : 'Markdown auto-format off — nothing converts unless you ask');
+    }
+
+    // ---- GitHub-style markdown rendering ----
+    // The document element carries the "markdown-body" class and GitHub's
+    // own stylesheet (daybreak://vendor/github-markdown.min.css), so every
+    // rendered block — headings, code fences, GFM tables, task lists,
+    // blockquotes, links — looks exactly the way it does on github.com,
+    // while the Docs-style toolbar formatting still wins via inline styles
+    // wherever the user applies it. Parsing is marked (the GFM parser), with
+    // a custom inline-math extension so $…$ / $$…$$ become the same inert
+    // formula spans the rest of the editor already renders with KaTeX; the
+    // hand-written block parser below stays as the fallback for a failed
+    // vendor load, so the editor can never lose the markdown path.
+    function markedParse(md) {
+      if (!(window.marked && typeof window.marked.parse === 'function')) return null;
+      try {
+        var html = window.marked.parse(String(md == null ? '' : md), { gfm: true, async: false });
+        return typeof html === 'string' ? html : null;
+      } catch (e) {
+        return null;
+      }
+    }
+    // The math extension registers ONCE (re-registering the same name just
+    // replaces, but one boot-time call keeps the parser identical for every
+    // document and every conversion path).
+    (function () {
+      if (!(window.marked && typeof window.marked.use === 'function')) return;
+      try {
+        window.marked.use({
+          gfm: true,
+          extensions: [{
+            name: 'inlineMath',
+            level: 'inline',
+            start: function (src) { var i = src.indexOf('$'); return i === -1 ? undefined : i; },
+            tokenizer: function (src) {
+              var m = /^\\$\\$([^$]+?)\\$\\$/.exec(src);
+              if (m) return { type: 'inlineMath', raw: m[0], tex: m[1], display: true };
+              m = /^\\$([^$\\n]+?)\\$/.exec(src);
+              if (m && mathyTex(m[1])) return { type: 'inlineMath', raw: m[0], tex: m[1], display: false };
+              return undefined;
+            },
+            renderer: function (token) { return texSpan(token.tex, token.display, true); }
+          }]
+        });
+      } catch (e) { /* extension is optional; the parser still works without it */ }
+    })();
+    // Inline pass. Formulas convert first so $..$ segments survive the other
+    // replacements. The inline $..$ rule is deliberately picky: the segment
+    // must touch both delimiters (no space right after $ or right before $)
+    // AND contain at least one math-y character — prose like "cost $5 to $10
+    // today" must never turn into a broken formula.
+    function mathyTex(tex) {
+      if (!tex || /^\\s/.test(tex) || /\\s$/.test(tex)) return false;
+      return /[\\^_{}\\\\]|[-+*/=<>|]|\\d/.test(tex);
+    }
+    function texSpan(tex, display, raw) {
+      // raw: the caller passes UNescaped TeX (the marked extension sees the
+      // source before any escaping) — escape here so the attribute can
+      // never break. The inlineMd path passes pre-escaped text and keeps
+      // raw off.
+      var val = raw ? escapeHtml(tex) : tex;
+      return '<span class="ntx' + (display ? ' ntx-block' : '') + '" contenteditable="false" data-tex="' + val + '"></span>';
+    }
+    function inlineMd(s) {
+      var out = escapeHtml(s);
+      out = out.replace(/\\$\\$([^$]+?)\\$\\$/g, function (all, tex) { return tex.trim() ? texSpan(tex, true) : all; });
+      out = out.replace(/\\$([^$\\n]+?)\\$/g, function (all, tex) { return mathyTex(tex) ? texSpan(tex, false) : all; });
+      out = out.replace(/\\*\\*\\*([^*\\n]+?)\\*\\*\\*/g, '<b><i>$1</i></b>');
+      out = out.replace(/\\*\\*([^*\\n]+?)\\*\\*/g, '<b>$1</b>');
+      out = out.replace(/(?<!\\*)\\*([^*\\n]+?)\\*(?!\\*)/g, '<i>$1</i>');
+      out = out.replace(/~~([^~\\n]+?)~~/g, '<s>$1</s>');
+      out = out.replace(/\\x60([^\\x60\\n]+?)\\x60/g, '<code>$1</code>');
+      out = out.replace(/!\\[([^\\]\\n]*)\\]\\((https?:[^)\\s]+|data:image\\/[^)\\s]+?)\\)/g, '<img src="$2" alt="$1">');
+      out = out.replace(/\\[([^\\]\\n]+)\\]\\((https?:[^)\\s]+)\\)/g, '<a href="$2">$1</a>');
+      return out;
+    }
+    function isTableSep(t) {
+      if (!t || t.indexOf('|') === -1) return false;
+      return /^\\|?\\s*:?-{1,}:?\\s*(\\|\\s*:?-{1,}:?\\s*)*\\|?$/.test(t);
+    }
+    function splitRow(t) {
+      return t.trim().replace(/^\\|/, '').replace(/\\|$/, '').split('|').map(function (c) { return c.trim(); });
+    }
+    // Block pass: GitHub-flavored markdown through marked (headings 1–6,
+    // fenced code with the language kept, GFM tables with alignment, task
+    // lists, autolinks, images, nested lists and blockquotes — styled by
+    // GitHub's own stylesheet on the .markdown-body document). Raw HTML in
+    // the source passes through marked, so the result is SANITIZED here
+    // (scripts, handlers and javascript: URLs stripped) before any of it
+    // reaches the editor. If the vendor bundle did not load, the same input
+    // still renders through the built-in block parser below — the markdown
+    // path can never be lost.
+    function markdownToHtml(md) {
+      var gh = markedParse(md);
+      if (gh !== null) return sanitizeHtml(gh);
+      var lines = String(md == null ? '' : md).replace(/\\r\\n?/g, '\\n').split('\\n');
+      var out = [];
+      var listOpen = null; // 'ul' | 'ol' | 'check'
+      var inCode = false, codeBuf = [];
+      var quoteBuf = null;
+      var para = [];
+      function closeList() {
+        if (!listOpen) return;
+        out.push('</' + (listOpen === 'check' ? 'ul' : listOpen) + '>');
+        listOpen = null;
+      }
+      function closeQuote() {
+        if (quoteBuf === null) return;
+        out.push('<blockquote>' + quoteBuf.map(inlineMd).join('<br>') + '</blockquote>');
+        quoteBuf = null;
+      }
+      function flushPara() {
+        if (!para.length) return;
+        out.push('<p>' + para.map(inlineMd).join(' ') + '</p>');
+        para = [];
+      }
+      function closeAll() { flushPara(); closeQuote(); closeList(); }
+      var idx = 0;
+      while (idx < lines.length) {
+        var raw = lines[idx];
+        var t = raw.trim();
+        var fence = /^(\\x60{3,}|~{3,})\\s*(\\S*)\\s*$/.exec(t);
+        if (fence) {
+          closeAll();
+          if (!inCode) { inCode = true; codeBuf = []; }
+          else { out.push('<pre><code>' + escapeHtml(codeBuf.join('\\n')) + '</code></pre>'); inCode = false; }
+          idx++;
+          continue;
+        }
+        if (inCode) { codeBuf.push(raw); idx++; continue; }
+        if (!t) { closeAll(); idx++; continue; }
+        var m;
+        // GFM table: header row here, the ---|--- separator directly below.
+        if (idx + 1 < lines.length && t.indexOf('|') !== -1 && isTableSep(lines[idx + 1].trim())) {
+          closeAll();
+          var head = splitRow(t);
+          var aligns = splitRow(lines[idx + 1]).map(function (c) {
+            var l = c.charAt(0) === ':', r = c.charAt(c.length - 1) === ':';
+            return l && r ? ' style="text-align:center"' : (r ? ' style="text-align:right"' : (l ? ' style="text-align:left"' : ''));
+          });
+          var th = '';
+          for (var c = 0; c < head.length; c++) th += '<th' + (aligns[c] || '') + '>' + inlineMd(head[c]) + '</th>';
+          out.push('<table><thead><tr>' + th + '</tr></thead><tbody>');
+          idx += 2;
+          while (idx < lines.length && lines[idx].trim() && lines[idx].indexOf('|') !== -1) {
+            var cells = splitRow(lines[idx]);
+            var tr = '';
+            for (var c2 = 0; c2 < head.length; c2++) tr += '<td>' + inlineMd(cells[c2] || '') + '</td>';
+            out.push('<tr>' + tr + '</tr>');
+            idx++;
+          }
+          out.push('</tbody></table>');
+          continue;
+        }
+        if ((m = /^(#{1,6})\\s+(.*)$/.exec(t))) {
+          closeAll();
+          out.push('<h' + m[1].length + '>' + inlineMd(m[2]) + '</h' + m[1].length + '>');
+          idx++;
+          continue;
+        }
+        if (/^(-{3,}|\\*{3,}|_{3,})$/.test(t)) { closeAll(); out.push('<hr>'); idx++; continue; }
+        if ((m = /^>\\s?(.*)$/.exec(t))) {
+          flushPara(); closeList();
+          if (quoteBuf === null) quoteBuf = [];
+          if (m[1]) quoteBuf.push(m[1]);
+          idx++;
+          continue;
+        }
+        var want = null, itemHtml = null, isCheck = false, checkState = false;
+        if ((m = /^[-*+]\\s+\\[( |x|X)\\]\\s+(.*)$/.exec(t))) { want = 'check'; isCheck = true; checkState = (m[1].toLowerCase() === 'x'); itemHtml = m[2]; }
+        else if ((m = /^[-*+]\\s+(.*)$/.exec(t))) { want = 'ul'; itemHtml = m[1]; }
+        else if ((m = /^\\d+[.)]\\s+(.*)$/.exec(t))) { want = 'ol'; itemHtml = m[1]; }
+        if (want) {
+          flushPara(); closeQuote();
+          if (listOpen !== want) { closeList(); out.push(want === 'check' ? '<ul class="nt-check">' : '<' + want + '>'); listOpen = want; }
+          var boxHtml = isCheck ? ('<span class="nt-check-box' + (checkState ? ' checked' : '') + '" contenteditable="false"></span>') : '';
+          out.push('<li>' + boxHtml + inlineMd(itemHtml) + '</li>');
+          idx++;
+          continue;
+        }
+        closeQuote(); closeList();
+        para.push(t);
+        idx++;
+      }
+      if (inCode) out.push('<pre><code>' + escapeHtml(codeBuf.join('\\n')) + '</code></pre>');
+      closeAll();
+      return out.join('');
+    }
+    // Conservative paste detection — the goal is to render REAL markdown (a
+    // README, a note copied from an editor) and never mangle ordinary prose.
+    // A lone list or a single **phrase** stays literal; the signals must add
+    // up before anything converts.
+    function looksLikeMarkdown(text) {
+      var ls = String(text == null ? '' : text).replace(/\\r\\n?/g, '\\n').split('\\n');
+      var nonEmpty = 0, headings = 0, listLines = 0, quotes = 0, links = 0, marks = 0, fences = 0, tables = 0, checks = 0;
+      for (var i = 0; i < ls.length; i++) {
+        var t = ls[i].trim();
+        if (!t) continue;
+        nonEmpty++;
+        if (/^(\\x60{3,}|~{3,})/.test(t)) { fences++; continue; }
+        if (/^#{1,6}\\s+\\S/.test(t)) { headings++; continue; }
+        if (i + 1 < ls.length && t.indexOf('|') !== -1 && isTableSep(ls[i + 1].trim())) { tables++; continue; }
+        if (/^\\s*[-*+]\\s+\\[[ xX]\\]\\s+\\S/.test(ls[i])) { checks++; continue; }
+        if (/^>\\s?\\S/.test(t)) { quotes++; continue; }
+        if (/^\\s*([-*+]|\\d+[.)])\\s+\\S/.test(ls[i])) { listLines++; continue; }
+        if (/\\[[^\\]\\n]+\\]\\([^)\\s]+\\)/.test(t)) { links++; continue; }
+        if (/\\*\\*[^*\\n]+\\*\\*/.test(t) || /\\x60[^\\x60\\n]+\\x60/.test(t) || /~~[^~\\n]+~~/.test(t)) { marks++; continue; }
+      }
+      if (fences || tables || checks) return true; // unambiguous on their own
+      // A display formula is never prose — $$…$$ always converts (the picky
+      // inline $…$ rule below still guards money like "$5 to $10").
+      var displayMath = false;
+      for (var d = 0; d < ls.length; d++) {
+        if (/\\$\\$[^$]+\\$\\$/.test(ls[d])) { displayMath = true; break; }
+      }
+      if (displayMath) return true;
+      if (headings >= 2) return true;
+      if (headings >= 1 && (listLines + quotes + links + marks) >= 1) return true;
+      if (links >= 2) return true;
+      var sig = headings + listLines + quotes + links + marks;
+      return sig >= 4 && nonEmpty > 0 && sig / nonEmpty >= 0.5 && (headings + quotes) >= 1;
+    }
+    // True when an HTML clipboard flavor carries real formatted content —
+    // any block/inline formatting tag beyond a bare code shell. Copying raw
+    // markdown out of a plain-text viewer or a "Raw" view produces an HTML
+    // flavor that is just one <pre>; that shell is ignored so the markdown
+    // path can take over.
+    function richHtmlMeans(html) {
+      try {
+        var d = new DOMParser().parseFromString(String(html || ''), 'text/html');
+        var rich = d.body.querySelectorAll('p,h1,h2,h3,h4,h5,h6,div,table,ul,ol,li,b,strong,i,em,u,s,blockquote,a,img,hr,section,article,span[style],font').length;
+        var code = d.body.querySelectorAll('pre, code').length;
+        return rich > code;
+      } catch (e) { return true; }
+    }
+    // Render Markdown of a given text into the current document (used by the
+    // insert modal and the right-click "Render Markdown").
+    function insertMarkdownHtml(md) {
+      document.execCommand('insertHTML', false, markdownToHtml(md));
+      normalizeChecklists();
+      normalizeCodeBlocks();
+      renderAllFormulas(doc);
+      scheduleSave();
+      updateCount();
+    }
+    // ---- Markdown insert modal ----
+    document.getElementById('tbMarkdown').addEventListener('click', function () {
+      if (emptyEl.style.display !== 'none') { showToast('Create a document first'); return; }
+      mdBackdrop.style.display = 'flex';
+      var ta = document.getElementById('ntMdText');
+      ta.value = '';
+      ta.focus();
+    });
+    document.getElementById('ntMdCancel').addEventListener('click', function () { mdBackdrop.style.display = 'none'; });
+    mdBackdrop.addEventListener('mousedown', function (e) { if (e.target === mdBackdrop) mdBackdrop.style.display = 'none'; });
+    document.getElementById('ntMdText').addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') mdBackdrop.style.display = 'none';
+    });
+    document.getElementById('ntMdInsert').addEventListener('click', function () {
+      var md = document.getElementById('ntMdText').value;
+      mdBackdrop.style.display = 'none';
+      if (!md.trim()) return;
+      focusDoc();
+      insertMarkdownHtml(md);
+    });
+    // The auto-format toggle: on by default, remembered per app.
+    document.getElementById('tbMdAuto').addEventListener('click', function () {
+      setMarkdownAuto(!markdownAuto());
+    });
+
+    // ---- editing events ----
+    doc.addEventListener('input', function () { scheduleSave(); updateCount(); });
+    // One pipeline for EVERY paste (the real paste event and the
+    // right-click menu's Paste, which reads the clipboard over IPC because
+    // the editor command silently fails once the menu has taken focus):
+    // rich HTML is sanitized, detected markdown renders, plain text stays
+    // literal. plainWanted = Ctrl/Cmd+Shift+V or the "Paste as plain text"
+    // item — everything lands literal.
+    function pasteFlavors(html, text, plainWanted) {
+      var outHtml = null;
+      if (html && !plainWanted && richHtmlMeans(html)) {
+        // Real formatted content (web page, document) — keep it, sanitized.
+        outHtml = sanitizeHtml(html);
+      } else if (!plainWanted && markdownAuto() && text && looksLikeMarkdown(text)) {
+        // The clipboard is markdown (a README pasted as plain text, a note
+        // copied from a code editor, a "Raw" copy) — render it.
+        outHtml = markdownToHtml(text);
+      } else if (html && !plainWanted && text === '') {
+        outHtml = sanitizeHtml(html);
+      } else if (text || html) {
+        // Ordinary text stays ordinary: literal characters, paragraph breaks
+        // at blank lines. Shift+paste always lands here.
+        var src = text || html.replace(/<[^>]+>/g, ' ');
+        var parts = String(src).split(/\\n{2,}/);
+        outHtml = parts.map(function (p) {
+          return '<p>' + escapeHtml(p).replace(/\\n/g, '<br>') + '</p>';
+        }).join('');
+      }
+      if (outHtml !== null && outHtml !== '') document.execCommand('insertHTML', false, outHtml);
+      normalizeChecklists();
+      normalizeCodeBlocks();
+      renderAllFormulas(doc);
+      scheduleSave();
+      updateCount();
+    }
+    doc.addEventListener('paste', function (e) {
+      if (!current) { e.preventDefault(); return; }
+      var cd = e.clipboardData || window.clipboardData;
+      if (!cd) return;
+      var html = cd.getData('text/html');
+      var text = cd.getData('text/plain');
+      e.preventDefault();
+      pasteFlavors(html, text, e.shiftKey);
+    });
+    // Dropping rich content straight into the editor bypasses the paste
+    // sanitizer — plain drops of files or markup are refused (copy/paste is
+    // the supported path and runs through sanitizeHtml).
+    doc.addEventListener('drop', function (e) { e.preventDefault(); });
+
+    // ---- code blocks ----
+    // A real editing mode: Enter inserts a newline, Tab inserts spaces,
+    // Escape leaves. Markdown shortcuts are suspended while the caret is
+    // inside a <pre> so typed markup stays literal.
+    function caretInCodeBlock() {
+      var s = window.getSelection();
+      if (!s.rangeCount) return null;
+      var n = s.anchorNode;
+      if (!n || !doc.contains(n)) return null;
+      var el = (n.nodeType === 3) ? n.parentElement : n;
+      while (el && el !== doc) {
+        if ((el.tagName || '').toLowerCase() === 'pre') return el;
+        el = el.parentElement;
+      }
+      return null;
+    }
+    function insertCodeBlock(lang) {
+      var pre = document.createElement('pre');
+      var code = document.createElement('code');
+      if (lang) code.className = 'lang-' + String(lang).replace(/[^\\w-]/g, '');
+      code.appendChild(document.createTextNode('\\u200b')); // caret anchor for the empty block
+      pre.appendChild(code);
+      insertNodeAtCaret(pre, false);
+      var s = window.getSelection();
+      if (s) {
+        try {
+          var r = document.createRange();
+          r.setStart(code.firstChild, 0);
+          r.collapse(true);
+          s.removeAllRanges();
+          s.addRange(r);
+        } catch (e2) { /* cosmetic */ }
+      }
+      scheduleSave();
+    }
+    // Keep every pre a <pre><code> pair and give empty ones a caret anchor.
+    function normalizeCodeBlocks() {
+      doc.querySelectorAll('pre').forEach(function (pre) {
+        var code = pre.querySelector('code');
+        if (!code) {
+          code = document.createElement('code');
+          while (pre.firstChild) code.appendChild(pre.firstChild);
+          pre.appendChild(code);
+        }
+        if (code.textContent === '') code.appendChild(document.createTextNode('\\u200b'));
+      });
+    }
+    function exitCodeBlock(pre) {
+      var p = document.createElement('p');
+      p.innerHTML = '<br>';
+      if (pre && pre.parentNode) pre.parentNode.insertBefore(p, pre.nextSibling);
+      else doc.appendChild(p);
+      try {
+        var s = window.getSelection();
+        var r = document.createRange();
+        r.setStart(p, 0);
+        r.collapse(true);
+        s.removeAllRanges();
+        s.addRange(r);
+      } catch (e) { /* cosmetic */ }
+      doc.focus();
+      scheduleSave();
+    }
+
+    doc.addEventListener('keydown', function (e) {
+      // Code-block mode runs first and short-circuits everything markdown.
+      var codePre = caretInCodeBlock();
+      if (codePre) {
+        if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          try {
+            var r = document.createRange();
+            r.setStart(window.getSelection().anchorNode, window.getSelection().anchorOffset);
+            r.deleteContents();
+            r.insertNode(document.createTextNode('\\n'));
+            r.collapse(false);
+            var s = window.getSelection();
+            s.removeAllRanges(); s.addRange(r);
+          } catch (e2) { /* keep the keystroke */ }
+          scheduleSave();
+          return;
+        }
+        if (e.key === 'Tab') {
+          e.preventDefault();
+          try { document.execCommand('insertText', false, '  '); } catch (e2) { /* cosmetic */ }
+          scheduleSave();
+          return;
+        }
+        if (e.key === 'Escape') { e.preventDefault(); exitCodeBlock(codePre); return; }
+        if (e.key === 'Backspace' && codePre.textContent.replace(/\\u200b/g, '') === '') {
+          e.preventDefault();
+          codePre.remove();
+          insertNodeAtCaret(document.createElement('p'), false);
+          scheduleSave();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (current) flushSave(); return; }
+        if (e.key === 'Escape' && formulaPop.style.display === 'block') { e.preventDefault(); closeFormulaPopover(); return; }
+        return; // no markdown shortcuts inside code
+      }
+      if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (!markdownAuto()) return; // auto-format off: literal space
+        var bt = blockTextToCaret();
+        if (bt !== null) {
+          var t = bt.trim();
+          if (/^#{1,6}$/.test(t)) {
+            e.preventDefault();
+            deleteToBlockStart();
+            fmtBlock('H' + t.length);
+            return;
+          }
+          if (t === '>') { e.preventDefault(); deleteToBlockStart(); fmtBlock('BLOCKQUOTE'); return; }
+          if (t === '-' || t === '*' || t === '+') {
+            e.preventDefault();
+            deleteToBlockStart();
+            document.execCommand('insertUnorderedList', false, null);
+            scheduleSave(); refreshToolbarState();
+            return;
+          }
+          if (/^1[.)]$/.test(t)) {
+            e.preventDefault();
+            deleteToBlockStart();
+            document.execCommand('insertOrderedList', false, null);
+            scheduleSave(); refreshToolbarState();
+            return;
+          }
+          if (t === '[]' || t === '[ ]') {
+            e.preventDefault();
+            deleteToBlockStart();
+            document.execCommand('insertUnorderedList', false, null);
+            makeChecklistOfCurrent(false);
+            return;
+          }
+          if (t === '[x]' || t === '[X]') {
+            e.preventDefault();
+            deleteToBlockStart();
+            document.execCommand('insertUnorderedList', false, null);
+            makeChecklistOfCurrent(true);
+            return;
+          }
+        }
+        if (tryInlineMarkdown()) e.preventDefault();
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        var bt2 = blockTextToCaret();
+        if (bt2 !== null) {
+          var t2 = bt2.trim();
+          if (/^(-{3,}|\\*{3,}|_{3,})$/.test(t2)) {
+            e.preventDefault();
+            deleteToBlockStart();
+            document.execCommand('insertHorizontalRule', false, null);
+            document.execCommand('insertParagraph', false, null);
+            scheduleSave(); updateCount();
+            return;
+          }
+          var f = /^(\\x60{3,})(\\S*)$/.exec(t2);
+          if (f) {
+            e.preventDefault();
+            deleteToBlockStart();
+            insertCodeBlock(f[2]);
+            updateCount();
+            return;
+          }
+        }
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); openLinkPopover(); return; }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (current) flushSave(); return; }
+      if (e.key === 'Escape' && formulaPop.style.display === 'block') { e.preventDefault(); closeFormulaPopover(); }
+    });
+    document.addEventListener('keydown', function (e) {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'p') {
+        if (!current) return;
+        e.preventDefault();
+        window.print();
+      }
+    });
+
+    // ---- top bar ----
+    titleEl.addEventListener('input', function () {
+      scheduleSave();
+      renderList(); // the open document's row title follows the title field live
+    });
+    document.getElementById('ntNewBtn').addEventListener('click', createDoc);
+    document.getElementById('ntEmptyNew').addEventListener('click', createDoc);
+    document.getElementById('ntDeleteBtn').addEventListener('click', function () {
+      if (currentId) deleteDoc(currentId); else showToast('No document open');
+    });
+    document.getElementById('ntPrintBtn').addEventListener('click', function () {
+      if (!current) { showToast('Create a document first'); return; }
+      flushSave().then(function () { window.print(); });
+    });
+    document.getElementById('ntSearch').addEventListener('input', function () {
+      searchQ = this.value.trim();
+      renderList();
+    });
+
+    // ---- right-click context menu (Google-Docs style) ----
+    // Built fresh on every open from a model array, so the items always
+    // reflect the current selection, the element under the cursor (a
+    // formula, a link) and the document state. Submenus render into a
+    // second card; the table entry renders a size-picker grid.
+    var ntCtx = document.getElementById('ntCtx');
+    var ntCtxSub = document.getElementById('ntCtxSub');
+    var ntImagePop = document.getElementById('ntImagePop');
+
+    function ic(svg) { return '<span class="ni"><svg viewBox="0 0 24 24">' + svg + '</svg></span>'; }
+    var ICONS = {
+      cut: '<path d="M8 6l8 12M16 6L8 18"/><circle cx="6" cy="19" r="1.7"/><circle cx="18" cy="19" r="1.7"/>',
+      copy: '<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>',
+      paste: '<rect x="5" y="4.5" width="14" height="16" rx="2"/><path d="M9 4.5V3.8A1.3 1.3 0 0 1 10.3 2.5h3.4A1.3 1.3 0 0 1 15 3.8v.7"/><path d="M9 10.5h6M9 14h6M9 17.5h3.5"/>',
+      select: '<path d="M4 5h2M9 5h2M14 5h2M19 5h1v2M20 10v2M20 15v2M20 18.5V20h-2M14 20h-2M9 20H7M4 18.5V20h2M4 15v2M4 10v2M4 6.5V8"/><rect x="8" y="9" width="8" height="6" rx="1" opacity=".5"/>',
+      bold: '<path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z" stroke-width="1.9"/>',
+      italic: '<line x1="14.5" y1="5" x2="9.5" y2="19"/><path d="M16 5h-5M13 19H8"/>',
+      underline: '<path d="M7 4v7a5 5 0 0 0 10 0V4"/><line x1="6" y1="20" x2="18" y2="20"/>',
+      strike: '<path d="M8.5 16.5c.8 1.6 2.6 2.5 4.4 2.5 2.4 0 4-1.2 4-3 0-4-8-2.5-8-6.5 0-1.7 1.5-3 3.9-3 1.7 0 3.1.7 3.9 1.9"/><line x1="5" y1="10.5" x2="19" y2="10.5"/>',
+      sup: '<path d="M5 19L12 7l7 12"/><path d="M16.5 6.5c0-1 .8-1.8 1.8-1.8s1.7.7 1.7 1.6c0 1.4-2.5 2.7-3.5 3.7h3.6" stroke-width="1.4"/>',
+      sub: '<path d="M5 17L12 5l7 12"/><path d="M16.5 19.5c0-1 .8-1.8 1.8-1.8s1.7.7 1.7 1.6c0 1.4-2.5 2.7-3.5 3.7h3.6" stroke-width="1.4" transform="translate(0,-3.5)"/>',
+      clear: '<path d="M7 5h10M9.5 5l2.5 10h-5zM5 19h8"/><line x1="16" y1="15" x2="21" y2="20"/><line x1="21" y1="15" x2="16" y2="20"/>',
+      para: '<line x1="4" y1="6.5" x2="20" y2="6.5"/><line x1="4" y1="12" x2="14" y2="12"/><line x1="4" y1="17.5" x2="17" y2="17.5"/>',
+      h1: '<text x="4" y="16" font-size="12" font-weight="700" fill="currentColor" stroke="none">H</text><text x="15" y="10" font-size="8" fill="currentColor" stroke="none">1</text>',
+      h2: '<text x="4" y="16" font-size="12" font-weight="700" fill="currentColor" stroke="none">H</text><text x="15" y="10" font-size="8" fill="currentColor" stroke="none">2</text>',
+      h3: '<text x="4" y="16" font-size="12" font-weight="700" fill="currentColor" stroke="none">H</text><text x="15" y="10" font-size="8" fill="currentColor" stroke="none">3</text>',
+      quote: '<path d="M9.5 8c-2.6.6-4 2.4-4 5.2V16h4.3v-4.3H7.6c.1-1.6.9-2.6 2.4-3.1zM17.5 8c-2.6.6-4 2.4-4 5.2V16h4.3v-4.3h-2.2c.1-1.6.9-2.6 2.4-3.1z" fill="currentColor" stroke="none"/>',
+      link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 1 0-5.7-5.7l-1.5 1.5"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 1 0 5.7 5.7l1.5-1.5"/>',
+      formula: '<path d="M5 19c2.8 0 3.4-2.6 3.8-5.5C9.2 10.4 9.6 7 12.5 7"/><path d="M6.5 11h8"/><path d="M14.5 11c2.5 0 3 2 3 4s.7 4 3.5 4" stroke-width="1.6"/>',
+      image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 15.5l-4.5-4.5L9 18.5"/>',
+      table: '<rect x="3.5" y="5" width="17" height="14" rx="1.5"/><line x1="3.5" y1="10" x2="20.5" y2="10"/><line x1="3.5" y1="14.5" x2="20.5" y2="14.5"/><line x1="9.5" y1="5" x2="9.5" y2="19"/><line x1="15" y1="5" x2="15" y2="19"/>',
+      check: '<rect x="4" y="4.5" width="6.5" height="6.5" rx="1.5"/><path d="M5.8 7.6l1.5 1.6 2.6-3" stroke-width="1.6"/><line x1="14" y1="8" x2="20.5" y2="8"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><line x1="14" y1="17" x2="20.5" y2="17"/>',
+      code: '<path d="M8 7l-4.5 5L8 17M16 7l4.5 5L16 17"/>',
+      rule: '<line x1="4" y1="12" x2="20" y2="12" stroke-width="1.9"/><line x1="8" y1="7" x2="16" y2="7" opacity=".45"/><line x1="8" y1="17" x2="16" y2="17" opacity=".45"/>',
+      md: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 14.5V9.5l2.5 3 2.5-3v5"/><path d="M16.5 9.5v5M16.5 14.5l-2-2.2M16.5 14.5l2-2.2" transform="translate(0,.4)"/>',
+      doc: '<path d="M6 3.5h8l4.5 4.5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1z"/><path d="M14 3.5V8h4.5"/>',
+      trash: '<path d="M5 7h14M10 7V5.5A1.5 1.5 0 0 1 11.5 4h1A1.5 1.5 0 0 1 14 5.5V7M7 7l1 12.5a1 1 0 0 0 1 .9h6a1 1 0 0 0 1-.9L17 7"/>',
+      arrow: '<path d="M9 6l6 6-6 6"/>',
+      print: '<path d="M7 8V4h10v4M7 17H5a1.5 1.5 0 0 1-1.5-1.5v-5A1.5 1.5 0 0 1 5 9h14a1.5 1.5 0 0 1 1.5 1.5v5A1.5 1.5 0 0 1 19 17h-2"/><rect x="7" y="14" width="10" height="6.5" rx="1"/>'
+    };
+
+    // The item model: {sep} | {label, icon, key, dis, act} | {label, icon, items}
+    // | {grid}. Everything that runs through execCommand focuses the document
+    // first so the command lands on the selection the right-click kept.
+    var ctxPlace = null; // { x, y }
+    function selCollapsed() {
+      var s = window.getSelection();
+      return !s || s.isCollapsed || s.rangeCount === 0;
+    }
+    function inDocSelection() {
+      var s = window.getSelection();
+      if (!s || s.rangeCount === 0 || s.isCollapsed) return false;
+      var n = s.anchorNode;
+      return !!(n && doc.contains(n));
+    }
+    function selectionText() {
+      var s = window.getSelection();
+      return s ? s.toString() : '';
+    }
+    function pastePlain() {
+      focusDoc();
+      // Resilience chain, best route first: the main-process reader (the
+      // only one that cannot be refused), then the web Clipboard API, then
+      // a plain execCommand. The Linux native clipboard reader can throw
+      // mid-read, so one failed route must fall through to the next —
+      // "could not read from clipboard" is only honest when EVERY route
+      // refused.
+      function insertPlain(t) {
+        t = String(t == null ? '' : t);
+        if (!t) { showToast('The clipboard is empty'); return; }
+        var parts = t.split(/\\n{2,}/);
+        var out = parts.map(function (p) { return '<p>' + escapeHtml(p).replace(/\\n/g, '<br>') + '</p>'; }).join('');
+        document.execCommand('insertHTML', false, out);
+        scheduleSave(); updateCount();
+      }
+      var viaMain = api && typeof api.readClipboardText === 'function'
+        ? api.readClipboardText().then(insertPlain).catch(function () { return Promise.reject(new Error('main-route-failed')); })
+        : Promise.reject(new Error('no-main-route'));
+      var viaWeb = (navigator.clipboard && navigator.clipboard.readText)
+        ? navigator.clipboard.readText().then(insertPlain)
+        : Promise.reject(new Error('no-web-clipboard'));
+      viaMain.catch(function () {
+        viaWeb.catch(function () {
+          try {
+            if (document.execCommand('paste')) return;
+          } catch (e) { /* refused */ }
+          showToast('Paste as plain text is blocked here — use Ctrl+Shift+V');
+        });
+      });
+    }
+    function insertTableAtCaret(rows, cols) {
+      var html = '<table><tbody>';
+      for (var r = 0; r < rows; r++) {
+        html += '<tr>';
+        for (var c = 0; c < cols; c++) html += '<td><br></td>';
+        html += '</tr>';
+      }
+      html += '</tbody></table>';
+      focusDoc();
+      document.execCommand('insertHTML', false, html);
+      var td = doc.querySelector('td');
+      if (td) {
+        try {
+          var s = window.getSelection();
+          var r = document.createRange();
+          r.selectNodeContents(td);
+          r.collapse(true);
+          s.removeAllRanges();
+          s.addRange(r);
+        } catch (e) { /* cosmetic */ }
+      }
+      scheduleSave(); updateCount();
+    }
+    function renderMarkdownSelection() {
+      var md = selectionText();
+      if (!md.trim()) return;
+      focusDoc();
+      document.execCommand('insertHTML', false, markdownToHtml(md));
+      normalizeChecklists();
+      normalizeCodeBlocks();
+      renderAllFormulas(doc);
+      scheduleSave(); updateCount();
+      showToast('Markdown rendered');
+    }
+    function openImagePopover(x, y) {
+      ntImagePop.style.display = 'block';
+      ntImagePop.style.top = Math.max(8, Math.min(y + 8, window.innerHeight - 140)) + 'px';
+      ntImagePop.style.left = Math.max(8, Math.min(x - 150, window.innerWidth - 308)) + 'px';
+      var inp = document.getElementById('ntImgUrl');
+      inp.value = '';
+      setTimeout(function () { inp.focus(); }, 30);
+    }
+    document.getElementById('ntImgApply').addEventListener('click', function () {
+      var url = document.getElementById('ntImgUrl').value.trim();
+      ntImagePop.style.display = 'none';
+      if (!url) return;
+      if (!/^https?:\\/\\//i.test(url) && !/^data:image\\//i.test(url)) url = 'https://' + url;
+      focusDoc();
+      document.execCommand('insertHTML', false, '<img src="' + escapeHtml(url) + '" alt="">');
+      scheduleSave(); updateCount();
+    });
+    document.getElementById('ntImgUrl').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); document.getElementById('ntImgApply').click(); }
+      if (e.key === 'Escape') ntImagePop.style.display = 'none';
+    });
+    document.addEventListener('mousedown', function (e) {
+      if (ntImagePop.style.display !== 'block') return;
+      if (ntImagePop.contains(e.target)) return;
+      ntImagePop.style.display = 'none';
+    });
+
+    function closeCtx() {
+      ntCtx.style.display = 'none';
+      ntCtxSub.style.display = 'none';
+    }
+    function placeCard(card, x, y) {
+      card.style.display = 'block';
+      card.style.left = '0px';
+      card.style.top = '0px';
+      var w = card.offsetWidth, h = card.offsetHeight;
+      var left = (x + w > window.innerWidth - 8) ? Math.max(8, x - w) : x;
+      var top = (y + h > window.innerHeight - 8) ? Math.max(8, y - h) : y;
+      card.style.left = left + 'px';
+      card.style.top = top + 'px';
+    }
+    function renderItemInto(el, it) {
+      var row = document.createElement('div');
+      row.className = 'nt-ctx-item' + (it.dis ? ' dis' : '');
+      row.innerHTML = (it.icon ? ic(it.icon) : '<span class="ni"></span>') +
+        '<span class="nl">' + escapeHtml(it.label) + '</span>' +
+        (it.key ? '<span class="nk">' + escapeHtml(it.key) + '</span>' : '') +
+        (it.items ? '<span class="na">' + '&#8250;' + '</span>' : '');
+      if (!it.dis) {
+        if (it.items) {
+          row.addEventListener('mouseenter', function () { openSub(row, it.items); });
+          row.addEventListener('mouseleave', function () {
+            setTimeout(function () {
+              if (!ntCtxSub.matches(':hover')) ntCtxSub.style.display = 'none';
+            }, 120);
+          });
+        } else {
+          row.addEventListener('mouseenter', function () { ntCtxSub.style.display = 'none'; });
+          // Swallow mousedown: the default would move focus off the editor
+          // and collapse the live selection, so Copy found nothing to copy,
+          // Cut nothing to cut and Paste no caret to paste at — the three
+          // "dead" menu items. With the default prevented the editor keeps
+          // its focus, selection and caret until the click fires the action.
+          row.addEventListener('mousedown', function (e) { e.preventDefault(); });
+          row.addEventListener('click', function (e) {
+            e.stopPropagation();
+            closeCtx();
+            try { it.act(); } catch (err) { /* one bad action must not kill the menu */ }
+          });
+        }
+      }
+      el.appendChild(row);
+    }
+    function openSub(anchorRow, items) {
+      ntCtxSub.innerHTML = '';
+      var gridItem = null;
+      items.forEach(function (it) {
+        if (it.grid) { gridItem = it; return; }
+        renderItemInto(ntCtxSub, it);
+      });
+      if (gridItem) {
+        // the 5x5 table-size picker
+        var grid = document.createElement('div');
+        grid.className = 'nt-ctx-grid';
+        for (var r = 1; r <= 5; r++) {
+          for (var c = 1; c <= 5; c++) {
+            (function (rr, cc) {
+              var cell = document.createElement('b');
+              cell.addEventListener('mousedown', function (e) { e.preventDefault(); }); // keep the editor's caret alive
+              cell.addEventListener('mouseenter', function () {
+                grid.querySelectorAll('b').forEach(function (b, i2) {
+                  b.classList.toggle('on', ((Math.floor(i2 / 5) + 1) <= rr) && ((i2 % 5) + 1) <= cc);
+                });
+              });
+              cell.addEventListener('click', function (e) {
+                e.stopPropagation();
+                closeCtx();
+                gridItem.act(rr, cc);
+              });
+              grid.appendChild(cell);
+            })(r, c);
+          }
+        }
+        grid.addEventListener('mouseleave', function () {
+          grid.querySelectorAll('b').forEach(function (b) { b.classList.remove('on'); });
+        });
+        ntCtxSub.appendChild(grid);
+      }
+      var rect = anchorRow.getBoundingClientRect();
+      var x = rect.right + 2, y = rect.top - 6;
+      ntCtxSub.style.display = 'block';
+      ntCtxSub.style.left = '0px'; ntCtxSub.style.top = '0px';
+      var w = ntCtxSub.offsetWidth, h = ntCtxSub.offsetHeight;
+      if (x + w > window.innerWidth - 8) x = Math.max(8, rect.left - w - 2);
+      if (y + h > window.innerHeight - 8) y = Math.max(8, window.innerHeight - h - 8);
+      ntCtxSub.style.left = x + 'px';
+      ntCtxSub.style.top = y + 'px';
+    }
+    function openNotesContextMenu(e) {
+      var hitFormula = e.target.closest ? e.target.closest('.ntx') : null;
+      var hitLink = e.target.closest ? e.target.closest('.nt-doc a[href]') : null;
+      var hitRow = e.target.closest ? e.target.closest('#ntList .nt-docrow') : null;
+      var hasDoc = emptyEl.style.display === 'none';
+      var sel = !selCollapsed();
+      // Snapshot the selection the menu was opened with. The menu rows
+      // swallow mousedown so the live selection survives anyway; this
+      // refresh keeps savedRange in step for the actions that must call
+      // focusDoc() (a caret restored where the user right-clicked).
+      (function () {
+        var s0 = window.getSelection();
+        if (s0 && s0.rangeCount && s0.anchorNode && doc.contains(s0.anchorNode)) {
+          savedRange = s0.getRangeAt(0).cloneRange();
+        }
+      })();
+      // The menu rows prevent mousedown, so the editor usually still owns a
+      // live selection when an action fires; restore the saved one only
+      // when it genuinely went away (the editor was never focused).
+      function ensureDocSelection() {
+        var s = window.getSelection();
+        if (!(s && s.rangeCount && s.anchorNode && doc.contains(s.anchorNode))) focusDoc();
+      }
+      function copySelectionFallback() {
+        var t = selectionText();
+        if (t && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(t).then(function () { showToast('Copied as plain text'); }, function () {});
+        }
+      }
+      var menu = [];
+      menu.push({ label: 'Cut', icon: ICONS.cut, key: 'Ctrl+X', dis: sel ? false : true, act: function () {
+        ensureDocSelection();
+        if (!document.execCommand('cut')) { // fell back only when the command is refused
+          copySelectionFallback();
+          document.execCommand('delete');
+        }
+        scheduleSave();
+      } });
+      menu.push({ label: 'Copy', icon: ICONS.copy, key: 'Ctrl+C', dis: sel ? false : true, act: function () {
+        ensureDocSelection();
+        if (!document.execCommand('copy')) copySelectionFallback();
+      } });
+      if (hitFormula) {
+        menu.push({ label: 'Copy formula TeX', icon: ICONS.copy, act: function () {
+          var tex = hitFormula.getAttribute('data-tex') || '';
+          if (navigator.clipboard) navigator.clipboard.writeText(tex).then(function () { showToast('TeX copied'); }, function () {});
+        } });
+      }
+      if (hitLink) {
+        menu.push({ label: 'Copy link address', icon: ICONS.copy, act: function () {
+          if (navigator.clipboard) navigator.clipboard.writeText(hitLink.getAttribute('href') || '').then(function () { showToast('Link copied'); }, function () {});
+        } });
+      }
+      menu.push({ label: 'Paste', icon: ICONS.paste, key: 'Ctrl+V', act: function () {
+        if (!current) { showToast('Create a document first'); return; }
+        ensureDocSelection();
+        // The clipboard is read in the MAIN process (both flavors) and run
+        // through the same pipeline as a real paste: sanitize / markdown /
+        // plain. The renderer's own paste command is the last resort — it
+        // silently fails in unfocused states, which is exactly what a
+        // context-menu click is. If the main read comes back empty-handed
+        // (some Linux clipboard layers throw mid-read) the web Clipboard
+        // API and then the plain paste command each get a turn before any
+        // "blocked" toast is honest.
+        function pasteViaWebText() {
+          if (!(navigator.clipboard && navigator.clipboard.readText)) return Promise.reject(new Error('no-web-clipboard'));
+          return navigator.clipboard.readText().then(function (t) {
+            pasteFlavors('', String(t == null ? '' : t), false);
+          });
+        }
+        if (api && typeof api.readClipboardAll === 'function') {
+          api.readClipboardAll().then(function (c) {
+            c = c || {};
+            var h = c.html || '', t = c.text || '';
+            if (h || t) { pasteFlavors(h, t, false); return; }
+            // Both flavors empty: either the clipboard is genuinely empty or
+            // the native read failed. Try the web Clipboard API before
+            // claiming anything to the user.
+            pasteViaWebText().catch(function () {
+              try { if (document.execCommand('paste')) return; } catch (e) { /* refused */ }
+              showToast('The clipboard is empty');
+            });
+          }).catch(function () {
+            pasteViaWebText().catch(function () {
+              if (document.execCommand('paste')) return;
+              showToast('Paste is blocked here — use Ctrl+V');
+            });
+          });
+        } else if (!document.execCommand('paste')) {
+          showToast('Paste is blocked here — use Ctrl+V');
+        }
+      } });
+      menu.push({ label: 'Paste as plain text', icon: ICONS.paste, act: pastePlain });
+      menu.push({ label: 'Select all', icon: ICONS.select, key: 'Ctrl+A', dis: !hasDoc, act: function () {
+        focusDoc();
+        var r = document.createRange();
+        r.selectNodeContents(doc);
+        var s = window.getSelection();
+        s.removeAllRanges();
+        s.addRange(r);
+      } });
+      menu.push({ sep: true });
+      if (hitFormula) {
+        menu.push({ label: 'Edit formula', icon: ICONS.formula, act: function () { openFormulaPopover(hitFormula); } });
+        menu.push({ label: 'Remove formula', icon: ICONS.trash, act: function () {
+          if (hitFormula.parentNode) hitFormula.remove();
+          scheduleSave();
+        } });
+        menu.push({ sep: true });
+      }
+      menu.push({ label: 'Bold', icon: ICONS.bold, key: 'Ctrl+B', dis: !hasDoc, act: function () { focusDoc(); document.execCommand('bold'); scheduleSave(); } });
+      menu.push({ label: 'Italic', icon: ICONS.italic, key: 'Ctrl+I', dis: !hasDoc, act: function () { focusDoc(); document.execCommand('italic'); scheduleSave(); } });
+      menu.push({ label: 'Underline', icon: ICONS.underline, key: 'Ctrl+U', dis: !hasDoc, act: function () { focusDoc(); document.execCommand('underline'); scheduleSave(); } });
+      menu.push({ label: 'Strikethrough', icon: ICONS.strike, dis: !hasDoc, act: function () { focusDoc(); document.execCommand('strikeThrough'); scheduleSave(); } });
+      menu.push({ label: 'Superscript', icon: ICONS.sup, dis: !hasDoc, act: function () { focusDoc(); document.execCommand('superscript'); scheduleSave(); } });
+      menu.push({ label: 'Subscript', icon: ICONS.sub, dis: !hasDoc, act: function () { focusDoc(); document.execCommand('subscript'); scheduleSave(); } });
+      menu.push({ label: 'Clear formatting', icon: ICONS.clear, dis: !hasDoc, act: function () { focusDoc(); document.execCommand('removeFormat'); scheduleSave(); } });
+      menu.push({ sep: true });
+      menu.push({ label: 'Paragraph', icon: ICONS.para, items: [
+        { label: 'Normal text', act: function () { focusDoc(); fmtBlock('P'); } },
+        { label: 'Heading 1', icon: ICONS.h1, act: function () { focusDoc(); fmtBlock('H1'); } },
+        { label: 'Heading 2', icon: ICONS.h2, act: function () { focusDoc(); fmtBlock('H2'); } },
+        { label: 'Heading 3', icon: ICONS.h3, act: function () { focusDoc(); fmtBlock('H3'); } },
+        { label: 'Heading 4', act: function () { focusDoc(); fmtBlock('H4'); } },
+        { label: 'Heading 5', act: function () { focusDoc(); fmtBlock('H5'); } },
+        { label: 'Heading 6', act: function () { focusDoc(); fmtBlock('H6'); } },
+        { label: 'Quote', icon: ICONS.quote, act: function () { focusDoc(); fmtBlock('BLOCKQUOTE'); } }
+      ] });
+      menu.push({ label: 'Insert', icon: ICONS.doc, items: [
+        { label: 'Link', icon: ICONS.link, key: 'Ctrl+K', dis: !hasDoc || selCollapsed(), act: openLinkPopover },
+        { label: 'Formula', icon: ICONS.formula, dis: !hasDoc, act: function () { focusDoc(); openFormulaPopover(null); } },
+        { label: 'Image from URL', icon: ICONS.image, dis: !hasDoc, act: function () { openImagePopover(e.clientX, e.clientY); } },
+        { label: 'Table', icon: ICONS.table, dis: !hasDoc, items: [], grid: true, act: insertTableAtCaret },
+        { label: 'Checklist', icon: ICONS.check, dis: !hasDoc, act: function () {
+          focusDoc();
+          document.execCommand('insertUnorderedList', false, null);
+          makeChecklistOfCurrent(false);
+        } },
+        { label: 'Code block', icon: ICONS.code, dis: !hasDoc, act: function () { focusDoc(); insertCodeBlock(''); updateCount(); } },
+        { label: 'Horizontal rule', icon: ICONS.rule, dis: !hasDoc, act: function () { focusDoc(); document.execCommand('insertHorizontalRule'); scheduleSave(); } },
+        { label: 'Markdown from text', icon: ICONS.md, dis: !hasDoc, act: function () { document.getElementById('tbMarkdown').click(); } }
+      ] });
+      menu.push({ label: 'Markdown', icon: ICONS.md, items: [
+        { label: 'Render Markdown', dis: !inDocSelection(), act: renderMarkdownSelection },
+        { label: 'Insert Markdown', dis: !hasDoc, act: function () { document.getElementById('tbMarkdown').click(); } },
+        { label: (markdownAuto() ? 'Auto-format: on' : 'Auto-format: off'), act: function () { setMarkdownAuto(!markdownAuto()); } }
+      ] });
+      menu.push({ sep: true });
+      menu.push({ label: 'Print', icon: ICONS.print, key: 'Ctrl+P', dis: !hasDoc, act: function () { flushSave().then(function () { window.print(); }); } });
+      if (hitRow) {
+        menu.push({ sep: true });
+        menu.push({ label: 'New document', icon: ICONS.doc, act: createDoc });
+        menu.push({ label: 'Delete "' + (rowTitle(hitRow) || 'Untitled document') + '"', icon: ICONS.trash, act: function () { deleteDoc(hitRow.dataset.docId); } });
+      }
+      ntCtx.innerHTML = '';
+      menu.forEach(function (it) {
+        if (it.sep) { var s = document.createElement('div'); s.className = 'nt-ctx-sep'; ntCtx.appendChild(s); return; }
+        renderItemInto(ntCtx, it);
+      });
+      var foot = document.createElement('div');
+      foot.className = 'nt-ctx-foot';
+      var words = current ? (countEl.textContent || '0 words') : 'No document open';
+      foot.innerHTML = '<span>Notes</span><span>' + escapeHtml(words) + '</span>';
+      ntCtx.appendChild(foot);
+      placeCard(ntCtx, e.clientX, e.clientY);
+    }
+    function rowTitle(row) {
+      var t = row.querySelector('.nt-docrow-title');
+      return t ? t.textContent : '';
+    }
+    document.addEventListener('contextmenu', function (e) {
+      e.preventDefault();
+      closeCtx();
+      openNotesContextMenu(e);
+    });
+    document.addEventListener('mousedown', function (e) {
+      if (ntCtx.style.display !== 'block') return;
+      if (ntCtx.contains(e.target) || ntCtxSub.contains(e.target)) return;
+      closeCtx();
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && ntCtx.style.display === 'block') { e.preventDefault(); closeCtx(); }
+    });
+    document.getElementById('ntCanvas').addEventListener('wheel', closeCtx, { passive: true });
+    window.addEventListener('blur', closeCtx);
+
+    // ---- boot ----
+    syncList();
+    onStoreSync('notes', syncList);
+    refreshToolbarState();
+    (function () { // reflect the persisted markdown auto-format state
+      var b = document.getElementById('tbMdAuto');
+      b.classList.toggle('on', markdownAuto());
+      b.title = markdownAuto() ? 'Markdown auto-format is on — click to turn it off'
+                              : 'Markdown auto-format is off — click to turn it on';
+    })();
+  `;
+
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Notes — Daybreak</title>
+<link rel="stylesheet" href="daybreak://katex/katex.min.css">
+<script src="daybreak://katex/katex.min.js"></script>
+<style>${BASE_STYLE}${body}</style>
+</head>
+<body>
+<div id="toast"></div>
+<!-- GitHub-style markdown rendering: the stylesheet loads LAST so its rules
+     win the ties against the page's own .nt-doc rules, and the parser is a
+     classic script that sets window.marked (a failed load falls back to the
+     built-in parser below, never to a broken editor). -->
+<link rel="stylesheet" href="daybreak://vendor/github-markdown.min.css">
+<script src="daybreak://vendor/marked.min.js"></script>
+<script>${SCRIPT_COMMON}
+${THEME_INIT}
+${script}</script>
+</body>
+</html>`;
+}
+
+// The Calendar app (daybreak://calendar, an app in the Apps hub). A Proton
+// Calendar-shaped planner: a left rail with a "New event" button, a mini
+// month navigator with event dots and a color-dotted calendar list, and a
+// main area that flips between Day, Week and Month views of the same data.
+// Events persist in calendar.json through main.js (calendar:* IPC) and any
+// open Calendar page re-renders itself in place via the store auto-sync.
+//
+// Interactions: click an empty day/hour to create an event prefilled with
+// that slot, click a chip to edit it, drag chips between days in the month
+// view to move them (time of day and duration survive), and use the mini
+// calendar to jump. Keyboard: T today, arrows navigate, D/W/M switch views.
+// Calendar visibility toggles ride localStorage; events never do.
+function calendarPage() {
+  const body = `
+    <style>
+      /* ---- full-screen planner: rail + main, no shell ---- */
+      html, body { height: 100%; }
+      body { overflow: hidden; }
+      .cal-root { height: 100vh; display: flex; }
+      /* The accent lives on BODY, not .cal-root: the event dialog is a
+         sibling of .cal-root, and every control inside it that paints with
+         the accent (the Save button, the all-day switch, the calendar
+         picker's selected ring) resolved var(--cal-accent) to nothing —
+         transparent backgrounds that read as a white button on the white
+         dialog, the "add button cannot show" bug. */
+      body { --cal-accent: #6d4aff; }
+      body.dark { --cal-accent: #8f7bff; }
+      .cal-side {
+        width: 264px; flex-shrink: 0; display: flex; flex-direction: column;
+        background: #f6f8fa; border-right: 1px solid var(--border);
+      }
+      body.dark .cal-side { background: #232427; }
+      .cal-brand {
+        display: flex; align-items: center; gap: 9px; padding: 16px 16px 12px;
+        font-size: 13.5px; font-weight: 600; color: var(--text); letter-spacing: -.01em;
+      }
+      .cal-mark {
+        width: 16px; height: 16px; border-radius: 50%; flex-shrink: 0;
+        border: 2px solid var(--cal-accent); border-bottom-color: transparent; transform: rotate(-45deg);
+      }
+      .cal-new {
+        margin: 2px 12px 12px; height: 36px; border: none; border-radius: 18px;
+        background: var(--cal-accent); color: #fff; font-size: 12.5px; font-weight: 600;
+        cursor: pointer; transition: filter .1s ease; flex-shrink: 0;
+      }
+      .cal-new:hover { filter: brightness(1.08); }
+      .cal-mini { padding: 0 12px; flex-shrink: 0; }
+      .cal-mini-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+      .cal-mini-label { font-size: 12px; font-weight: 600; color: var(--text); }
+      .cal-mini-nav { display: flex; gap: 2px; }
+      .cal-mini-nav button {
+        width: 22px; height: 22px; border: none; border-radius: 6px; background: transparent;
+        color: var(--text-dim); cursor: pointer; font-size: 14px; line-height: 1;
+      }
+      .cal-mini-nav button:hover { background: var(--hover); color: var(--text); }
+      .cal-mini-grid { display: grid; grid-template-columns: repeat(7, 1fr); row-gap: 1px; }
+      .cal-mini-dow { font-size: 9.5px; color: var(--text-dim); text-align: center; padding: 3px 0 4px; text-transform: uppercase; letter-spacing: .04em; }
+      .cal-mini-day {
+        position: relative; height: 26px; border: none; background: transparent; border-radius: 50%;
+        font-size: 11px; color: var(--text); cursor: pointer; font-variant-numeric: tabular-nums;
+      }
+      .cal-mini-day:hover { background: var(--hover); }
+      .cal-mini-day.dim { color: var(--text-dim); opacity: .6; }
+      .cal-mini-day.today { background: var(--cal-accent); color: #fff; font-weight: 600; }
+      .cal-mini-day.sel { box-shadow: inset 0 0 0 1.5px var(--cal-accent); }
+      .cal-mini-day .dot {
+        position: absolute; left: 50%; bottom: 1px; transform: translateX(-50%);
+        width: 3.5px; height: 3.5px; border-radius: 50%; background: var(--cal-accent);
+      }
+      .cal-mini-day.today .dot { background: #fff; }
+      .cal-cals { margin-top: 16px; padding: 0 12px; overflow-y: auto; }
+      .cal-side-title { font-size: 10px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .06em; margin: 0 4px 7px; }
+      .cal-calrow {
+        display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: 8px;
+        cursor: pointer; font-size: 12.5px; color: var(--text); user-select: none;
+      }
+      .cal-calrow:hover { background: var(--hover); }
+      .cal-calrow.off { color: var(--text-dim); }
+      .cal-dot { width: 12px; height: 12px; border-radius: 4px; flex-shrink: 0; position: relative; }
+      .cal-calrow.off .cal-dot::after {
+        content: ''; position: absolute; left: -2px; right: -2px; top: 5px; height: 1.5px;
+        background: currentColor; transform: rotate(-45deg);
+      }
+      .cal-side-foot { flex-shrink: 0; margin-top: auto; padding: 10px 16px 14px; border-top: 1px solid var(--border); }
+      .cal-side-foot a { font-size: 11.5px; color: var(--text-dim); text-decoration: none; }
+      .cal-side-foot a:hover { color: var(--text); }
+      /* ---- calendar management (user-created categories) ---- */
+      .cal-addcal {
+        margin: 6px 4px 0; height: 26px; padding: 0 10px 0 6px; border: 1px dashed var(--border);
+        border-radius: 8px; background: transparent; color: var(--text-dim); font-size: 11.5px;
+        cursor: pointer; display: inline-flex; align-items: center; gap: 5px; transition: color .1s ease, border-color .1s ease;
+      }
+      .cal-addcal:hover { color: var(--cal-accent); border-color: var(--cal-accent); }
+      .cal-addcal svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+      .cal-calrow { position: relative; }
+      .cal-calrow .cal-calmenu {
+        width: 20px; height: 20px; border: none; background: transparent; color: var(--text-dim);
+        border-radius: 5px; cursor: pointer; font-size: 13px; line-height: 1; flex-shrink: 0;
+        display: none; align-items: center; justify-content: center; padding: 0;
+      }
+      .cal-calrow:hover .cal-calmenu { display: inline-flex; }
+      .cal-calrow .cal-calmenu:hover { background: var(--hover); color: var(--text); }
+      /* the calendar editor shares the event dialog chrome */
+      .cal-swatches { display: flex; gap: 7px; flex-wrap: wrap; }
+      .cal-swatch {
+        width: 24px; height: 24px; border-radius: 50%; border: none; cursor: pointer; padding: 0;
+        outline: 2px solid transparent; outline-offset: 2px;
+      }
+      .cal-swatch.on { outline-color: var(--cal-accent); }
+      /* ---- main column ---- */
+      .cal-main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
+      .cal-topbar {
+        height: 52px; flex-shrink: 0; display: flex; align-items: center; gap: 8px;
+        padding: 0 16px; border-bottom: 1px solid var(--border);
+      }
+      .cal-btn {
+        height: 30px; padding: 0 14px; border: none; border-radius: 15px; cursor: pointer;
+        background: var(--cal-accent); color: #fff; font-size: 12px; font-weight: 600; flex-shrink: 0;
+      }
+      .cal-btn:hover { filter: brightness(1.08); }
+      .cal-navbtn {
+        width: 28px; height: 28px; border: none; border-radius: 14px; background: transparent;
+        color: var(--text); cursor: pointer; font-size: 15px; line-height: 1; flex-shrink: 0;
+      }
+      .cal-navbtn:hover { background: var(--hover); }
+      .cal-range { font-size: 15px; font-weight: 600; color: var(--text); margin-left: 4px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cal-views { margin-left: auto; display: flex; background: var(--hover); border-radius: 15px; padding: 2px; flex-shrink: 0; }
+      .cal-views button {
+        height: 26px; padding: 0 14px; border: none; border-radius: 13px; background: transparent;
+        color: var(--text-dim); font-size: 12px; cursor: pointer;
+      }
+      .cal-views button:hover { color: var(--text); }
+      .cal-views button.on { background: var(--bg); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.14); }
+      .cal-body { flex: 1; min-height: 0; overflow: auto; position: relative; }
+      /* ---- month view ---- */
+      .cal-mv { display: flex; flex-direction: column; height: 100%; min-height: 480px; }
+      .cal-mv-dow { display: grid; grid-template-columns: repeat(7, 1fr); flex-shrink: 0; border-bottom: 1px solid var(--border); }
+      .cal-mv-dow span { font-size: 10px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .05em; padding: 7px 10px; text-align: right; }
+      .cal-mv-grid { flex: 1; display: grid; grid-template-columns: repeat(7, 1fr); grid-auto-rows: minmax(96px, 1fr); }
+      .cal-cell {
+        border-top: 1px solid var(--border); border-left: 1px solid var(--border); padding: 5px 6px 3px;
+        position: relative; min-width: 0; overflow: hidden; cursor: pointer;
+      }
+      .cal-cell:nth-child(7n + 1) { border-left: none; }
+      .cal-cell.other .cal-num { color: var(--text-dim); opacity: .55; }
+      .cal-cell .cal-num {
+        font-size: 11.5px; color: var(--text); font-variant-numeric: tabular-nums;
+        width: 22px; height: 22px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+      }
+      .cal-cell.today .cal-num { background: var(--cal-accent); color: #fff; font-weight: 700; }
+      .cal-cell.dropok { background: color-mix(in srgb, var(--cal-accent) 8%, transparent); }
+      .cal-chip {
+        display: flex; align-items: center; gap: 5px; margin-top: 3px; padding: 2px 7px;
+        border-radius: 6px; font-size: 11px; color: var(--text); cursor: grab; min-width: 0;
+        border-left: 3px solid var(--cal-accent); background: color-mix(in srgb, var(--cal-accent) 14%, transparent);
+      }
+      .cal-chip:active { cursor: grabbing; }
+      .cal-chip .t { color: var(--text-dim); font-size: 10px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+      .cal-chip .l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+      .cal-chip.allday { border-left-color: transparent; background: var(--cal-accent); color: #fff; }
+      .cal-chip.allday .t { display: none; }
+      .cal-more { font-size: 10px; color: var(--text-dim); padding: 3px 7px 1px; border-radius: 5px; cursor: pointer; }
+      .cal-more:hover { color: var(--text); background: var(--hover); }
+      /* ---- week / day view ---- */
+      .cal-wv { display: flex; flex-direction: column; height: 100%; }
+      .cal-wv-head { display: flex; flex-shrink: 0; border-bottom: 1px solid var(--border); background: var(--bg); position: sticky; top: 0; z-index: 5; }
+      .cal-gutter { width: 64px; flex-shrink: 0; }
+      .cal-wv-dayhead {
+        flex: 1; min-width: 0; text-align: center; padding: 8px 0 7px; cursor: pointer;
+        border-left: 1px solid var(--border);
+      }
+      .cal-wv-dayhead:hover { background: var(--hover); }
+      .cal-wv-dayhead .dw { font-size: 10px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .05em; }
+      .cal-wv-dayhead .dn { font-size: 15px; color: var(--text); margin-top: 2px; font-variant-numeric: tabular-nums; }
+      .cal-wv-dayhead.today .dn { width: 26px; height: 26px; line-height: 26px; margin: 2px auto 0; border-radius: 50%; background: var(--cal-accent); color: #fff; font-weight: 700; }
+      .cal-wv-allday { display: flex; flex-shrink: 0; border-bottom: 1px solid var(--border); min-height: 30px; }
+      .cal-wv-allday .cal-gutter { font-size: 9.5px; color: var(--text-dim); display: flex; align-items: center; justify-content: flex-end; padding-right: 8px; }
+      .cal-ad-cell { flex: 1; min-width: 0; border-left: 1px solid var(--border); padding: 2px 3px; display: flex; flex-direction: column; gap: 2px; }
+      .cal-wv-scroll { flex: 1; overflow-y: auto; position: relative; }
+      .cal-wv-times { display: flex; }
+      .cal-wv-gutter { width: 64px; flex-shrink: 0; }
+      .cal-wv-gutter span { display: block; height: 48px; font-size: 10px; color: var(--text-dim); text-align: right; padding: 2px 8px 0 0; font-variant-numeric: tabular-nums; }
+      .cal-wv-canvas { flex: 1; display: flex; position: relative; }
+      .cal-wv-col { flex: 1; min-width: 0; position: relative; border-left: 1px solid var(--border); }
+      .cal-wv-col .hourline { position: absolute; left: 0; right: 0; height: 1px; background: var(--border); pointer-events: none; }
+      .cal-wv-col.today-col { background: color-mix(in srgb, var(--cal-accent) 4%, transparent); }
+      .cal-ev {
+        position: absolute; left: 2px; right: 3px; border-radius: 7px; overflow: hidden;
+        background: color-mix(in srgb, var(--cal-accent) 16%, var(--bg));
+        border-left: 3px solid var(--cal-accent); padding: 3px 7px;
+        font-size: 11px; color: var(--text); cursor: grab; min-height: 20px;
+      }
+      .cal-ev:active { cursor: grabbing; }
+      .cal-ev .et { font-size: 9.5px; color: var(--text-dim); font-variant-numeric: tabular-nums; white-space: nowrap; }
+      .cal-ev .el { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cal-nowline { position: absolute; left: 0; right: 0; height: 2px; background: #d93025; z-index: 4; pointer-events: none; }
+      .cal-nowline::before { content: ''; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: #d93025; }
+      /* ---- event dialog ---- */
+      .cal-backdrop { position: fixed; left: 0; top: 0; right: 0; bottom: 0; background: rgba(0,0,0,.4); display: none; align-items: center; justify-content: center; z-index: 70; }
+      .cal-dialog {
+        background: var(--bg); border: 1px solid var(--border); border-radius: 14px;
+        width: 460px; max-width: 92vw; box-shadow: 0 18px 60px rgba(0,0,0,.3);
+        padding: 18px 20px; max-height: 88vh; overflow-y: auto;
+      }
+      .cal-dialog h3 { margin: 0 0 14px; font-size: 15px; color: var(--text); }
+      .cal-f { margin-bottom: 12px; }
+      .cal-f label { display: block; font-size: 10.5px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 5px; }
+      .cal-f input[type="text"], .cal-f textarea, .cal-f input[type="date"], .cal-f input[type="time"], .cal-f select {
+        width: 100%; box-sizing: border-box; padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px;
+        background: var(--panel); color: var(--text); font-size: 13px; outline: none;
+      }
+      .cal-f input:focus, .cal-f textarea:focus, .cal-f select:focus { border-color: var(--cal-accent); }
+      .cal-f textarea { min-height: 64px; resize: vertical; font-family: inherit; }
+      .cal-frow { display: flex; gap: 10px; }
+      .cal-frow .cal-f { flex: 1; min-width: 0; }
+      .cal-switchrow { display: flex; align-items: center; justify-content: space-between; padding: 4px 0 10px; }
+      .cal-switchrow span { font-size: 12.5px; color: var(--text); }
+      .cal-switch { position: relative; width: 36px; height: 20px; border-radius: 10px; background: var(--border); cursor: pointer; transition: background .12s ease; flex-shrink: 0; border: none; }
+      .cal-switch::after { content: ''; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: left .12s ease; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+      .cal-switch.on { background: var(--cal-accent); }
+      .cal-switch.on::after { left: 18px; }
+      .cal-colrow { display: flex; gap: 8px; flex-wrap: wrap; }
+      .cal-colpick {
+        display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px 5px 6px;
+        border: 1px solid var(--border); border-radius: 999px; cursor: pointer; font-size: 12px; color: var(--text);
+        background: transparent;
+      }
+      .cal-colpick.on { border-color: var(--cal-accent); box-shadow: 0 0 0 1px var(--cal-accent) inset; }
+      .cal-colpick i { width: 13px; height: 13px; border-radius: 50%; }
+      .cal-dialog-actions { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+      .cal-dialog-actions .spacer { flex: 1; }
+      .cal-ghost {
+        height: 30px; padding: 0 14px; border: 1px solid var(--border); border-radius: 15px;
+        background: transparent; color: var(--text); font-size: 12.5px; cursor: pointer;
+      }
+      .cal-ghost:hover { background: var(--hover); }
+      .cal-danger { color: var(--danger) !important; }
+      /* ---- event context menu (right-click a chip) ---- */
+      .cal-ctx {
+        position: fixed; z-index: 80; min-width: 190px; padding: 5px 0; display: none;
+        background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+        box-shadow: 0 10px 34px rgba(0,0,0,.22);
+      }
+      .cal-ctx-item {
+        padding: 7px 14px; font-size: 12.5px; color: var(--text); cursor: pointer; white-space: nowrap;
+      }
+      .cal-ctx-item:hover { background: var(--hover); }
+      .cal-ctx-item.danger { color: var(--danger); }
+      .cal-ctx-item.danger:hover { background: color-mix(in srgb, var(--danger) 10%, transparent); }
+      .cal-ctx-sep { height: 1px; background: var(--border); margin: 5px 0; }
+      .cal-ctx-head {
+        padding: 5px 14px 7px; font-size: 11px; color: var(--text-dim);
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px;
+      }
+      .cal-primary {
+        height: 30px; padding: 0 16px; border: none; border-radius: 15px; background: var(--cal-accent);
+        color: #fff; font-size: 12.5px; font-weight: 600; cursor: pointer;
+      }
+      .cal-primary:hover { filter: brightness(1.08); }
+      @media print { .cal-side, .cal-topbar { display: none !important; } }
+    </style>
+
+    <div class="cal-root">
+      <aside class="cal-side">
+        <div class="cal-brand"><span class="cal-mark" aria-hidden="true"></span>Calendar</div>
+        <button class="cal-new" id="calNewBtn">+ New event</button>
+        <div class="cal-mini">
+          <div class="cal-mini-head">
+            <span class="cal-mini-label" id="miniLabel"></span>
+            <span class="cal-mini-nav">
+              <button id="miniPrev" title="Previous month" aria-label="Previous month">&lsaquo;</button>
+              <button id="miniNext" title="Next month" aria-label="Next month">&rsaquo;</button>
+            </span>
+          </div>
+          <div class="cal-mini-grid" id="miniGrid"></div>
+        </div>
+        <div class="cal-cals">
+          <div class="cal-side-title">Calendars</div>
+          <div id="calList"></div>
+          <button class="cal-addcal" id="calAddBtn" title="Create a new calendar">
+            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New calendar
+          </button>
+        </div>
+        <div class="cal-side-foot">
+          <div style="display:flex;gap:6px;margin-bottom:8px">
+            <button class="cal-ghost" id="calImportBtn" style="height:26px;font-size:11.5px;flex:1">Import</button>
+            <button class="cal-ghost" id="calExportBtn" style="height:26px;font-size:11.5px;flex:1">Export</button>
+          </div>
+          <a href="daybreak://apps">&larr; All apps</a>
+        </div>
+      </aside>
+      <main class="cal-main">
+        <div class="cal-topbar">
+          <button class="cal-btn" id="todayBtn">Today</button>
+          <button class="cal-navbtn" id="prevBtn" title="Previous" aria-label="Previous">&lsaquo;</button>
+          <button class="cal-navbtn" id="nextBtn" title="Next" aria-label="Next">&rsaquo;</button>
+          <div class="cal-range" id="rangeLabel"></div>
+          <div class="cal-views">
+            <button data-view="day">Day</button>
+            <button data-view="week">Week</button>
+            <button data-view="month">Month</button>
+          </div>
+        </div>
+        <div class="cal-body" id="calBody"></div>
+      </main>
+    </div>
+
+    <div id="calBackdrop" class="cal-backdrop">
+      <div class="cal-dialog" role="dialog" aria-label="Event">
+        <h3 id="calDlgTitle">New event</h3>
+        <div class="cal-f"><label for="dlgTitle">Title</label>
+          <input type="text" id="dlgTitle" placeholder="Add a title" spellcheck="false"></div>
+        <div class="cal-f"><label>Calendar</label><div class="cal-colrow" id="dlgCals"></div></div>
+        <div class="cal-switchrow"><span>All-day event</span><button class="cal-switch" id="dlgAllDay" aria-label="All-day event"></button></div>
+        <div class="cal-frow">
+          <div class="cal-f"><label for="dlgStartD">Starts</label>
+            <input type="date" id="dlgStartD"></div>
+          <div class="cal-f" id="dlgStartTimeWrap"><label for="dlgStartT">Time</label>
+            <input type="time" id="dlgStartT"></div>
+        </div>
+        <div class="cal-frow">
+          <div class="cal-f"><label for="dlgEndD">Ends</label>
+            <input type="date" id="dlgEndD"></div>
+          <div class="cal-f" id="dlgEndTimeWrap"><label for="dlgEndT">Time</label>
+            <input type="time" id="dlgEndT"></div>
+        </div>
+        <div class="cal-f"><label for="dlgLoc">Location</label>
+          <input type="text" id="dlgLoc" placeholder="Optional" spellcheck="false"></div>
+        <div class="cal-f"><label for="dlgNotes">Notes</label>
+          <textarea id="dlgNotes" placeholder="Optional"></textarea></div>
+        <div class="cal-dialog-actions">
+          <button class="cal-ghost cal-danger" id="dlgDelete" style="display:none">Delete event</button>
+          <span class="spacer"></span>
+          <button class="cal-ghost" id="dlgCancel">Cancel</button>
+          <button class="cal-primary" id="dlgSave">Save</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="calCtx" class="cal-ctx"></div>
+
+    <div id="calEditBackdrop" class="cal-backdrop">
+      <div class="cal-dialog" role="dialog" aria-label="Calendar">
+        <h3 id="calEditTitle">New calendar</h3>
+        <div class="cal-f"><label for="calEditName">Name</label>
+          <input type="text" id="calEditName" placeholder="Calendar name" spellcheck="false" maxlength="60"></div>
+        <div class="cal-f"><label>Color</label><div class="cal-swatches" id="calEditColors"></div></div>
+        <div class="cal-dialog-actions">
+          <button class="cal-ghost cal-danger" id="calEditDelete" style="display:none">Delete calendar</button>
+          <span class="spacer"></span>
+          <button class="cal-ghost" id="calEditCancel">Cancel</button>
+          <button class="cal-primary" id="calEditSave">Save</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  const script = `
+    var API = window.internalAPI;
+    var store = { calendars: [], events: [] };
+    var hidden = {};
+    var state = { view: 'month', anchor: new Date() };
+    try {
+      var v = localStorage.getItem('calView');
+      if (v === 'day' || v === 'week' || v === 'month') state.view = v;
+      var a = localStorage.getItem('calAnchor');
+      if (a && /^\\d{4}-\\d{2}-\\d{2}$/.test(a)) state.anchor = parseDate(a);
+      (JSON.parse(localStorage.getItem('calHidden') || '[]') || []).forEach(function (id) { hidden[id] = true; });
+    } catch (e) { /* defaults hold */ }
+    function parseDate(s) { var p = s.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); }
+    function dstr(d) {
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+    function tstr(d) {
+      return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    }
+    function startOfDay(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+    function addDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
+    function startOfWeek(d, weekStartsOn) {
+      var s = startOfDay(d);
+      var diff = (s.getDay() - weekStartsOn + 7) % 7;
+      return addDays(s, -diff);
+    }
+    // Locale-correct first day of week (US Sunday, most of Europe Monday),
+    // with a Monday fallback for engines without Intl week info.
+    var WEEK_START = 1;
+    try {
+      var loc = new Intl.Locale(navigator.language || 'en');
+      if (loc && loc.weekInfo && typeof loc.weekInfo.firstDay === 'number') WEEK_START = loc.weekInfo.firstDay % 7;
+    } catch (e) { WEEK_START = 1; }
+    var DOW_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    var DOW_FULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    function dowOrder() {
+      var order = [];
+      for (var i = 0; i < 7; i++) order.push(DOW_NAMES[(WEEK_START + i) % 7]);
+      return order;
+    }
+    function calById(id) { return store.calendars.find(function (c) { return c.id === id; }) || store.calendars[0] || { id: '', name: 'Calendar', color: '#6d4aff' }; }
+    function calColor(id) { return calById(id).color || '#6d4aff'; }
+    function visibleEvents() {
+      return store.events.filter(function (ev) { return !hidden[ev.calId]; });
+    }
+    // Events touching a given day. The event end is an EXCLUSIVE instant:
+    // an event ending exactly at local midnight belongs to the PREVIOUS
+    // day only, so the test is "end > dayStart", not ">=" — a one-day
+    // all-day event (start midnight, end next midnight) must paint one
+    // cell, not two.
+    function eventsOn(dayStart, dayEnd) {
+      return visibleEvents().filter(function (ev) { return ev.start < dayEnd && ev.end > dayStart; });
+    }
+    function fmtTime(ms) {
+      var d = new Date(ms);
+      return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    }
+    function fmtDay(ms) {
+      var d = new Date(ms);
+      return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    }
+
+    // ---- render dispatch ----
+    var body = document.getElementById('calBody');
+    function render() {
+      try { localStorage.setItem('calView', state.view); localStorage.setItem('calAnchor', dstr(state.anchor)); } catch (e) { /* session-only */ }
+      document.querySelectorAll('.cal-views button').forEach(function (b) { b.classList.toggle('on', b.dataset.view === state.view); });
+      renderMini();
+      renderCalList();
+      if (state.view === 'month') renderMonth();
+      else if (state.view === 'week') renderWeek(7);
+      else renderWeek(1);
+    }
+
+    // ---- mini calendar ----
+    function renderMini() {
+      var label = document.getElementById('miniLabel');
+      var grid = document.getElementById('miniGrid');
+      var first = new Date(state.anchor.getFullYear(), state.anchor.getMonth(), 1);
+      var gridStart = startOfWeek(first, WEEK_START);
+      label.textContent = first.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+      var html = dowOrder().map(function (d) { return '<span class="cal-mini-dow">' + d + '</span>'; }).join('');
+      var today = dstr(new Date());
+      var sel = dstr(state.anchor);
+      var evDays = {};
+      visibleEvents().forEach(function (ev) {
+        var s = startOfDay(new Date(ev.start));
+        // Same exclusive-end rule as the views: back off 1 ms so an event
+        // ending on a midnight dots only the days it really covers.
+        var e = startOfDay(new Date(Math.max(ev.end - 1, ev.start)));
+        for (var d = s; d <= e; d = addDays(d, 1)) evDays[dstr(d)] = true;
+      });
+      for (var i = 0; i < 42; i++) {
+        var d = addDays(gridStart, i);
+        var ds = dstr(d);
+        html += '<button class="cal-mini-day' + (d.getMonth() !== first.getMonth() ? ' dim' : '') +
+          (ds === today ? ' today' : '') + (ds === sel ? ' sel' : '') + '" data-date="' + ds + '" title="' + ds + '">' +
+          d.getDate() + (evDays[ds] ? '<span class="dot"></span>' : '') + '</button>';
+      }
+      grid.innerHTML = html;
+      grid.querySelectorAll('.cal-mini-day').forEach(function (b) {
+        b.addEventListener('click', function () {
+          state.anchor = parseDate(b.dataset.date);
+          render();
+        });
+      });
+    }
+
+    function shift(dir) {
+      if (state.view === 'month') {
+        state.anchor = new Date(state.anchor.getFullYear(), state.anchor.getMonth() + dir, 1);
+      } else if (state.view === 'week') {
+        state.anchor = addDays(state.anchor, 7 * dir);
+      } else {
+        state.anchor = addDays(state.anchor, dir);
+      }
+      render();
+    }
+
+    // ---- calendar list (visibility toggles + management) ----
+    // A click toggles visibility as before; the pencil that appears on
+    // hover — and right-clicking the row — opens the calendar editor
+    // (rename, recolor, delete), so the user can build their own set of
+    // calendars on top of the three defaults.
+    function renderCalList() {
+      var el = document.getElementById('calList');
+      el.innerHTML = store.calendars.map(function (c) {
+        return '<div class="cal-calrow' + (hidden[c.id] ? ' off' : '') + '" data-id="' + escapeHtml(c.id) + '">' +
+          '<span class="cal-dot" style="background:' + escapeHtml(c.color) + '"></span>' +
+          '<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escapeHtml(c.name) + '</span>' +
+          '<button class="cal-calmenu" data-edit="' + escapeHtml(c.id) + '" title="Edit calendar">&#9998;</button></div>';
+      }).join('');
+      el.querySelectorAll('.cal-calrow').forEach(function (row) {
+        row.addEventListener('click', function (e) {
+          if (e.target.closest('.cal-calmenu')) return; // the pencil opens the editor, not a toggle
+          var id = row.dataset.id;
+          hidden[id] = !hidden[id];
+          if (!hidden[id]) delete hidden[id];
+          try { localStorage.setItem('calHidden', JSON.stringify(Object.keys(hidden))); } catch (e2) { /* session-only */ }
+          render();
+        });
+        row.addEventListener('contextmenu', function (e) {
+          e.preventDefault();
+          openCalendarEditor(row.dataset.id);
+        });
+      });
+      el.querySelectorAll('.cal-calmenu').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          openCalendarEditor(btn.getAttribute('data-edit'));
+        });
+      });
+    }
+
+    // ---- calendar editor (create / rename / recolor / delete) ----
+    // The dialog writes the WHOLE calendar list back through
+    // calendar:saveCalendars: an entry without an id creates a new calendar
+    // (the main process mints the id, so events can never orphan), a change
+    // to name/color edits in place, and removing an entry deletes the
+    // calendar — its events fold into the first surviving one (main.js
+    // does the folding; nothing is lost). The last calendar cannot be
+    // deleted: the planner needs at least one target.
+    var CAL_COLORS = ['#6d4aff', '#1a73e8', '#188038', '#d93025', '#f9ab00', '#ea4aaa'];
+    var calEditBackdrop = document.getElementById('calEditBackdrop');
+    var calEditCtx = null; // null = create; { id } = edit
+    var calEditColor = CAL_COLORS[0];
+    function openCalendarEditor(id) {
+      var existing = id ? store.calendars.find(function (c) { return c.id === id; }) : null;
+      if (id && !existing) return;
+      calEditCtx = existing ? { id: existing.id } : null;
+      calEditColor = existing ? (existing.color || CAL_COLORS[0]) : CAL_COLORS[store.calendars.length % CAL_COLORS.length];
+      document.getElementById('calEditTitle').textContent = existing ? 'Edit calendar' : 'New calendar';
+      document.getElementById('calEditName').value = existing ? (existing.name === existing.id ? '' : (existing.name || '')) : '';
+      var sw = document.getElementById('calEditColors');
+      sw.innerHTML = CAL_COLORS.map(function (c) {
+        return '<button class="cal-swatch' + (c === calEditColor ? ' on' : '') + '" data-color="' + c + '" style="background:' + c + '" aria-label="Color ' + c + '"></button>';
+      }).join('');
+      sw.querySelectorAll('.cal-swatch').forEach(function (b) {
+        b.addEventListener('click', function () {
+          calEditColor = b.getAttribute('data-color');
+          sw.querySelectorAll('.cal-swatch').forEach(function (x) { x.classList.toggle('on', x === b); });
+        });
+      });
+      var del = document.getElementById('calEditDelete');
+      del.style.display = existing ? '' : 'none';
+      if (existing) {
+        var n = store.events.filter(function (ev) { return ev.calId === existing.id; }).length;
+        del.textContent = 'Delete calendar';
+        del.title = n ? ('Its ' + n + ' event' + (n === 1 ? '' : 's') + ' will move to ' + (store.calendars.find(function (c) { return c.id !== existing.id; }) || { name: 'the first calendar' }).name) : '';
+      }
+      calEditBackdrop.style.display = 'flex';
+      document.getElementById('calEditName').focus();
+    }
+    function closeCalendarEditor() { calEditBackdrop.style.display = 'none'; calEditCtx = null; }
+    function saveCalendarEditor() {
+      var name = document.getElementById('calEditName').value.trim() || (calEditCtx ? '' : 'New calendar');
+      var list = store.calendars.map(function (c) {
+        return (calEditCtx && c.id === calEditCtx.id) ? { id: c.id, name: name || c.name, color: calEditColor } : { id: c.id, name: c.name, color: c.color };
+      });
+      if (!calEditCtx) list.push({ name: name, color: calEditColor });
+      API.saveCalendars(list).then(function (res) {
+        if (res && res.ok === false) { showToast('The planner needs at least one calendar'); return; }
+        closeCalendarEditor();
+        refresh();
+      }).catch(function () { showToast('Could not save the calendar'); });
+    }
+    function deleteCalendarFromEditor() {
+      if (!calEditCtx) return;
+      if (store.calendars.length <= 1) { showToast('The planner needs at least one calendar'); return; }
+      var cur = store.calendars.find(function (c) { return c.id === calEditCtx.id; });
+      if (!cur) { closeCalendarEditor(); return; }
+      var n = store.events.filter(function (ev) { return ev.calId === cur.id; }).length;
+      var target = store.calendars.find(function (c) { return c.id !== cur.id; });
+      var msg = n
+        ? ('Delete "' + cur.name + '"? Its ' + n + ' event' + (n === 1 ? '' : 's') + ' will move to "' + (target ? target.name : 'the first calendar') + '".')
+        : ('Delete the calendar "' + cur.name + '"?');
+      if (!window.confirm(msg)) return;
+      var list = store.calendars.filter(function (c) { return c.id !== calEditCtx.id; }).map(function (c) { return { id: c.id, name: c.name, color: c.color }; });
+      API.saveCalendars(list).then(function (res) {
+        if (res && res.ok === false) { showToast('The planner needs at least one calendar'); return; }
+        closeCalendarEditor();
+        refresh();
+      }).catch(function () { showToast('Could not delete the calendar'); });
+    }
+    document.getElementById('calAddBtn').addEventListener('click', function () { openCalendarEditor(null); });
+    document.getElementById('calEditCancel').addEventListener('click', closeCalendarEditor);
+    document.getElementById('calEditSave').addEventListener('click', saveCalendarEditor);
+    document.getElementById('calEditDelete').addEventListener('click', deleteCalendarFromEditor);
+    calEditBackdrop.addEventListener('mousedown', function (e) { if (e.target === calEditBackdrop) closeCalendarEditor(); });
+    document.getElementById('calEditName').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); saveCalendarEditor(); }
+      if (e.key === 'Escape') closeCalendarEditor();
+    });
+
+    // ---- import / export ----
+    // The whole planner (calendars + events) as one .json file, through the
+    // same native save/open dialogs the Bookmarks and History pages use —
+    // the page can never name a path itself. Imports merge: calendars are
+    // matched by name and events dedupe, so re-importing a file never
+    // doubles anything and nothing already saved is overwritten.
+    document.getElementById('calExportBtn').addEventListener('click', function () {
+      API.exportData('calendar').then(function (res) {
+        if (res && res.ok) showToast('Exported ' + res.count + ' event' + (res.count === 1 ? '' : 's') + ' to ' + basename(res.path));
+        else if (res && res.canceled) { /* the user closed the dialog */ }
+        else showToast((res && res.error) || 'Export failed');
+      }).catch(function () { showToast('Export failed'); });
+    });
+    document.getElementById('calImportBtn').addEventListener('click', function () {
+      API.importData('calendar').then(function (res) {
+        if (res && res.ok) showToast('Imported ' + res.imported + ' event' + (res.imported === 1 ? '' : 's') + (res.skipped ? (', skipped ' + res.skipped) : ''));
+        else if (res && res.canceled) { /* the user closed the dialog */ }
+        else showToast((res && res.error) || 'Import failed');
+      }).catch(function () { showToast('Import failed'); });
+    });
+
+    // ---- month view ----
+    function chipHtml(ev) {
+      var allDay = ev.allDay === true;
+      var c = calColor(ev.calId);
+      var time = allDay ? '' : fmtTime(ev.start);
+      return '<div class="cal-chip' + (allDay ? ' allday' : '') + '" draggable="true" data-ev="' + escapeHtml(ev.id) + '" style="border-left-color:' + c + (allDay ? '' : ';background:color-mix(in srgb, ' + c + ' 15%, transparent)') + '" title="' + escapeHtml(ev.title || '(no title)') + (allDay ? ' \u00b7 all day' : ' \u00b7 ' + fmtTime(ev.start) + (ev.end - ev.start > 60 * 1000 ? ' \u2013 ' + fmtTime(ev.end) : '')) + '">' +
+        '<span class="t">' + time + '</span><span class="l">' + escapeHtml(ev.title || '(no title)') + '</span></div>';
+    }
+
+    function renderMonth() {
+      var first = new Date(state.anchor.getFullYear(), state.anchor.getMonth(), 1);
+      var gridStart = startOfWeek(first, WEEK_START);
+      var today = dstr(new Date());
+      var dow = dowOrder();
+      var html = '<div class="cal-mv"><div class="cal-mv-dow">' + dow.map(function (d) { return '<span>' + d + '</span>'; }).join('') + '</div><div class="cal-mv-grid" id="mvGrid">';
+      for (var i = 0; i < 42; i++) {
+        var d = addDays(gridStart, i);
+        var ds = dstr(d);
+        var dayStart = d.getTime();
+        var dayEnd = addDays(d, 1).getTime();
+        var evs = eventsOn(dayStart, dayEnd);
+        html += '<div class="cal-cell' + (d.getMonth() !== first.getMonth() ? ' other' : '') + (ds === today ? ' today' : '') + '" data-date="' + ds + '">' +
+          '<span class="cal-num">' + d.getDate() + '</span>';
+        evs.sort(function (a, b) { return (a.allDay === b.allDay) ? (a.start - b.start) : ((a.allDay ? 0 : 1) - (b.allDay ? 0 : 1)); });
+        var max = 3;
+        evs.slice(0, max).forEach(function (ev) { html += chipHtml(ev); });
+        if (evs.length > max) html += '<div class="cal-more" data-date="' + ds + '">+' + (evs.length - max) + ' more</div>';
+        html += '</div>';
+      }
+      html += '</div></div>';
+      body.innerHTML = html;
+      wireChips();
+      wireMonthGrid();
+      document.getElementById('rangeLabel').textContent = first.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    }
+
+    function wireMonthGrid() {
+      body.querySelectorAll('.cal-cell').forEach(function (cell) {
+        var ds = cell.dataset.date;
+        cell.addEventListener('click', function (e) {
+          if (e.target.closest('.cal-chip') || e.target.closest('.cal-more')) return;
+          openDialog(null, parseDate(ds), 9 * 60, 10 * 60, false);
+        });
+        cell.addEventListener('dragover', function (e) {
+          if (!draggingEvent) return;
+          e.preventDefault();
+          cell.classList.add('dropok');
+        });
+        cell.addEventListener('dragleave', function () { cell.classList.remove('dropok'); });
+        cell.addEventListener('drop', function (e) {
+          if (!draggingEvent) return;
+          e.preventDefault();
+          cell.classList.remove('dropok');
+          var ev = store.events.find(function (x) { return x.id === draggingEvent; });
+          draggingEvent = null;
+          if (!ev) return;
+          var day = parseDate(ds);
+          var dur = ev.end - ev.start;
+          var sOld = new Date(ev.start);
+          var ns = new Date(day.getFullYear(), day.getMonth(), day.getDate(), sOld.getHours(), sOld.getMinutes()).getTime();
+          saveEvent({ id: ev.id, calId: ev.calId, title: ev.title, allDay: ev.allDay, start: ns, end: ns + dur, location: ev.location, notes: ev.notes });
+        });
+      });
+      body.querySelectorAll('.cal-more').forEach(function (m) {
+        m.addEventListener('click', function (e) {
+          e.stopPropagation();
+          state.view = 'day';
+          state.anchor = parseDate(m.dataset.date);
+          render();
+        });
+      });
+    }
+
+    // ---- week / day view ----
+    var HOUR_H = 48;
+    function renderWeek(nDays) {
+      var dow = dowOrder();
+      var today = dstr(new Date());
+      var rangeStart = state.view === 'week' ? startOfWeek(state.anchor, WEEK_START) : startOfDay(state.anchor);
+      var days = [];
+      for (var i = 0; i < nDays; i++) days.push(addDays(rangeStart, i));
+      var lastDay = addDays(days[days.length - 1], 1);
+      var head = '<div class="cal-gutter"></div>';
+      days.forEach(function (d) {
+        var ds = dstr(d);
+        head += '<div class="cal-wv-dayhead' + (ds === today ? ' today' : '') + '" data-date="' + ds + '">' +
+          '<div class="dw">' + DOW_FULL[d.getDay()] + '</div><div class="dn">' + d.getDate() + '</div></div>';
+      });
+      var allDayCells = days.map(function (d) {
+        var evs = eventsOn(d.getTime(), addDays(d, 1).getTime()).filter(function (ev) { return ev.allDay === true; });
+        return '<div class="cal-ad-cell" data-date="' + dstr(d) + '">' + evs.map(function (ev) { return chipHtml(ev); }).join('') + '</div>';
+      }).join('');
+      var gut = '';
+      for (var h = 0; h < 24; h++) {
+        var hh = (h % 12) || 12;
+        gut += '<span>' + (h === 0 ? '' : hh + (h < 12 ? ' AM' : ' PM')) + '</span>';
+      }
+      var cols = days.map(function (d) {
+        var ds = dstr(d);
+        var lines = '';
+        for (var h2 = 1; h2 < 24; h2++) lines += '<div class="hourline" style="top:' + (h2 * HOUR_H) + 'px"></div>';
+        return '<div class="cal-wv-col' + (ds === today ? ' today-col' : '') + '" data-date="' + ds + '">' + lines + '</div>';
+      }).join('');
+      body.innerHTML =
+        '<div class="cal-wv">' +
+          '<div class="cal-wv-head">' + head + '</div>' +
+          '<div class="cal-wv-allday"><div class="cal-gutter">All day</div>' + allDayCells + '</div>' +
+          '<div class="cal-wv-scroll" id="wvScroll">' +
+            '<div class="cal-wv-times" style="height:' + (24 * HOUR_H) + 'px">' +
+              '<div class="cal-wv-gutter">' + gut + '</div>' +
+              '<div class="cal-wv-canvas" id="wvCanvas">' + cols + '</div>' +
+            '</div>' +
+            '<div class="cal-nowline" id="nowLine" style="display:none"></div>' +
+          '</div>' +
+        '</div>';
+      // Timed events: lane-packed per column so overlaps sit side by side.
+      days.forEach(function (d, di) {
+        var col = body.querySelectorAll('.cal-wv-col')[di];
+        if (!col) return;
+        var dayStart = d.getTime(), dayEnd = addDays(d, 1).getTime();
+        var evs = eventsOn(dayStart, dayEnd).filter(function (ev) { return ev.allDay !== true; });
+        evs.sort(function (a, b) { return a.start - b.start || (b.end - b.start) - (a.end - a.start); });
+        // Simple lane packing: assign each event the first lane where it
+        // does not overlap the lane's last end; lane width splits evenly.
+        var lanes = []; // [{ until }] per lane
+        var placed = evs.map(function (ev) {
+          var lane = -1;
+          for (var li = 0; li < lanes.length; li++) {
+            if (Math.min(ev.end, dayEnd) > lanes[li].until) { lane = li; break; }
+          }
+          if (lane === -1) { lanes.push({ until: 0 }); lane = lanes.length - 1; }
+          lanes[lane].until = Math.max(lanes[lane].until, Math.min(ev.end, dayEnd));
+          return { ev: ev, lane: lane };
+        });
+        var laneCount = Math.max(1, lanes.length);
+        placed.forEach(function (p) {
+          var ev = p.ev;
+          var top = Math.max(0, Math.floor((ev.start - dayStart) / 60000) / 60 * HOUR_H);
+          var bottomRaw = Math.ceil((Math.min(ev.end, dayEnd) - dayStart) / 60000) / 60 * HOUR_H;
+          var height = Math.max(20, bottomRaw - top - 1);
+          var widthPct = 100 / laneCount;
+          var leftPct = widthPct * p.lane;
+          var c = calColor(ev.calId);
+          var el = document.createElement('div');
+          el.className = 'cal-ev';
+          el.draggable = true;
+          el.dataset.ev = ev.id;
+          el.style.top = top + 'px';
+          el.style.height = height + 'px';
+          el.style.left = 'calc(' + leftPct + '% + 2px)';
+          el.style.width = 'calc(' + widthPct + '% - 5px)';
+          el.style.borderLeftColor = c;
+          el.style.background = 'color-mix(in srgb, ' + c + ' 16%, var(--bg))';
+          el.title = (ev.title || '(no title)') + ' · ' + fmtTime(ev.start) + ' – ' + fmtTime(ev.end);
+          el.innerHTML = '<div class="el">' + escapeHtml(ev.title || '(no title)') + '</div>' +
+            '<div class="et">' + fmtTime(ev.start) + (ev.end - ev.start > 60 * 1000 ? ' – ' + fmtTime(ev.end) : '') + '</div>';
+          col.appendChild(el);
+        });
+      });
+      wireChips();
+      wireWeekGrid();
+      updateNowLine();
+      document.getElementById('rangeLabel').textContent = nDays === 1
+        ? days[0].toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })
+        : days[0].toLocaleDateString('en-US', { month: 'long', day: 'numeric' }) + ' – ' + days[days.length - 1].toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+      // Scroll to a sensible hour (7 AM, or 90 min before now when today).
+      var sc = document.getElementById('wvScroll');
+      if (sc) {
+        var initTop = 7 * HOUR_H;
+        if (days.some(function (d) { return dstr(d) === today; })) {
+          var now = new Date();
+          initTop = Math.max(0, (now.getHours() * 60 + now.getMinutes()) / 60 * HOUR_H - 90);
+        }
+        sc.scrollTop = Math.min(initTop, 24 * HOUR_H - sc.clientHeight);
+      }
+    }
+
+    function wireWeekGrid() {
+      body.querySelectorAll('.cal-wv-dayhead').forEach(function (h) {
+        h.addEventListener('click', function () {
+          state.view = 'day';
+          state.anchor = parseDate(h.dataset.date);
+          render();
+        });
+      });
+      body.querySelectorAll('.cal-wv-col').forEach(function (col) {
+        col.addEventListener('click', function (e) {
+          if (e.target.closest('.cal-ev')) return;
+          var r = col.getBoundingClientRect();
+          var minutes = Math.floor(Math.max(0, e.clientY - r.top) / HOUR_H * 60 / 30) * 30;
+          minutes = Math.min(23 * 60 + 30, Math.max(0, minutes));
+          var day = parseDate(col.dataset.date);
+          var dur = 60;
+          openDialog(null, day, minutes, minutes + dur, false);
+        });
+        col.addEventListener('dragover', function (e) {
+          if (!draggingEvent) return;
+          e.preventDefault();
+        });
+        col.addEventListener('drop', function (e) {
+          if (!draggingEvent) return;
+          e.preventDefault();
+          var ev = store.events.find(function (x) { return x.id === draggingEvent; });
+          draggingEvent = null;
+          if (!ev) return;
+          var r = col.getBoundingClientRect();
+          var minutes = Math.floor(Math.max(0, e.clientY - r.top) / HOUR_H * 60 / 15) * 15;
+          var day = parseDate(col.dataset.date);
+          var dur = ev.end - ev.start;
+          var ns = new Date(day.getFullYear(), day.getMonth(), day.getDate()).getTime() + minutes * 60000;
+          saveEvent({ id: ev.id, calId: ev.calId, title: ev.title, allDay: false, start: ns, end: ns + dur, location: ev.location, notes: ev.notes });
+        });
+      });
+      body.querySelectorAll('.cal-ad-cell').forEach(function (cell) {
+        cell.addEventListener('click', function (e) {
+          if (e.target.closest('.cal-chip')) return;
+          openDialog(null, parseDate(cell.dataset.date), 0, 24 * 60, true);
+        });
+      });
+    }
+
+    // Current-time indicator in week/day views. The line is positioned
+    // relative to the SCROLL container (its offsetParent-style anchor), so
+    // the per-minute update is one style write — nothing else re-renders.
+    function updateNowLine() {
+      var line = document.getElementById('nowLine');
+      var canvas = document.getElementById('wvCanvas');
+      var scrollEl = document.getElementById('wvScroll');
+      if (!line || !canvas || !scrollEl) return;
+      var now = new Date();
+      var ds = dstr(now);
+      var col = canvas.querySelector('.cal-wv-col[data-date="' + ds + '"]');
+      if (!col) { line.style.display = 'none'; return; }
+      var scRect = scrollEl.getBoundingClientRect();
+      var canvasRect = canvas.getBoundingClientRect();
+      var colRect = col.getBoundingClientRect();
+      var mins = now.getHours() * 60 + now.getMinutes();
+      line.style.display = 'block';
+      line.style.top = (canvasRect.top - scRect.top + mins / 60 * HOUR_H) + 'px';
+      line.style.left = (colRect.left - scRect.left) + 'px';
+      line.style.right = Math.max(0, scRect.right - colRect.right) + 'px';
+    }
+    setInterval(function () { updateNowLine(); }, 60 * 1000);
+
+    // ---- chip wiring (edit + month drag + right-click menu) ----
+    var draggingEvent = null;
+    function wireChips() {
+      body.querySelectorAll('.cal-chip, .cal-ev').forEach(function (chip) {
+        var id = chip.dataset.ev;
+        chip.addEventListener('click', function (e) {
+          e.stopPropagation();
+          var ev = store.events.find(function (x) { return x.id === id; });
+          if (ev) openDialog(ev);
+        });
+        chip.addEventListener('contextmenu', function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          openEventCtx(e.clientX, e.clientY, id);
+        });
+        chip.addEventListener('dragstart', function (e) {
+          draggingEvent = id;
+          chip.style.opacity = '.5';
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'move';
+            try { e.dataTransfer.setData('text/plain', 'cal-event:' + id); } catch (err) { /* cosmetic */ }
+          }
+        });
+        chip.addEventListener('dragend', function () {
+          chip.style.opacity = '';
+          draggingEvent = null;
+        });
+      });
+    }
+
+    // ---- event context menu ----
+    // Right-click an event chip anywhere (month, week or day view) and the
+    // menu offers Edit, Duplicate and Delete directly — deleting used to be
+    // reachable only through the edit dialog, which read as "I cannot
+    // delete an event" to anyone who tried the right-click first.
+    var calCtx = document.getElementById('calCtx');
+    var calCtxEv = '';
+    function closeCalCtx() { calCtx.style.display = 'none'; calCtxEv = ''; }
+    function openEventCtx(x, y, evId) {
+      var ev = store.events.find(function (c) { return c.id === evId; });
+      if (!ev) return;
+      calCtxEv = evId;
+      calCtx.innerHTML =
+        '<div class="cal-ctx-head">' + escapeHtml(ev.title || '(no title)') + '</div>' +
+        '<div class="cal-ctx-item" data-act="edit">Edit event...</div>' +
+        '<div class="cal-ctx-item" data-act="duplicate">Duplicate</div>' +
+        '<div class="cal-ctx-sep"></div>' +
+        '<div class="cal-ctx-item danger" data-act="delete">Delete event</div>';
+      calCtx.querySelectorAll('.cal-ctx-item').forEach(function (item) {
+        item.addEventListener('click', function () {
+          var act = item.getAttribute('data-act');
+          var id = calCtxEv;
+          closeCalCtx();
+          var cur = store.events.find(function (c) { return c.id === id; });
+          if (!cur) return;
+          if (act === 'edit') openDialog(cur);
+          else if (act === 'delete') API.deleteCalendarEvent(id).then(function () { refresh(); });
+          else if (act === 'duplicate') {
+            saveEvent({
+              calId: cur.calId, title: cur.title, allDay: cur.allDay,
+              start: cur.start, end: cur.end, location: cur.location, notes: cur.notes
+            });
+          }
+        });
+      });
+      calCtx.style.display = 'block';
+      var r = calCtx.getBoundingClientRect();
+      calCtx.style.left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8)) + 'px';
+      calCtx.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + 'px';
+    }
+    document.addEventListener('mousedown', function (e) {
+      if (calCtx.style.display === 'block' && !calCtx.contains(e.target)) closeCalCtx();
+    });
+    window.addEventListener('blur', closeCalCtx);
+
+    // ---- event dialog ----
+    var backdrop = document.getElementById('calBackdrop');
+    var dlg = { id: null, calId: null };
+    function calRadioRow(selectedId) {
+      return store.calendars.map(function (c) {
+        return '<button class="cal-colpick' + (c.id === selectedId ? ' on' : '') + '" data-id="' + escapeHtml(c.id) + '">' +
+          '<i style="background:' + escapeHtml(c.color) + '"></i>' + escapeHtml(c.name) + '</button>';
+      }).join('');
+    }
+    function openDialog(ev, day, startMin, endMin, allDay) {
+      dlg.id = ev ? ev.id : null;
+      dlg.calId = ev ? ev.calId : (store.calendars[0] ? store.calendars[0].id : '');
+      var d = day || state.anchor;
+      var sd = ev ? new Date(ev.start) : (allDay ? startOfDay(d) : new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor((startMin || 540) / 60), (startMin || 540) % 60));
+      var ed = ev ? new Date(ev.end) : (allDay ? addDays(startOfDay(d), 1) : new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor((endMin || 600) / 60), (endMin || 600) % 60));
+      document.getElementById('calDlgTitle').textContent = ev ? 'Edit event' : 'New event';
+      document.getElementById('dlgTitle').value = ev ? (ev.title || '') : '';
+      document.getElementById('dlgCals').innerHTML = calRadioRow(dlg.calId);
+      document.querySelectorAll('#dlgCals .cal-colpick').forEach(function (b) {
+        b.addEventListener('click', function () {
+          dlg.calId = b.dataset.id;
+          document.querySelectorAll('#dlgCals .cal-colpick').forEach(function (x) { x.classList.toggle('on', x === b); });
+        });
+      });
+      var ad = ev ? ev.allDay === true : !!allDay;
+      document.getElementById('dlgAllDay').classList.toggle('on', ad);
+      document.getElementById('dlgStartD').value = dstr(sd);
+      document.getElementById('dlgEndD').value = dstr(ad ? new Date(ed.getTime() - 1) : ed);
+      document.getElementById('dlgStartT').value = ad ? '' : tstr(sd);
+      document.getElementById('dlgEndT').value = ad ? '' : tstr(ed);
+      document.getElementById('dlgStartTimeWrap').style.display = ad ? 'none' : '';
+      document.getElementById('dlgEndTimeWrap').style.display = ad ? 'none' : '';
+      document.getElementById('dlgLoc').value = ev ? (ev.location || '') : '';
+      document.getElementById('dlgNotes').value = ev ? (ev.notes || '') : '';
+      document.getElementById('dlgDelete').style.display = ev ? '' : 'none';
+      backdrop.style.display = 'flex';
+      document.getElementById('dlgTitle').focus();
+    }
+    function closeDialog() { backdrop.style.display = 'none'; dlg.id = null; }
+    function readDialog() {
+      var ad = document.getElementById('dlgAllDay').classList.contains('on');
+      var sd = parseDate(document.getElementById('dlgStartD').value || dstr(state.anchor));
+      var edRaw = parseDate(document.getElementById('dlgEndD').value || document.getElementById('dlgStartD').value || dstr(state.anchor));
+      var start, end;
+      if (ad) {
+        start = sd.getTime();
+        end = addDays(edRaw, 1).getTime(); // all-day ends at local midnight of the following day
+      } else {
+        var st = (document.getElementById('dlgStartT').value || '09:00').split(':');
+        var et = (document.getElementById('dlgEndT').value || '10:00').split(':');
+        start = new Date(sd.getFullYear(), sd.getMonth(), sd.getDate(), +st[0] || 0, +st[1] || 0).getTime();
+        end = new Date(edRaw.getFullYear(), edRaw.getMonth(), edRaw.getDate(), +et[0] || 0, +et[1] || 0).getTime();
+        if (end <= start) end = start + 60 * 60000;
+      }
+      return {
+        id: dlg.id || undefined,
+        calId: dlg.calId,
+        title: document.getElementById('dlgTitle').value.trim() || 'Untitled event',
+        allDay: ad,
+        start: start,
+        end: end,
+        location: document.getElementById('dlgLoc').value.trim(),
+        notes: document.getElementById('dlgNotes').value
+      };
+    }
+    function saveEvent(payload) {
+      return API.saveCalendarEvent(payload).then(function () { refresh(); });
+    }
+    document.getElementById('dlgAllDay').addEventListener('click', function () {
+      this.classList.toggle('on');
+      var on = this.classList.contains('on');
+      document.getElementById('dlgStartTimeWrap').style.display = on ? 'none' : '';
+      document.getElementById('dlgEndTimeWrap').style.display = on ? 'none' : '';
+      document.getElementById('dlgStartT').value = on ? '' : '09:00';
+      document.getElementById('dlgEndT').value = on ? '' : '10:00';
+    });
+    document.getElementById('dlgSave').addEventListener('click', function () {
+      var p = readDialog();
+      closeDialog();
+      saveEvent(p);
+    });
+    document.getElementById('dlgCancel').addEventListener('click', closeDialog);
+    document.getElementById('dlgDelete').addEventListener('click', function () {
+      if (!dlg.id) return;
+      var id = dlg.id;
+      closeDialog();
+      API.deleteCalendarEvent(id).then(function () { refresh(); });
+    });
+    backdrop.addEventListener('mousedown', function (e) { if (e.target === backdrop) closeDialog(); });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { closeDialog(); closeCalCtx(); if (calEditCtx || calEditBackdrop.style.display === 'flex') closeCalendarEditor(); return; }
+      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) return;
+      if (e.key === 't' || e.key === 'T') { goToday(); }
+      else if (e.key === 'd' || e.key === 'D') { state.view = 'day'; render(); }
+      else if (e.key === 'w' || e.key === 'W') { state.view = 'week'; render(); }
+      else if (e.key === 'm' || e.key === 'M') { state.view = 'month'; render(); }
+      else if (e.key === 'ArrowLeft') shift(-1);
+      else if (e.key === 'ArrowRight') shift(1);
+    });
+
+    // ---- toolbar ----
+    function goToday() {
+      state.anchor = new Date();
+      render();
+    }
+    document.getElementById('miniPrev').addEventListener('click', function () { shift(-1); });
+    document.getElementById('miniNext').addEventListener('click', function () { shift(1); });
+    document.getElementById('todayBtn').addEventListener('click', goToday);
+    document.getElementById('prevBtn').addEventListener('click', function () { shift(-1); });
+    document.getElementById('nextBtn').addEventListener('click', function () { shift(1); });
+    document.querySelectorAll('.cal-views button').forEach(function (b) {
+      b.addEventListener('click', function () { state.view = b.dataset.view; render(); });
+    });
+    document.getElementById('calNewBtn').addEventListener('click', function () {
+      openDialog(null, state.anchor, 9 * 60, 10 * 60, false);
+    });
+
+    // ---- boot + auto-sync ----
+    function refresh() {
+      return API.getCalendar().then(function (data) {
+        if (data && Array.isArray(data.calendars) && Array.isArray(data.events)) {
+          store = data;
+          if (!store.calendars.some(function (c) { return c.id === dlg.calId; }) && store.calendars.length) {
+            dlg.calId = store.calendars[0].id;
+          }
+        }
+        render();
+      });
+    }
+    onStoreSync('calendar', refresh);
+    refresh();
+  `;
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Calendar — Daybreak</title>
+<style>${BASE_STYLE}</style>
+</head>
+<body>
+${body}
+<div id="toast"></div>
+<script>${SCRIPT_COMMON}
+${THEME_INIT}
+${script}</script>
+</body>
+</html>`;
+}
+
 // Small self-contained tools bundled into Daybreak, reachable from the new
 // tab page and the Apps hub. Add an entry here (and its route in main.js's
 // protocol.handle) for anything added later — nothing else needs to change.
 const APPS = [
+  {
+    id: 'notes',
+    name: 'Notes',
+    mark: 'N',
+    description: 'A full writing app: rich text like a word processor, Markdown shortcuts, and real math formulas. Autosaved on this device.',
+    url: 'daybreak://notes'
+  },
+  {
+    id: 'calendar',
+    name: 'Calendar',
+    mark: '31',
+    description: 'A local planner in the Proton Calendar shape: month, week and day views, colored calendars, drag-to-move events. Everything stays on this device.',
+    url: 'daybreak://calendar'
+  },
   {
     id: 'authenticator',
     name: 'Authenticator',
@@ -4320,7 +8284,9 @@ function clipboardPage() {
       var d = new Date(ts);
       var today = new Date();
       var sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
-      return sameDay ? d.toLocaleTimeString() : d.toLocaleString();
+      return sameDay
+        ? d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+        : d.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
     }
     function copyRow(id) {
       window.internalAPI.copyClipboardItem(id).then(function (res) {
@@ -4935,4 +8901,4 @@ function errorPage(params) {
   return panelShell({ title: 'Error', active: '', body: body, script: script });
 }
 
-module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, adblockPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, appsPage, performancePage, errorPage, APPS };
+module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, adblockPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, appsPage, performancePage, notesPage, calendarPage, errorPage, APPS };
