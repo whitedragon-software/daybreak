@@ -28,22 +28,22 @@ about) served from a genuine registered `daybreak://` protocol, and private
   export/import actions, the New Tab tile preferences
   (hide/restore/reorder) and the store-change notices that drive the
   internal pages' auto-sync, back from and to the main process
-- `pages.js` — HTML generators for the internal pages: new tab (with the
-  Weather and Recently visited widgets), bookmarks, history, downloads,
+- `pages.js` — HTML generators for the internal pages and apps: new tab (the Vivaldi-style widget board — Weather, Recently visited, Recent notes, Clipboard history and Frequently visited widgets), bookmarks, history, downloads,
   ad blocker, passwords, clipboard history, settings, about, apps, notes,
-  calendar, performance, view source, error pages
+  calendar, weather, performance, view source, error pages
 - `index.html` — the overlay UI itself: tab strip (with tab groups),
   address bar (page-info button, downloads tray button, ad-block shield),
   bookmarks bar, menus, find bar
 - `2FA.html` — a self-contained bundled app (local TOTP authenticator),
   served as-is at `daybreak://2FA`; an entry in the Apps hub
-- `node_modules/katex/` — the KaTeX distribution bundled with the app; its
-  stylesheet, script and fonts are served to the Notes app through the
-  whitelisted `daybreak://katex` route and included in the installers
-- `node_modules/marked/` and `node_modules/github-markdown-css/` — the
-  GFM parser and GitHub's own markdown stylesheet, bundled for the Notes
-  app's GitHub-style rendering and served through the whitelisted
-  `daybreak://vendor` route
+- `vendor/` — the Notes app's third-party renderer, packed into ONE
+  self-contained file: `notes-render.js` — KaTeX (formulas) + `marked` (the
+  GFM parser) as plain scripts, plus a style injector that appends GitHub's
+  own markdown stylesheets (light and dark) and the KaTeX stylesheet with
+  its 20 woff2 fonts inlined as data URIs to whatever document loads it.
+  Served through the whitelisted `daybreak://vendor` route and included in
+  the installers; the libraries it was built from are pinned in
+  `package.json` devDependencies
 - `CHANGELOG.md` — version history
 
 ---
@@ -212,10 +212,19 @@ bookmark list on the right, like a desktop bookmark manager:
   bookmarked site renaming itself — re-renders the rail and the list
   without a manual reload.
 
-### New Tab widgets: Weather and Recently visited
+### New Tab widgets: Time, Weather, Recently visited, Recent notes, Clipboard history
 
-Under the search bar, the New Tab page carries two widget cards side by
-side (stacked on narrow windows):
+Under the search bar, the New Tab page carries a dashboard of widget
+cards (arranged by the user — see the widget board section below):
+
+**Time.** The board's first card is a compact desk clock in the Vivaldi
+shape: a small analog face (four main ticks, an accent second hand)
+beside a digital `H:MM AM/PM` readout with the short date, and — when
+the Time app has world clocks saved — up to four of those cities with
+their live times underneath. It reads the same configuration the Time
+app edits, so a clock added in either place appears in both. The tick
+runs once a second but only does work while the page is visible and the
+card is on the board; a hidden New Tab costs nothing.
 
 **Weather.** The card detects the user's location automatically on first
 open — IP geolocation (city precision, no permission prompt) feeds the
@@ -240,22 +249,52 @@ list". Rows **drag to reorder**; the manual order and removals persist in
 the page again brings it back (which is the point of the widget). The
 list refreshes itself through the same store auto-sync the tiles use.
 
+**Recent notes.** The Notes app's document list, newest first (up to six
+documents, title + how long ago it was edited). Clicking a row deep-links
+into the app — `daybreak://notes?doc=<id>` opens exactly that document —
+and an "Open Notes" link sits at the card's foot. The list re-renders
+itself from the store broadcast the moment a note is saved or deleted
+anywhere; the widget holds no state of its own, so a sync is one IPC read.
+
+**Clipboard history.** The newest entries of the Clipboard history store
+(main.js watches the system clipboard; the same store the Clipboard
+history app serves — see below), each rendered as its raw text (clamped
+to two lines) with a relative timestamp. **Clicking an entry puts it back
+on the clipboard** ("Copied — paste it anywhere"); every new copy lands
+in the widget live through the store broadcast. Nothing is polled by the
+widget itself — the one always-running clipboard watcher is the main
+process's, shared with the app page.
+
 ### Frequently visited tiles
 
 The New Tab page is a widget board in the Vivaldi shape: the search bar on
 top, and below it a grid of widget cards — **Weather**, **Recently
-visited** and **Frequently visited** (see the section above and below) —
-that the user arranges. Every card is a first-class widget:
+visited**, **Recent notes**, **Clipboard history** and **Frequently
+visited** (see the section above and below) — that the user arranges.
+Every card is a first-class widget:
 
 - **Drag to rearrange** — grab a card's header (the dotted handle in front
   of the title) and the whole card reorders live among the others; the
-  layout persists in `localStorage` (`nbWidgetOrder`).
+  layout persists in `localStorage` (`nbWidgetOrder`). The board is a
+  **four-column grid** on wide windows, so two half-width widgets genuinely
+  share a row and dropping one next to another packs them side by side —
+  the drop target is read by the pointer's side of the hovered card
+  (left/right within the same row, above/below across rows), which is what
+  makes same-row insertion exact. Narrow windows collapse the grid to two
+  columns and then one.
+- **Half or full width, per widget** — the arrows button on each card's
+  header flips it between **half** (spanning half the board, the default
+  for every widget — a card never fills the whole row just because it
+  exists) and **full** (spanning the entire board). Sizes persist in
+  `localStorage` (`nbWidgetSizes`) and ride along when the card is moved,
+  so a resized widget stays resized wherever it is dragged.
 - **Remove** — the × at a card's right edge (appears on hover) takes the
   widget off the board. Removing is non-destructive: the widget's DOM and
   state are kept (hidden, not destroyed), so its data and wiring survive.
 - **Add widget** — the dashed pill under the grid lists every removed
-  widget; picking one puts it back at the end of the board, and a restored
-  Weather widget refreshes its data instead of showing a stale card.
+  widget; picking one puts it back at the end of the board, and restored
+  widgets (Weather, Recent notes, Clipboard history) refresh their data
+  instead of showing a stale card.
 - While a widget is being dragged, rows/tiles inside other widgets are not
   disturbed — row, tile and whole-card drags are tracked separately, so a
   board drag can never reorder someone's tiles.
@@ -297,7 +336,7 @@ place.
 
 ### Why the overlay doesn't cover the whole window
 
-An earlier version tried making the overlay cover the entire window with
+An earlier build tried making the overlay cover the entire window with
 a transparent background, using `setIgnoreMouseEvents` to pass clicks
 through to the tab underneath wherever the overlay wasn't drawing actual
 UI. `WebContentsView` has no such method — only `BrowserWindow` does — so
@@ -334,7 +373,7 @@ mechanism available to build a custom set of edge/corner handles.
 
 `daybreak://` is registered as a real, privileged scheme (`newtab`,
 `bookmarks`, `history`, `downloads`, `passwords`, `settings`, `adblock`,
-`clipboard`, `about`, `apps`, `performance`, `view-source`, `2FA`),
+`clipboard`, `about`, `apps`, `performance`, `weather`, `view-source`, `2FA`),
 handled by `protocol.handle`
 in the main process — the same mechanism a browser uses for its own
 built-in pages, not a special-cased string inside a tab. The
@@ -756,7 +795,7 @@ the way a desktop browser manages them:
 ### Apps
 
 `daybreak://apps` is a small hub for self-contained bundled tools — Notes,
-Calendar, the Authenticator and Clipboard history today — listed
+Calendar, Weather, the Authenticator and Clipboard history today — listed
 in `pages.js`'s `APPS` array — adding a new one later is just adding an
 entry there plus its route in `protocol.handle`. Unlike the generated
 pages, an app is typically its own complete static HTML file (like
@@ -842,12 +881,37 @@ picky: the segment must touch both delimiters and contain at least one
 math-y character, so prose like "cost $5 to $10 today" stays prose while
 `$x^2 + y^2$` becomes math.
 
-Formulas render through the bundled KaTeX, served from `daybreak://katex`
-(whitelisted assets only: the stylesheet, the script and the `KaTeX_*`
-fonts): `$…$` renders inline, `$$…$$` as a centered display block, and
+Formulas render through the bundled KaTeX, served inside the whitelisted
+`daybreak://vendor/notes-render.js` bundle (script + stylesheets with the
+fonts inlined, all in one file): `$…$` renders inline, `$$…$$` as a centered display block, and
 double-clicking any formula opens a live-preview TeX editor. Rich content
 pasted into a document is sanitized on the way in — scripts, event-handler
 attributes and `javascript:` URLs are stripped.
+
+**GitHub Markdown mode — a document that IS a README.** The split-panes
+button on the toolbar turns the current document into a github.com-shaped
+writing surface, per document and remembered across sessions: the paper
+swaps for GitHub's **Write / Preview** tab pair. *Write* is a raw
+Markdown source editor (monospace, spellcheck off — the Docs toolbar
+disables itself, and the browser's own textarea menu makes Cut/Copy/Paste
+work there natively). *Preview* renders the source with the same marked
+GFM parser **inside an isolated frame carrying GitHub's own stylesheet** —
+both the light and the dark variant are bundled and served through
+`daybreak://vendor`, so a window in the dark theme previews the README the way
+github.com does in dark mode, without ever tinting the rich editor's
+white paper elsewhere. The frame is laid out exactly like a README page
+(980 px column, GitHub's own padding and typography), task lists render
+as GitHub's checkboxes, and `$…$` / `$$…$$` formulas render with KaTeX.
+Autosave rides the same 700 ms debounce — the source persists as the
+document's own `md` field, independent of its rich-text `content`, so
+neither mode can clobber the other and toggling back restores the paper
+untouched. The first switch of a document that has only rich text seeds
+the Markdown source from it (a best-effort converter walks the editor's
+own shapes: headings, bold/italic/strike, inline code, links, images,
+nested lists with tickable checklists, quotes, code blocks, rules, tables
+and formulas back to their TeX). A document last edited in GitHub mode
+reopens there; the New Tab's Recent notes widget deep-links straight into
+a document either way.
 
 ### Calendar
 
@@ -901,11 +965,73 @@ re-renders itself on change through the store auto-sync. Keyboard: `T`
 today, arrow keys navigate, `D` / `W` / `M` switch views, `Escape` closes
 the dialog.
 
+### Weather
+
+The third hub app (`daybreak://weather`) is a full-page forecast built on
+the same key-less Open-Meteo pipeline the New Tab widget uses — one shared,
+cached IPC per ten minutes serves the widget, the app and every window at
+once, so opening the app costs no extra upstream request. The saved places,
+the picked location and the °C/°F unit are the same `localStorage` keys the
+widget uses, so a city added in one is already there in the other.
+
+The page reads like a dedicated weather app:
+
+- **The hero** puts the location name over a large live condition icon,
+  the temperature at display size, the condition label, the day's high /
+  low and the last-updated time.
+- **A details grid** carries feels-like, humidity, wind (speed with a
+  direction arrow rotated to the real bearing), pressure, precipitation,
+  cloud cover, the day's UV index and the chance of rain.
+- **Next 24 hours** is a horizontally scrolling strip of hour cards —
+  hour, icon, temperature and precipitation probability — so the evening's
+  trend is one glance away.
+- **A seven-day outlook** lists each day with its icon, rain chance and a
+  **range bar**: a colored band positioned within the week's overall
+  minimum and maximum, so the warm and cold days of the week are visible
+  as shapes, not just numbers. Sunrise and sunset close the list.
+- **The location picker** is the widget's popover, full-page style: a
+  debounced worldwide city search, saved-place chips with one-click
+  switching and a × to remove, and a "Use my location" re-detect.
+- Everything **refreshes itself** on a ten-minute cadence while the page
+  is visible — a backgrounded Weather tab fetches nothing — and an
+  unreachable network degrades to a clean retry card, never a dead page.
+
+### Time
+
+The third stop in the hub (`daybreak://time`, "Time") is a desk clock and
+reminder tool, three panels deep:
+
+- **A hero clock**: a hand-drawn analog face (twelve ticks, hour, minute
+  and accent second hands) beside a large digital readout with running
+  seconds and AM/PM, the full weekday/date line, and the local IANA time
+  zone underneath. The tick updates the hands and the world clocks once a
+  second, but skips all work while the tab is hidden — a backgrounded Time
+  page costs nothing and resyncs from the clock on return.
+- **World clocks**: the user adds any city from the real IANA time-zone
+  database — a curated common-cities list first, the complete
+  `Intl.supportedValuesOf('timeZone')` catalogue behind it — and every row
+  renders the city's live time, its region and its offset against the
+  local zone (`+5:30h`, `−5h · prev day`). Daylight saving comes from
+  `Intl` itself, so nothing goes stale. The list lives in the page's
+  `localStorage` — the same key the New Tab's Time widget reads — so the
+  app and the widget are one configuration viewed twice.
+- **Reminders**: a title, a date-time and a repeat (Once / Daily / Weekly
+  / Monthly), listed with the formatted due time and a live "in 2h 15m"
+  label, with Edit and Remove on each row; past one-shots dim and read
+  "Rang". Reminders live in the MAIN process (`reminders.json`, the
+  `time:reminders:*` IPC), and a single 20-second sweep there raises a
+  **real system notification** at the due time even when no Time page is
+  open — clicking the notification focuses the last-used window and opens
+  `daybreak://time`. One-shots mark themselves done; repeats advance past
+  every missed occurrence so an overnight machine still rings the next
+  scheduled time exactly once. Open pages re-render themselves through the
+  store auto-sync the moment a reminder changes anywhere.
+
 ### Instant internal pages
 
 Opening any internal page — or a new tab — costs no renderer cold-start
-and no string building: every internal page's HTML is prebuilt once at
-startup (not just the New Tab page), and each window keeps one
+and no string building: every internal page's HTML is prebuilt once right
+after startup (not just the New Tab page), and each window keeps one
 pre-created, `about:blank`-parked `WebContentsView` whose renderer
 process is already alive. A new tab hands its URL to that warm view
 (after clearing the placeholder from history) and the pool refills a
@@ -1072,6 +1198,41 @@ itself accepted (a site's own drop zone runs its own handler). A drag
 that never really moved counts as a click, not a gesture. The link opens
 in the sender's window, so a private window's dropped links stay private,
 and the URL is validated in the main process before anything loads.
+
+### Split screen
+
+"Split screen" on a tab's right-click menu puts that tab into the LEFT
+half of the window immediately and floats a picker panel on the right
+half listing every other open tab — favicon, title, host, a Pinned tag.
+Clicking one snaps it live into the right half; Esc, Cancel or a click
+on the backdrop calls the whole attempt off and restores the single tab
+(the picker is the one state where the toolbar overlay legitimately
+stretches over the whole window — a WebContentsView cannot pass clicks
+through, so during the pick the left pane is intentionally inert).
+
+Both halves are real tabs, and the pair carries the Chrome split-screen
+feature set:
+
+- **A draggable divider** sits between the panes: a 4px line inside its
+  own tiny view — deliberately the only thing in the app that ever covers
+  page content, because grabbing it is exactly what it is for. Dragging
+  resizes both panes live (the main process polls the OS cursor only
+  while a drag is live, clamped to 15–85%); double-clicking resets to
+  50/50.
+- **A hover pill on the divider** offers Swap sides, the 50/50 reset and
+  Exit split screen.
+- **Closing a side** (either pane's ×) closes just that tab; the survivor
+  returns to full width. Clicking any other tab in the strip also leaves
+  split mode.
+- **Focus follows the page**: clicking inside a pane focuses it — the
+  focused pane gets the solid accent underline in the strip (the other
+  pane a dashed one), and the address bar, find bar and keyboard
+  shortcuts steer the pane that is in front. `st.activeId` IS the focused
+  pane, so every existing toolbar behavior simply works on it.
+- **Memory Saver leaves both panes alone**: a visible half of the window
+  is never throttled, frozen or discarded, exactly like the active tab.
+- Dragging a pane out of the window (tab tear-off) tears the split down
+  cleanly, and a window's divider view dies with its window.
 
 ### State updates
 
@@ -1502,6 +1663,12 @@ targets a specific layer, so a failure narrows down where to look.
 | 105 | On the New Tab page, drag a Recently visited row above another; right-click one and choose Remove from list | Recently visited widget | Rows drag to reorder (order survives a reload); Remove drops the row from the widget, and visiting the page again brings it back; middle click opens a background tab. |
 | 106 | Open the Apps hub → Calendar; create events (timed + all-day), edit one, drag a chip to another day | Calendar basics | Month/Week/Day views render; the dialog prefills from the clicked slot; all-day events paint ONE cell; dragging a chip moves the event with its time and duration; an edit or delete in one window appears in every open Calendar page at once. |
 | 107 | In the Calendar sidebar, click a mini-calendar day with a dot and toggle a calendar off/on | Calendar rail | The mini day jump moves the main view; toggling a calendar hides its chips everywhere and toggling back restores them. |
+| 108 | On the New Tab board, drag the Frequently visited widget next to the Weather widget on a wide window | Widget board rows | The dragged card drops INTO the same row as the hovered one (the pointer's left/right half of the card decides) — half-width widgets share rows and no card is forced to span the full board; narrow windows stack the grid to two columns, then one. |
+| 109 | Click the arrows button on any widget's header; drag the card; reload the page | Widget size toggle | The card flips between half and full width, keeps its size while dragged, and both the size and the order survive the reload (`nbWidgetSizes` / `nbWidgetOrder`). |
+| 110 | Remove the Recent notes widget, then bring it back via "Add widget"; add a note in the Notes app | Recent notes widget | The widget returns at the end of the board with fresh data; notes appear newest-first (title + age) and clicking one opens that exact document in the Notes app (`?doc=<id>` deep link); a note saved anywhere re-renders the widget live. |
+| 111 | Copy text in another app, then open the New Tab's Clipboard history widget; click an entry | Clipboard history widget | The newest copies appear with their text and age; clicking one puts it back on the clipboard ("Copied — paste it anywhere"); new copies land in the widget live. |
+| 112 | Open a Notes document, click the split-panes toolbar button, type `# Title`, `- [x] task`, `**bold**` | GitHub Markdown mode | The paper swaps to Write/Preview tabs; the Preview renders with GitHub's own stylesheet — README typography, task-list checkboxes, a 980px column; in a dark window the preview renders GitHub's dark styling; the mode is remembered per document. |
+| 113 | In GitHub Markdown mode, toggle the button off, edit the rich text, toggle it on again | Both modes coexist | The rich edits are intact on the paper; the Markdown source (seeded from the rich text on first switch) keeps its own edits; autosave reports Saved in both modes. |
 
 ---
 
@@ -1522,7 +1689,9 @@ main.js
 │                             counters, pruned to the heaviest sites),
 │                             clipboard.json (clipboard history, capped),
 │                             notes.json (Notes app documents — title plus
-│                             the editor's rich-text HTML, autosaved),
+│                             the editor's rich-text HTML and a GitHub
+│                             Markdown mode document's raw md source,
+│                             autosaved),
 │                             calendar.json (Calendar app: calendars with
 │                             colors + all events, autosaved),
 │                             favicon-cache.json
@@ -1626,7 +1795,9 @@ index.html                 → the overlay: tab strip (drag reorder, wheel
 pages.js                   → generators for the daybreak:// pages (incl.
                              error pages, the bookmarks manager with its
                              folder rail, the passwords manager with its
-                             vault folders, and Settings with its Site
+                             vault folders, the New Tab's widget board
+                             (five widgets, drag / remove / add / half-full
+                             sizing), and Settings with its Site
                              settings section) + the store-sync wiring +
                              APPS hub
 2FA.html                   → self-contained TOTP authenticator app

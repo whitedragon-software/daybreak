@@ -17,6 +17,22 @@ contextBridge.exposeInMainWorld('api', {
   toggleMuteTab: (id) => ipcRenderer.invoke('tabs:toggleMute', id),
   viewSource: (id) => ipcRenderer.invoke('tabs:viewSource', id),
   reopenClosedTab: () => ipcRenderer.invoke('tabs:reopenClosed'),
+
+  // Split screen. The tab's right-click menu starts it (the chosen tab takes
+  // the left half and a picker opens for the right half); the picker's click
+  // completes it; Esc/backdrop cancels. The divider view between the panes —
+  // which hosts this SAME preload — uses the split:* senders for its drag,
+  // swap, 50/50 reset and exit controls.
+  splitScreenStart: (id) => ipcRenderer.invoke('tabs:splitStart', id),
+  splitScreenWith: (id) => ipcRenderer.invoke('tabs:splitWith', id),
+  splitScreenCancel: () => ipcRenderer.invoke('tabs:splitCancel'),
+  splitScreenSwap: () => ipcRenderer.invoke('tabs:splitSwap'),
+  splitScreenClosePane: (side) => ipcRenderer.invoke('tabs:splitClosePane', side),
+  splitDragStart: () => ipcRenderer.send('split:dragStart'),
+  splitDragEnd: () => ipcRenderer.send('split:dragEnd'),
+  splitReset: () => ipcRenderer.send('split:reset'),
+  splitSwap: () => ipcRenderer.send('split:swap'),
+  splitExit: () => ipcRenderer.send('split:exit'),
   // orderedIds is the full strip order; movedId names the tab the user
   // actually dragged (null for a group-label drag, which moves the whole
   // block). main.js applies group join/leave rules to the moved tab only —

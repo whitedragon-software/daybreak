@@ -1,4 +1,4 @@
-const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Menu, clipboard, dialog, safeStorage, screen, nativeImage, net } = require('electron');
+const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Menu, clipboard, dialog, safeStorage, screen, nativeImage, net, Notification, nativeTheme } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -94,14 +94,37 @@ app.commandLine.appendSwitch('renderer-process-limit', String(RENDERER_PROC_LIMI
 // affected — this only ever touches hidden pages.
 app.commandLine.appendSwitch('enable-features', 'IntensiveWakeUpThrottling');
 
+// Chromium features switched off to shave idle CPU and RAM. One COMBINED
+// switch — repeated appendSwitch calls with the same name overwrite each
+// other (the last one silently wins), so the platform-conditional entry
+// below is pushed into the same list. Unknown feature names are ignored by
+// Chromium, so this list is safe to grow:
+//   Translate / TranslateUI — the translate bubble and its model machinery;
+//     Daybreak never offers translation, so the infrastructure is dead weight.
+//   MediaRouter — Cast/presentation discovery; its background scanning keeps
+//     waking the network stack for a browser with no cast UI.
+//   BackForwardCache — Chromium's second, memory-resident copy of recently
+//     navigated pages; Daybreak already keeps its own per-tab snapshots and
+//     Memory Saver tiers, so the duplicate page trees are pure extra RAM.
+//   AutofillServerCommunication — no server-assisted autofill; stops the
+//     metadata upload/download chatter.
+//   OptimizationGuideModelDownloading / OptimizationHintsFetching /
+//     OptimizationTargeting — Chromium's on-device ML model downloads and
+//     hint fetches; nothing in this browser consumes them.
+const _disableFeatures = [
+  'Translate', 'TranslateUI', 'MediaRouter', 'BackForwardCache',
+  'AutofillServerCommunication',
+  'OptimizationGuideModelDownloading', 'OptimizationHintsFetching', 'OptimizationTargeting'
+];
 // Windows-only renderer/compositor interaction flag (shipped by VS Code):
 // Chromium's native occlusion tracker can misjudge covered Electron
 // windows and leave them throttled or unrendered; skipping the native
 // calculation keeps every window's paint pipeline moving. No effect on
-// other platforms, so it is only appended there.
+// other platforms, so it is only added there.
 if (process.platform === 'win32') {
-  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+  _disableFeatures.push('CalculateNativeWinOcclusion');
 }
+app.commandLine.appendSwitch('disable-features', _disableFeatures.join(','));
 
 const TAB_ROW_HEIGHT = 36;
 const NAV_ROW_HEIGHT = 40;
@@ -272,7 +295,17 @@ function createBrowserState(priv) {
     // Spare renderer pool: pre-created, about:blank-parked WebContentsViews
     // waiting to become real tabs with their renderer process already warm
     // (see the topUpSpareView / createTabView pair).
-    spareViews: []
+    spareViews: [],
+    // Split screen: null, or { a, b, ratio } while two tabs share the
+    // content area side by side (a = left pane, b = right pane, ratio =
+    // the LEFT pane's share of the space between the panes). splitPicking
+    // is the intermediate state right after "Split screen" is pressed:
+    // pane A already owns the left half and the full-window overlay hosts
+    // the "choose a tab for the right half" panel. `divider` is the thin
+    // draggable WebContentsView between the panes (lazily created).
+    split: null,
+    splitPicking: false,
+    divider: null
   };
 }
 
@@ -290,11 +323,19 @@ function stateFromSender(sender) {
   if (!sender) return null;
   for (const st of windows) {
     if (overlayAlive(st) && st.overlay.webContents === sender) return st;
+    // The split divider view (which hosts the same overlay preload) is its
+    // own webContents — resolve it to the window whose split it serves.
+    if (st.divider && !st.divider.webContents.isDestroyed() && st.divider.webContents === sender) return st;
     for (const [, tab] of st.tabs) {
       if (tab.view && !tab.view.webContents.isDestroyed() && tab.view.webContents === sender) return st;
     }
   }
   return null;
+}
+
+// Shorthand for IPC handlers that resolve their window from the sender.
+function stateFromEvent(e) {
+  return stateFromSender(e ? e.sender : null);
 }
 
 // Tab ids are UUIDs, unique across all windows — resolve the owning window
@@ -989,18 +1030,57 @@ function chromeHeight() {
 function layout(st) {
   if (!winAlive(st) || !overlayAlive(st)) return;
   const [width, height] = st.win.getContentSize();
-  const key = width + '|' + height + '|' + chromeHeight() + '|' + st.overlayExtra + '|' + st.activeId;
+  const splitKey = st.split
+    ? (st.split.a || '') + ',' + (st.split.b || '') + ',' + Math.round(st.split.ratio * 1000) + (st.splitPicking ? ',p' : '')
+    : 'none';
+  const key = width + '|' + height + '|' + chromeHeight() + '|' + st.overlayExtra + '|' + st.activeId + '|' + splitKey;
   if (key === st.lastLayoutKey) return;
   st.lastLayoutKey = key;
 
   const tabTop = chromeHeight();
 
-  // The overlay covers the toolbar (+ any temporarily reserved extra for an
-  // open menu/find-bar) and stays on top in z-order; the tab view always
-  // starts at the fixed toolbar height regardless of overlayExtra, so
-  // opening a menu never resizes or reflows the page underneath.
-  st.overlay.setBounds({ x: 0, y: 0, width, height: Math.min(height, tabTop + st.overlayExtra) });
+  // While the split picker is open the overlay covers the WHOLE window: its
+  // right half hosts the "choose a tab" panel and the rest is a click-to-
+  // cancel backdrop. (A WebContentsView cannot pass clicks through, so the
+  // left pane is intentionally inert while the picker is up.) Every other
+  // moment the overlay stays on the toolbar strip, as above.
+  st.overlay.setBounds({ x: 0, y: 0, width, height: st.splitPicking ? height : Math.min(height, tabTop + st.overlayExtra) });
 
+  // Real split: two live panes plus a thin draggable divider view between
+  // them. Both panes get real bounds on every layout, everything else 0x0.
+  if (st.split && st.split.b && st.tabs.get(st.split.a) && st.tabs.get(st.split.b)) {
+    const gap = SPLIT_DIVIDER_W;
+    const usable = Math.max(0, width - gap);
+    const leftW = Math.round(usable * st.split.ratio);
+    const paneH = Math.max(0, height - tabTop);
+    const a = st.tabs.get(st.split.a);
+    const b = st.tabs.get(st.split.b);
+    if (a.view) a.view.setBounds({ x: 0, y: tabTop, width: leftW, height: paneH });
+    if (b.view) b.view.setBounds({ x: leftW + gap, y: tabTop, width: Math.max(0, width - leftW - gap), height: paneH });
+    for (const [id, tab] of st.tabs) {
+      if (!tab.view || id === st.split.a || id === st.split.b) continue;
+      tab.view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    }
+    if (st.divider && !st.divider.webContents.isDestroyed()) {
+      st.divider.setBounds({ x: leftW, y: tabTop, width: gap, height: paneH });
+    }
+    return;
+  }
+
+  // Picker mode: the chosen tab already holds the left half, the right half
+  // is empty under the overlay's picker panel.
+  if (st.split && st.splitPicking && st.split.a && st.tabs.get(st.split.a) && st.tabs.get(st.split.a).view) {
+    const a = st.tabs.get(st.split.a);
+    a.view.setBounds({ x: 0, y: tabTop, width: Math.round(width / 2), height: Math.max(0, height - tabTop) });
+    for (const [id, tab] of st.tabs) {
+      if (!tab.view || id === st.split.a) continue;
+      tab.view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    }
+    if (st.divider && !st.divider.webContents.isDestroyed()) st.divider.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    return;
+  }
+
+  // Normal single-tab layout.
   for (const [id, tab] of st.tabs) {
     if (!tab.view) continue; // discarded by Memory Saver — nothing to lay out until revived
     if (id === st.activeId) {
@@ -1009,6 +1089,146 @@ function layout(st) {
       tab.view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
     }
   }
+  if (st.divider && !st.divider.webContents.isDestroyed()) st.divider.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+}
+
+// ---------------- split screen ----------------
+// Two tabs share the window's content area side by side, Chrome-split-style:
+// right-click a tab → "Split screen" puts it in the LEFT half and opens a
+// picker for the right half; picking a tab snaps both panes live with a
+// draggable divider between them. The divider is its own tiny WebContentsView
+// (a 4px line plus a hover pill with Swap / 50-50 / Exit), so dragging it
+// never blocks page interaction anywhere else. Both panes are real tabs —
+// back/forward, find and the address bar all act on the FOCUSED pane
+// (st.activeId is the focused pane), and either pane's × closes just that
+// side. Everything Chrome's split view does on desktop is covered: resize by
+// dragging, swap sides, reset to 50/50, close one side, exit to a single tab.
+const SPLIT_DIVIDER_W = 10;
+const SPLIT_MIN_RATIO = 0.15;
+const SPLIT_MAX_RATIO = 0.85;
+
+function splitHas(st, id) {
+  return !!(st.split && (id === st.split.a || id === st.split.b));
+}
+
+function hideSplitDivider(st) {
+  if (st.divider && !st.divider.webContents.isDestroyed()) {
+    st.divider.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+  }
+}
+
+function ensureSplitDivider(st) {
+  if (st.divider && !st.divider.webContents.isDestroyed()) return;
+  st.divider = new WebContentsView({
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      v8CacheOptions: 'bypassHeatCheckAndEagerCompile'
+    }
+  });
+  st.divider.setBackgroundColor('#00000000');
+  const dark = settings.theme === 'dark' || (settings.theme !== 'light' && nativeTheme.shouldUseDarkColors);
+  st.divider.webContents.loadURL('daybreak://split-divider?theme=' + (dark ? 'dark' : 'light')).catch(() => { /* cosmetic */ });
+  const cv = st.win.contentView;
+  cv.addChildView(st.divider);
+  // Re-raise the overlay so its floating menus (which can extend past the
+  // toolbar via overlayExtra) always paint above the divider strip.
+  try { cv.removeChildView(st.overlay); cv.addChildView(st.overlay); } catch (e) { /* cosmetic */ }
+}
+
+// enterSplit starts a split. With a partner id both panes go live at once;
+// with only a left tab the window enters the PICKING state — the left tab
+// owns the left half immediately (exactly the flow the tab menu promises)
+// and the overlay's picker panel lists the other tabs for the right half.
+function enterSplit(st, aId, bId) {
+  if (!winAlive(st)) return;
+  const a = st.tabs.get(aId);
+  if (!a) return;
+  const b = bId ? st.tabs.get(bId) : null;
+  if (bId && !b) return;
+  if (b && bId === aId) return;
+  st.split = { a: aId, b: b ? bId : null, ratio: 0.5 };
+  st.splitPicking = !b;
+  if (b) {
+    ensureSplitDivider(st);
+    // A collapsed group would hide one of the panes; both open up.
+    for (const t of [a, b]) {
+      if (t.group) {
+        const g = st.groups.get(t.group);
+        if (g && g.collapsed) g.collapsed = false;
+      }
+    }
+    // A pane picked from Memory Saver's parked set must come back the
+    // moment it becomes half of the window: a discarded tab needs its view
+    // rebuilt, a frozen one needs its heap resumed — both before layout.
+    if (!a.view) reviveTab(st, aId);
+    if (a.frozen) unfreezeTab(st, aId);
+    if (!b.view) reviveTab(st, bId);
+    if (b.frozen) unfreezeTab(st, bId);
+  }
+  a.lastActiveAt = Date.now();
+  a.everVisible = true;
+  if (b) { b.lastActiveAt = Date.now(); b.everVisible = true; }
+  st.activeId = aId; // the left pane starts focused
+  layout(st);
+  applyTabThrottle(st, aId, a);
+  if (b) applyTabThrottle(st, bId, b);
+  syncPwPrompt(st); // the save bar belongs to the focused pane
+  showNextPermissionPrompt(st);
+  pushState(st);
+}
+
+function exitSplit(st, activateId) {
+  stopSplitDrag();
+  st.split = null;
+  st.splitPicking = false;
+  hideSplitDivider(st);
+  if (activateId && st.tabs.get(activateId)) setActiveTab(st, activateId);
+  else if (winAlive(st)) { layout(st); applyThrottleAll(st); pushState(st); }
+}
+
+function swapSplitSides(st) {
+  if (!st.split || !st.split.b) return;
+  const { a, b, ratio } = st.split;
+  // The ratio describes the LEFT pane's share; flipping the panes mirrors
+  // it so the user sees the same widths, just exchanged.
+  st.split = { a: b, b: a, ratio: Math.round((1 - ratio) * 1000) / 1000 };
+  layout(st);
+  pushState(st);
+}
+
+// Divider drag: the divider view reports press/release; while pressed the
+// main process polls the OS cursor (screen.getCursorScreenPoint) against the
+// window's CONTENT bounds — exact coordinates, no frame-offset guessing —
+// and re-lays-out live. The poll runs ONLY during a drag (24 ms), so idle
+// cost is zero.
+let splitDragTimer = null;
+function startSplitDrag(st) {
+  if (!winAlive(st) || !st.split || !st.split.b) return;
+  stopSplitDrag();
+  const sample = () => {
+    if (!winAlive(st) || !st.split || !st.split.b) { stopSplitDrag(); return; }
+    try {
+      if (!st.win.isFocused()) { stopSplitDrag(); return; }
+      const p = screen.getCursorScreenPoint();
+      const cb = st.win.getContentBounds();
+      let ratio = (p.x - cb.x) / Math.max(1, cb.width);
+      ratio = Math.min(SPLIT_MAX_RATIO, Math.max(SPLIT_MIN_RATIO, ratio));
+      const rounded = Math.round(ratio * 1000) / 1000;
+      if (rounded !== st.split.ratio) {
+        st.split.ratio = rounded;
+        layout(st);
+      }
+    } catch (e) { stopSplitDrag(); }
+  };
+  splitDragTimer = setInterval(sample, 24);
+  sample();
+}
+
+function stopSplitDrag() {
+  if (splitDragTimer) { clearInterval(splitDragTimer); splitDragTimer = null; }
 }
 
 // ---------------- state push ----------------
@@ -1031,6 +1251,16 @@ function serializeState(st) {
     // objects are plain data — name, color, collapsed — so they serialize
     // straight over the IPC push.
     groups: [...st.groups.values()],
+    // Split screen: plain data the strip renders (both panes get a marker,
+    // the focused pane stays the highlighted one) and the picker panel reads
+    // while splitPicking is up.
+    split: st.split ? {
+      a: st.split.a,
+      b: st.split.b || null,
+      ratio: Math.round(st.split.ratio * 1000) / 1000,
+      picking: !!st.splitPicking,
+      focus: st.activeId
+    } : null,
     tabs: [...st.tabs.entries()].map(([id, tab]) => {
       const wc = tab.view && !tab.view.webContents.isDestroyed() ? tab.view.webContents : null;
 
@@ -1676,6 +1906,17 @@ function topUpSpareView(st) {
 // so this is the one place that logic lives.
 function attachTabListeners(st, id, tab) {
   const wc = tab.view.webContents;
+  // Split-screen focus follows the page: clicking anywhere INSIDE a pane's
+  // webContents (the page itself, not the strip) focuses that pane — the
+  // same rule Chrome's split view uses. The strip's click path already
+  // routes through setActiveTab; this covers the "I clicked into the page
+  // and now the address bar should follow it" case.
+  wc.on('focus', () => {
+    if (!winAlive(st) || !st.split || !st.split.b) return;
+    if (st.activeId === id) return;
+    if (id !== st.split.a && id !== st.split.b) return;
+    setActiveTab(st, id);
+  });
   // The per-site ad-block policy is keyed by webContents id — a destroyed
   // tab must not leave its id behind in the map (ids are reused by
   // Chromium, so a stale entry could apply one site's policy to another
@@ -2355,6 +2596,9 @@ function wantsThrottle(st, id, tab) {
   // Pinned tabs outrank even the active-tab rule: a pinned tab is protected
   // in every tier, including when its window sits minimized.
   if (tab.pinned) return false;
+  // A split pane is visible RIGHT NOW — throttling it would stutter the
+  // half of the window the user is looking at.
+  if (splitHas(st, id)) return false;
   if (id === st.activeId) return st.win.isMinimized();
   if (tabWhitelisted(tab)) return false;
   return hiddenFor(tab) >= THROTTLE_AFTER_MS;
@@ -2384,7 +2628,7 @@ function applyThrottleAll(st) {
 function freezeTab(st, id, tab) {
   if (settings.memorySaverEnabled !== true || tab.frozen) return false;
   if (!tab.view || tab.view.webContents.isDestroyed()) return false;
-  if (id === st.activeId) return false; // never park the tab on screen (re-check after any async capture)
+  if (id === st.activeId || splitHas(st, id)) return false; // never park a tab on screen (re-check after any async capture)
   const wc = tab.view.webContents;
   if (safeCall(() => wc.isDevToolsOpened(), false)) return false;
   // Baseline for the hover card's "saving ~N MB" row: the working set the
@@ -2783,6 +3027,27 @@ async function captureParkPreview(st, tab) {
 function setActiveTab(st, id) {
   const tab = st.tabs.get(id);
   if (!tab) return;
+  // Split-screen focus switch: clicking one of the two pane tabs FOCUSES
+  // that pane and the split stays up. Focus = st.activeId, so the address
+  // bar, find bar, keyboard shortcuts and password prompts all follow the
+  // pane that is in front. No relayout is needed — both panes keep their
+  // bounds; only the strip's highlight moves.
+  if (st.split && st.split.b && (id === st.split.a || id === st.split.b)) {
+    if (st.activeId === id) return;
+    const prevPane = st.tabs.get(st.activeId);
+    if (prevPane && prevPane !== tab) prevPane.lastActiveAt = Date.now();
+    tab.lastActiveAt = Date.now();
+    tab.everVisible = true;
+    st.activeId = id;
+    applyTabThrottle(st, id, tab);
+    syncPwPrompt(st);
+    showNextPermissionPrompt(st);
+    pushState(st);
+    return;
+  }
+  // Clicking any OTHER tab while split is up leaves split mode and shows
+  // that tab full size — the standard exit in Chrome's split view.
+  if (st.split) exitSplit(st, id);
   // The tab that LOSES focus starts its hidden-idle clock NOW — without
   // this, a tab the user just left would count as "hidden" for the whole
   // time it was on screen and hit the throttle/freeze tiers instantly.
@@ -2852,7 +3117,10 @@ function startTabLifecycle() {
 function lifecycleSweepTab(st, id, tab) {
   if (!winAlive(st)) return;
   applyTabThrottle(st, id, tab);
-  if (id === st.activeId) { if (tab.frozen) unfreezeTab(st, id); return; }
+  // Split panes are on screen right now: treat them exactly like the active
+  // tab for the lifecycle ladder, or Memory Saver would park a VISIBLE half
+  // of the window.
+  if (id === st.activeId || splitHas(st, id)) { if (tab.frozen) unfreezeTab(st, id); return; }
   if (!tab.view || tab.view.webContents.isDestroyed()) return; // already discarded
   if (tab.frozen) return;
   if (tab.pinned || tab.loading || tabAudible(tab) || tabFormDirty(tab) || tabWhitelisted(tab)) return;
@@ -2935,7 +3203,9 @@ function discardUnderPressure() {
   const victims = [];
   for (const st of windows) {
     for (const [id, tab] of st.tabs) {
-      if (!tab.view || id === st.activeId || tab.pinned) continue;
+      // Split panes are on screen: discarding one would blank half the
+      // window, so they sit in the same protected class as the active tab.
+      if (!tab.view || id === st.activeId || splitHas(st, id) || tab.pinned) continue;
       if (tab.loading || tabAudible(tab) || tabFormDirty(tab) || tabWhitelisted(tab)) continue;
       if (safeCall(() => tab.view.webContents.isDevToolsOpened(), false)) continue;
       victims.push({ st, id, frozen: !!tab.frozen, at: tab.lastActiveAt || 0 });
@@ -2987,6 +3257,27 @@ function reopenClosedTab(st) {
 function closeTab(st, id) {
   const tab = st.tabs.get(id);
   if (!tab) return;
+
+  // Closing one half of a split tears the split down first: the surviving
+  // pane returns to a normal full-width view (and keeps the strip's focus),
+  // while the closed side just goes through the normal close path below.
+  if (st.split && (id === st.split.a || id === st.split.b)) {
+    const otherId = id === st.split.a ? st.split.b : st.split.a;
+    const other = otherId ? st.tabs.get(otherId) : null;
+    stopSplitDrag();
+    st.split = null;
+    st.splitPicking = false;
+    hideSplitDivider(st);
+    if (other && st.activeId === id) {
+      // Point the strip at the survivor BEFORE the close so the "activate
+      // the neighbor" fallback below never steals focus from it.
+      st.activeId = otherId;
+      other.lastActiveAt = Date.now();
+      // The survivor was protected as a split pane (st.split is null now) —
+      // re-assert its throttle tier under the plain active-tab rule.
+      applyTabThrottle(st, otherId, other);
+    }
+  }
 
   // Private-window tabs never enter the reopen list — Ctrl+Shift+T must
   // not resurrect a private browsing session after it was closed.
@@ -3066,6 +3357,16 @@ function insertTabAt(dst, id, tab, index) {
 function moveTabToWindow(src, id, dst, index) {
   const tab = src.tabs.get(id);
   if (!tab || src === dst || !winAlive(src) || !winAlive(dst)) return;
+  // Dragging a split pane out of the window tears the split down (the
+  // surviving pane returns to full width) — same rule as closing the pane.
+  if (src.split && (id === src.split.a || id === src.split.b)) {
+    const otherId = id === src.split.a ? src.split.b : src.split.a;
+    stopSplitDrag();
+    src.split = null;
+    src.splitPicking = false;
+    hideSplitDivider(src);
+    if (otherId && src.tabs.get(otherId)) setActiveTab(src, otherId);
+  }
   // Privacy never changes with a drag: the drop resolver only ever pairs
   // same-privacy windows, so the tab's session partition matches the
   // destination window's — a private tab can never leak into a normal
@@ -3466,6 +3767,12 @@ function createBrowserWindow(priv, firstUrl, atPoint, opts) {
     if (st.overlay && !st.overlay.webContents.isDestroyed()) {
       try { st.overlay.webContents.close(); } catch (err) { /* already gone */ }
     }
+    // The split-screen divider view is its own webContents too — close it or
+    // it lingers as an invisible orphan exactly like the overlay would.
+    if (st.divider && !st.divider.webContents.isDestroyed()) {
+      try { st.divider.webContents.close(); } catch (err) { /* already gone */ }
+    }
+    st.divider = null;
     // The spare renderer pool dies with its window — an about:blank view
     // nobody owns would linger as an invisible orphan otherwise.
     (st.spareViews || []).forEach((v) => {
@@ -3509,7 +3816,12 @@ function createBrowserWindow(priv, firstUrl, atPoint, opts) {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      // The overlay's own script is the biggest single script in the app —
+      // caching it eagerly keeps toolbar reloads (theme flips come through a
+      // reload-free push, but a crash-recovered window rebuilds here) off the
+      // parse path too.
+      v8CacheOptions: 'bypassHeatCheckAndEagerCompile'
     }
   });
   st.win.contentView.addChildView(st.overlay);
@@ -3711,52 +4023,26 @@ function serveInternalPage(key, build) {
 // either the default (persistent) session or the private in-memory one, and
 // daybreak:// pages must behave identically in both.
 
-// KaTeX assets for the Notes app. Served from the bundled dist folder with
-// an in-memory cache; only the exact asset shapes below are allowed, so a
-// request path can never become an arbitrary filesystem read.
-const KATEX_DIST = path.join(__dirname, 'node_modules', 'katex', 'dist');
-const katexCache = new Map();
-const KATEX_MIME = {
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.woff2': 'font/woff2',
-  '.woff': 'font/woff',
-  '.ttf': 'font/ttf'
-};
-function serveKatexAsset(request) {
-  let rel = '';
-  try {
-    rel = decodeURIComponent(new URL(request.url).pathname.replace(/^\/+/, ''));
-  } catch (e) { return new Response('Not found', { status: 404 }); }
-  const isTop = rel === 'katex.min.css' || rel === 'katex.min.js';
-  const isFont = /^fonts\/KaTeX_[A-Za-z0-9-]+\.(woff2|woff|ttf)$/.test(rel);
-  if (!isTop && !isFont) return new Response('Not found', { status: 404 });
-  let buf = katexCache.get(rel);
-  if (buf === undefined) {
-    try { buf = fs.readFileSync(path.join(KATEX_DIST, rel)); } catch (e) { buf = null; }
-    katexCache.set(rel, buf);
-  }
-  if (!buf) return new Response('Not found', { status: 404 });
-  return new Response(buf, {
-    headers: {
-      'content-type': KATEX_MIME[rel.slice(rel.lastIndexOf('.'))] || 'application/octet-stream',
-      // The assets are content-hashed upstream and immutable here — a long
-      // cache keeps font requests off the wire after the first document.
-      'cache-control': 'max-age=31536000, immutable'
-    }
-  });
-}
-
-// Vendor assets for the Notes app's GitHub-style Markdown rendering (the
-// marked GFM parser and GitHub's own markdown stylesheet), served with the
-// same whitelist + memory-cache discipline as the KaTeX assets above. The
-// stylesheet ships as-is: the editor's page always renders on white paper
-// (dark chrome keeps the light page, like a word processor), so the light
-// variant is the correct one for both themes and no per-theme scoping is
-// needed.
+// Vendor assets for the Notes app, packed into ONE build-time bundle so the
+// whole third-party set ships as a single file instead of 65 (KaTeX's 60 font
+// files collapsed into 20 woff2 data URIs, GitHub's light and dark README
+// stylesheets embedded as strings, all inside one script):
+//   notes-render.js — KaTeX (formulas) + marked (GFM parser) as plain UMD
+//     scripts that set window.katex/window.marked, PLUS a style injector that
+//     appends <style id="ghLightCss"> (KaTeX css with inlined fonts + GitHub's
+//     light README css) and <style id="ghDarkCss"> (GitHub's dark README css,
+//     injected disabled) to whatever document loads it — the Notes page from
+//     its <head>, the preview frame from its written skeleton. The frame
+//     toggles the two by id exactly like it toggled the old <link> pair.
+// It is served through the whitelisted daybreak://vendor route with the
+// same whitelist + memory-cache discipline as before, so a request path can
+// never become an arbitrary filesystem read, and the zip / repo download
+// still works WITHOUT an npm step. The libraries the bundle was built from
+// (katex, marked, github-markdown-css) stay in package.json devDependencies
+// for provenance — nothing here reads node_modules.
+const VENDOR_ROOT = path.join(__dirname, 'vendor');
 const VENDOR_DIST = {
-  'marked.min.js': { file: path.join(__dirname, 'node_modules', 'marked', 'lib', 'marked.umd.js'), mime: 'text/javascript; charset=utf-8' },
-  'github-markdown.min.css': { file: path.join(__dirname, 'node_modules', 'github-markdown-css', 'github-markdown-light.css'), mime: 'text/css; charset=utf-8' }
+  'notes-render.js': { file: () => path.join(VENDOR_ROOT, 'notes-render.js'), mime: 'text/javascript; charset=utf-8' }
 };
 const vendorCache = new Map();
 function serveVendorAsset(request) {
@@ -3766,7 +4052,7 @@ function serveVendorAsset(request) {
   if (!asset) return new Response('Not found', { status: 404 });
   let buf = vendorCache.get(rel);
   if (buf === undefined) {
-    try { buf = fs.readFileSync(asset.file); } catch (e) { buf = null; }
+    try { buf = fs.readFileSync(asset.file()); } catch (e) { buf = null; }
     vendorCache.set(rel, buf);
   }
   if (!buf) return new Response('Not found', { status: 404 });
@@ -3804,15 +4090,29 @@ function handleDaybreakRequest(request) {
     // The Calendar app (also listed in the Apps hub) — cached like the other
     // internal pages: its HTML is pure, events arrive over IPC after load.
     case 'calendar': return serveInternalPage('calendar', pages.calendarPage);
-    // KaTeX assets for the Notes app's formula rendering. Files come from
-    // the bundled node_modules/katex/dist (see package.json build.files),
-    // are read from disk once and then served from memory. Only the exact
-    // asset shapes below are served — the request path is never turned into
-    // a filesystem path.
-    case 'katex': return serveKatexAsset(request);
-    // marked + the GitHub markdown stylesheet for the Notes app's
-    // GitHub-style rendering (see serveVendorAsset above).
+    // The Weather app (also listed in the Apps hub) — cached like the other
+    // internal pages: its HTML is pure, forecast data arrives over the same
+    // cached IPC the New Tab widget uses, so app and widget share one
+    // upstream request per ten minutes.
+    // (The route line itself went missing during the vendor-bundle edit —
+    // the comment above it survived while the case it described was
+    // overwritten, so daybreak://weather fell through to the 404 default
+    // and every Apps-hub click landed on an empty "Not found" page.)
+    case 'weather': return serveInternalPage('weather', pages.weatherPage);
+    // The Time app (also listed in the Apps hub) — clocks and reminders,
+    // cached like the other internal pages: its HTML is pure, reminders
+    // arrive over IPC after load.
+    case 'time': return serveInternalPage('time', pages.timePage);
+    // The Notes app's single renderer bundle (KaTeX + marked + GitHub's README
+    // stylesheets in one file — see VENDOR_ROOT above).
     case 'vendor': return serveVendorAsset(request);
+    // The split-screen divider strip: per-request only (its theme rides the
+    // query string and it is served the moment a split starts), never cached.
+    case 'split-divider': {
+      const du = new URL(request.url);
+      const dtheme = du.searchParams.get('theme') === 'dark' ? 'dark' : 'light';
+      return new Response(pages.splitDividerPage(dtheme), { headers: { 'content-type': 'text/html; charset=utf-8' } });
+    }
     // Error pages are built per request from their query (failed URL, error
     // code, crash reason, go-back target) — every failure carries different
     // data, so unlike the pages above these are never cached. `back` is the
@@ -3850,21 +4150,30 @@ app.whenReady().then(async () => {
   // click on any of them into a pure serve from the cache — no string
   // assembly on the navigation path, which is part of what made internal
   // pages feel slower than a cached web page.
-  for (const [key, build] of [
-    ['newtab', pages.newTabPage],
-    ['bookmarks', pages.bookmarksPage],
-    ['history', pages.historyPage],
-    ['settings', pages.settingsPage],
-    ['downloads', pages.downloadsPage],
-    ['passwords', pages.passwordsPage],
-    ['clipboard', pages.clipboardPage],
-    ['adblock', pages.adblockPage],
-    ['about', pages.aboutPage],
-    ['apps', pages.appsPage],
-    ['performance', pages.performancePage],
-    ['notes', pages.notesPage],
-    ['calendar', pages.calendarPage]
-  ]) serveInternalPage(key, build);
+  // The build runs on the NEXT tick after the first window can show rather
+  // than synchronously inside ready: fifteen template assemblies sat on the
+  // critical "click → first window" path, and none of them is needed before
+  // the user has actually opened something. A miss still builds on demand,
+  // so nothing degrades.
+  setTimeout(() => {
+    for (const [key, build] of [
+      ['newtab', pages.newTabPage],
+      ['bookmarks', pages.bookmarksPage],
+      ['history', pages.historyPage],
+      ['settings', pages.settingsPage],
+      ['downloads', pages.downloadsPage],
+      ['passwords', pages.passwordsPage],
+      ['clipboard', pages.clipboardPage],
+      ['adblock', pages.adblockPage],
+      ['about', pages.aboutPage],
+      ['apps', pages.appsPage],
+      ['performance', pages.performancePage],
+      ['notes', pages.notesPage],
+      ['calendar', pages.calendarPage],
+      ['weather', pages.weatherPage],
+      ['time', pages.timePage]
+    ]) serveInternalPage(key, build);
+  }, 0);
 
   // Check the OS credential store and decrypt the saved-login store once,
   // before the first window exists.
@@ -3876,7 +4185,18 @@ app.whenReady().then(async () => {
   installPermissionHandlers(getPrivateSes(), true);
   setupDownloadsFor(session.defaultSession, false);
   setupDownloadsFor(getPrivateSes(), true);
+  // Spellcheck dictionaries: without an explicit list Chromium fetches
+  // hunspell dictionaries for every language a page claims, which is
+  // background download + resident RAM for languages Daybreak never
+  // expected. The interface is English-only, so pin both sessions to the
+  // one dictionary. A failure here is cosmetic — spellchecking just stays
+  // on Chromium's default behavior.
+  try {
+    session.defaultSession.setSpellCheckerLanguages(['en-US']);
+    getPrivateSes().setSpellCheckerLanguages(['en-US']);
+  } catch (e) { /* older Electron: leave defaults */ }
   startClipboardWatcher();
+  startReminderScheduler();
   createBrowserWindow(false);
   startTabLifecycle();
 });
@@ -4128,6 +4448,61 @@ ipcMain.handle('tabs:viewSource', (e, id) => {
   const hit = findTab(id);
   if (hit && hit.tab.view) viewPageSource(hit.tab.view.webContents, hit.st);
 });
+
+// ---------------- split screen IPC ----------------
+// tabs:splitStart — the tab's right-click "Split screen" item: the chosen
+//   tab takes the LEFT half immediately and the window enters picking mode
+//   (full-window overlay hosting the "choose a tab" panel on the right).
+// tabs:splitWith — a click in that picker snaps the partner tab in.
+// tabs:splitCancel — Esc / backdrop click: no partner picked, back to one
+//   normal tab.
+// tabs:splitSwap / tabs:splitClosePane — the divider pill's actions (swap
+//   sides; close one side — that side's tab actually closes).
+// split:* (send) — the divider view's own drag/swap/reset/exit controls.
+ipcMain.handle('tabs:splitStart', (e, id) => {
+  const st = stateFromTabId(id);
+  if (!st) return;
+  if (!st.tabs.get(id)) return;
+  if (st.split && st.split.b) return; // already split — the menu item hides itself
+  enterSplit(st, id, null);
+});
+ipcMain.handle('tabs:splitWith', (e, id) => {
+  const st = stateFromTabId(id);
+  if (!st || !st.split || !st.splitPicking) return;
+  if (!st.tabs.get(id) || id === st.split.a) return;
+  enterSplit(st, st.split.a, id);
+});
+ipcMain.handle('tabs:splitCancel', (e) => {
+  const st = stateFromEvent(e);
+  if (!st || !st.split) return;
+  exitSplit(st, st.split.a);
+});
+ipcMain.handle('tabs:splitSwap', (e) => {
+  const st = stateFromEvent(e);
+  if (st) swapSplitSides(st);
+});
+ipcMain.handle('tabs:splitClosePane', (e, side) => {
+  const st = stateFromEvent(e);
+  if (!st || !st.split) return;
+  const id = side === 'a' ? st.split.a : st.split.b;
+  if (id) closeTab(st, id);
+});
+ipcMain.on('split:dragStart', (e) => { const st = stateFromEvent(e); if (st) startSplitDrag(st); });
+ipcMain.on('split:dragEnd', () => stopSplitDrag());
+ipcMain.on('split:reset', (e) => {
+  const st = stateFromEvent(e);
+  if (st && st.split && st.split.b) {
+    st.split.ratio = 0.5;
+    layout(st);
+    pushState(st);
+  }
+});
+ipcMain.on('split:swap', (e) => { const st = stateFromEvent(e); if (st) swapSplitSides(st); });
+ipcMain.on('split:exit', (e) => {
+  const st = stateFromEvent(e);
+  if (st && st.split) exitSplit(st, st.activeId || st.split.a);
+});
+
 
 // Real data from Electron's own process metrics, not a synthetic
 // indicator — matched against actual tab titles/URLs where the PID
@@ -6685,9 +7060,12 @@ ipcMain.handle('downloads:removeSiteFolder', (_e, payload) => {
 // ---------------- notes (daybreak://notes, the Apps hub's writing app) ----------------
 
 // A local document store for the Notes app: every document is
-// { id, title, content, createdAt, updatedAt }, with content carrying the
-// editor's own HTML (rich text; rendered formulas ride along as inert,
-// non-editable spans). Documents persist in notes.json behind the standard
+// { id, title, content, md, createdAt, updatedAt }, with content carrying
+// the editor's own HTML (rich text; rendered formulas ride along as inert,
+// non-editable spans) and md the raw GitHub-Markdown source a document
+// edited in the GitHub Markdown mode carries alongside it — the two fields
+// are independent, and a document may hold either or both. Documents
+// persist in notes.json behind the standard
 // debounced write, and every mutation broadcasts the 'notes' store kind so
 // the document list in any open Notes page re-renders itself in place.
 let notesDocs = loadJSON('notes.json', []);
@@ -6725,7 +7103,11 @@ ipcMain.handle('clip:readAll', () => {
 });
 ipcMain.handle('notes:get', (_e, id) => {
   const doc = noteById(String(id || ''));
-  return doc ? { id: doc.id, title: doc.title, content: doc.content, createdAt: doc.createdAt, updatedAt: doc.updatedAt } : null;
+  // md: the raw GitHub-Markdown source a document edited in the GitHub
+  // Markdown mode carries alongside its rich-text HTML. Returned only on
+  // get (the list stays metadata-only) so opening a document costs one
+  // string, not every document's source.
+  return doc ? { id: doc.id, title: doc.title, content: doc.content, md: doc.md || '', createdAt: doc.createdAt, updatedAt: doc.updatedAt } : null;
 });
 ipcMain.handle('notes:save', (_e, payload) => {
   const p = payload && typeof payload === 'object' ? payload : {};
@@ -6738,6 +7120,7 @@ ipcMain.handle('notes:save', (_e, payload) => {
   }
   if (typeof p.title === 'string') doc.title = p.title.slice(0, 300);
   if (typeof p.content === 'string') doc.content = p.content.slice(0, 2 * 1024 * 1024); // a 2 MB ceiling per document
+  if (typeof p.md === 'string') doc.md = p.md.slice(0, 2 * 1024 * 1024);
   doc.updatedAt = now;
   saveJSONDebounced('notes.json', () => notesDocs);
   broadcastStore('notes');
@@ -6904,10 +7287,17 @@ ipcMain.handle('weather:current', (_e, lat, lon, unit) => {
   }
   const u = unit === 'f' ? 'fahrenheit' : 'celsius';
   const wind = unit === 'f' ? 'mph' : 'kmh';
+  // Serves the New Tab widget AND the Weather app off one cache entry. The
+  // widget reads the current conditions, five hours and three days; the app
+  // additionally reads the bearing, pressure, precipitation, cloud cover,
+  // the 24-hour precipitation probabilities, the sunrise/sunset pair, the
+  // UV peak and seven days — extra fields cost nothing for the widget, which
+  // simply never touches them.
   const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + la.toFixed(4) + '&longitude=' + lo.toFixed(4) +
-    '&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m' +
-    '&hourly=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min' +
-    '&timezone=auto&forecast_days=6&temperature_unit=' + u + '&wind_speed_unit=' + wind;
+    '&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m,wind_direction_10m,precipitation,cloud_cover,surface_pressure' +
+    '&hourly=temperature_2m,weather_code,precipitation_probability' +
+    '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max,sunrise,sunset' +
+    '&timezone=auto&forecast_days=7&temperature_unit=' + u + '&wind_speed_unit=' + wind;
   return fetchJsonCached(url, 10 * 60 * 1000, 8000)
     .then((data) => ({ ok: true, data }))
     .catch(() => ({ ok: false }));
@@ -6976,6 +7366,8 @@ const CLIPBOARD_TEXT_MAX = 100000;    // characters recorded per entry
 const CLIPBOARD_POLL_MS = 500;        // fast cadence while copies are arriving
 const CLIPBOARD_ACTIVE_MS = 12000;    // a change keeps the fast cadence alive this long
 const CLIPBOARD_IDLE_MS = 1600;       // relaxed cadence once the clipboard has gone quiet
+const CLIPBOARD_DEEP_IDLE_MS = 4000;  // near-sleep cadence after a long quiet stretch
+const CLIPBOARD_DEEP_IDLE_AFTER_MS = 5 * 60 * 1000; // quiet this long before the deep cadence
 const CLIPBOARD_SUPPRESS_MS = 2500;   // suppression window after the app's own writes
 
 let clipboardHistory = (() => {
@@ -7012,14 +7404,19 @@ function saveClipboard() {
 // are ACTIVELY changing (any change within the last CLIPBOARD_ACTIVE_MS)
 // it samples every CLIPBOARD_POLL_MS — that burst window is what protects
 // quick successive copies from collapsing. After it goes quiet the cadence
-// relaxes to CLIPBOARD_IDLE_MS (a fresh change snaps it straight back),
-// and with no window open at all the poll pauses entirely. The history
-// itself is unchanged — the same system clipboard is watched while
-// Daybreak runs.
+// relaxes to CLIPBOARD_IDLE_MS, and after five quiet minutes it drops to
+// CLIPBOARD_DEEP_IDLE_MS — an overnight session wakes the process ~8x less
+// often without giving up the burst protection, because ANY recorded change
+// snaps the cadence straight back to the fast tier. With no window open at
+// all the poll pauses entirely. The history itself is unchanged — the same
+// system clipboard is watched while Daybreak runs.
 let clipboardPollBusy = false;
 let clipboardLastChangeAt = 0;
 function clipboardCadence() {
-  return (Date.now() - clipboardLastChangeAt) <= CLIPBOARD_ACTIVE_MS ? CLIPBOARD_POLL_MS : CLIPBOARD_IDLE_MS;
+  const quietFor = Date.now() - clipboardLastChangeAt;
+  if (quietFor <= CLIPBOARD_ACTIVE_MS) return CLIPBOARD_POLL_MS;
+  if (quietFor > CLIPBOARD_DEEP_IDLE_AFTER_MS) return CLIPBOARD_DEEP_IDLE_MS;
+  return CLIPBOARD_IDLE_MS;
 }
 function scheduleClipboardPoll() {
   clipboardPollTimer = setTimeout(() => { clipboardPollTimer = null; pollClipboard(); }, clipboardCadence());
@@ -7072,6 +7469,109 @@ ipcMain.handle('clipboard:clear', () => {
   clipboardHistory = [];
   saveClipboard();
   return clipboardHistory;
+});
+
+// ---------------- time: reminders (daybreak://time) ----------------
+// Reminders live in the MAIN process so one fires even when no Time page is
+// open: a single 20-second sweep checks due items and raises a system
+// notification. The Time page edits the same store through the
+// time:reminders:* IPC and re-renders itself via the store auto-sync. The
+// sweep is the app's second always-running timer next to the clipboard
+// poll; at one call per 20 seconds its idle cost is negligible.
+let remindersStore = (() => {
+  const raw = loadJSON('reminders.json', []);
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((r) => r && typeof r === 'object' && typeof r.title === 'string' && Number.isFinite(Number(r.at)));
+})();
+
+function saveReminders() {
+  saveJSONDebounced('reminders.json', () => remindersStore);
+  broadcastStore('reminders');
+}
+
+// One occurrence of a repeating reminder later (null for a one-shot).
+function advanceOccurrence(t, repeat) {
+  const d = new Date(t);
+  if (repeat === 'daily') d.setDate(d.getDate() + 1);
+  else if (repeat === 'weekly') d.setDate(d.getDate() + 7);
+  else if (repeat === 'monthly') d.setMonth(d.getMonth() + 1);
+  else return null;
+  return d.getTime();
+}
+
+function reminderTargetWindow() {
+  // The window the user touched last wins; null when no browser window is
+  // open (the notification itself still shows).
+  return windows.filter(winAlive).sort((a, b) => (b.lastFocusedAt || 0) - (a.lastFocusedAt || 0))[0] || null;
+}
+
+function fireReminder(r, dueAt) {
+  try {
+    if (!Notification.isSupported()) return;
+    const n = new Notification({ title: 'Reminder', body: r.title || '', silent: false });
+    n.on('click', () => {
+      const st = reminderTargetWindow();
+      if (st) { try { st.win.show(); st.win.focus(); } catch (e) { /* gone */ } createTab(st, 'daybreak://time'); }
+    });
+    n.show();
+  } catch (e) { /* notifications unavailable: the Time page still lists it as due */ }
+}
+
+function sweepReminders() {
+  const now = Date.now();
+  let changed = false;
+  for (const r of remindersStore) {
+    let due = Number(r.at);
+    if (!Number.isFinite(due)) continue;
+    if (r.repeat === 'none') {
+      if (!r.fired && due <= now) { fireReminder(r, due); r.fired = true; changed = true; }
+      continue;
+    }
+    // Repeats: every occurrence between the last fired one and now rings,
+    // then the schedule advances past `now` for the next sweep.
+    let guard = 0;
+    while (due <= now && guard++ < 10000) {
+      if (due > (Number(r.lastFiredAt) || 0)) { fireReminder(r, due); r.lastFiredAt = due; changed = true; }
+      const next = advanceOccurrence(due, r.repeat);
+      if (next === null) break;
+      due = next;
+    }
+  }
+  if (changed) saveReminders();
+}
+
+function startReminderScheduler() {
+  setInterval(sweepReminders, 20 * 1000);
+}
+
+ipcMain.handle('time:reminders:list', () => remindersStore);
+ipcMain.handle('time:reminders:add', (_e, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const title = String(p.title || '').trim().slice(0, 300);
+  const at = Number(p.at);
+  const repeat = ['none', 'daily', 'weekly', 'monthly'].indexOf(p.repeat) !== -1 ? p.repeat : 'none';
+  if (!title || !Number.isFinite(at)) return remindersStore;
+  remindersStore.push({ id: randomUUID(), title, at, repeat, fired: false, lastFiredAt: 0, createdAt: Date.now() });
+  saveReminders();
+  sweepReminders(); // a reminder set for right now fires on the spot
+  return remindersStore;
+});
+ipcMain.handle('time:reminders:update', (_e, id, patch) => {
+  const r = remindersStore.find((x) => x.id === id);
+  if (r && patch && typeof patch === 'object') {
+    if (typeof patch.title === 'string' && patch.title.trim()) r.title = patch.title.trim().slice(0, 300);
+    if (Number.isFinite(Number(patch.at))) r.at = Number(patch.at);
+    if (['none', 'daily', 'weekly', 'monthly'].indexOf(patch.repeat) !== -1) r.repeat = patch.repeat;
+    r.fired = false; // an edited reminder can ring again
+    r.lastFiredAt = 0;
+    saveReminders();
+  }
+  return remindersStore;
+});
+ipcMain.handle('time:reminders:delete', (_e, id) => {
+  remindersStore = remindersStore.filter((x) => x.id !== id);
+  saveReminders();
+  return remindersStore;
 });
 
 // ---------------- IPC: ad blocker ----------------

@@ -492,13 +492,51 @@ function escapeHtml(s) {
 function newTabPage() {
   const body = `
     <style>
+      /* The New Tab page is a full-window dashboard, not a reading column:
+         the shared shell wraps every page in .wrap { max-width:720px }, which
+         is exactly the "start page only fills the middle of the screen with
+         dead margins on both sides" complaint. Resetting it here (the same
+         move the Performance page makes) hands the width back to the hero and
+         the widget board below. */
+      .wrap { max-width: none; margin: 0; padding: 0; }
       /* ---- hero ---- */
-      .nb-hero { display:flex; flex-direction:column; align-items:center; padding-top:9vh; }
-      /* ---- widget dashboard ---- */
-      .nb-dash { width:100%; max-width:960px; margin:30px auto 0; padding:0 20px; box-sizing:border-box; }
-      .nb-grid { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:14px; align-items:stretch; }
-      @media (max-width: 860px) { .nb-grid { grid-template-columns:1fr; } }
-      .nb-card { background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:15px 17px 14px; min-width:0; }
+      .nb-hero { display:flex; flex-direction:column; align-items:center; padding-top:3vh; }
+      /* ---- widget dashboard ----
+         A Vivaldi-shaped board: three equal columns on wide windows (Vivaldi's
+         start page packs its cards as thirds — Weather / Privacy / Date and
+         Tasks / Currency / Feeds all share rows of three), widgets are ONE
+         column wide by default so three cards share a row, and every card is
+         compact — small paddings, small header type, bounded list bodies — so
+         the dashboard reads dense and balanced instead of towering. The size
+         toggle on each card flips it to the full row when something genuinely
+         needs the width. The board spans most of the window with a bounded
+         max so huge displays keep readable cards, and it carries bottom
+         padding so the "Add widget" pill floats clear of the window's bottom
+         edge instead of touching it. */
+      .nb-dash { width:100%; max-width:1200px; margin:10px auto 0; padding:0 22px 18px; box-sizing:border-box; }
+      .nb-grid { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:8px; align-items:start; }
+      .nb-card.nb-half { grid-column:span 1; }
+      .nb-card.nb-full { grid-column:1 / -1; }
+      @media (max-width: 1080px) {
+        .nb-grid { grid-template-columns:repeat(2, minmax(0,1fr)); }
+        .nb-card.nb-half { grid-column:span 1; }
+        .nb-card.nb-full { grid-column:1 / -1; }
+      }
+      @media (max-width: 680px) {
+        .nb-grid { grid-template-columns:1fr; }
+        .nb-card.nb-half, .nb-card.nb-full { grid-column:1 / -1; }
+      }
+      .nb-card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:7px 9px 8px; min-width:0; box-sizing:border-box; }
+      /* List widgets scroll INSIDE a fixed-height body instead of growing
+         forever — Vivaldi's cards hold a bounded panel, not a page-length
+         column, and a tall Recent list was pushing every other widget's
+         row taller with it. */
+      .rv-list, .rn-list, .cl-list { max-height:148px; overflow-y:auto; overscroll-behavior:contain; }
+      .rv-list::-webkit-scrollbar, .rn-list::-webkit-scrollbar, .cl-list::-webkit-scrollbar { width:8px; }
+      .rv-list::-webkit-scrollbar-thumb, .rn-list::-webkit-scrollbar-thumb, .cl-list::-webkit-scrollbar-thumb {
+        background:var(--border); border-radius:4px;
+      }
+      .rv-list::-webkit-scrollbar-track, .rn-list::-webkit-scrollbar-track, .cl-list::-webkit-scrollbar-track { background:transparent; }
       /* ---- Vivaldi-style widget management ----
          Every card is a widget: its header is the drag handle (the whole
          card reorders live while dragging, DOM order IS the saved order),
@@ -513,52 +551,57 @@ function newTabPage() {
         content: ''; display: inline-block; width: 8px; margin-left: -14px; margin-right: 6px;
         border-top: 2px dotted var(--text-dim); opacity: .55; transform: translateY(-3px);
       }
-      .nb-addrow { margin-top: 12px; display: flex; }
+      .nb-addrow { margin-top:8px; display: flex; }
       .nb-addbtn {
-        display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 14px;
+        display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px;
         border: 1px dashed var(--border); border-radius: 999px; background: transparent;
-        color: var(--text-dim); font-size: 12px; cursor: pointer;
+        color: var(--text-dim); font-size: 11.5px; cursor: pointer;
         transition: color .1s ease, border-color .1s ease;
       }
       .nb-addbtn:hover { color: var(--accent); border-color: var(--accent); }
       .nb-addbtn svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-      .nb-cardhead { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:11px; }
-      .nb-cardtitle { font-size:11px; color:var(--text-dim); text-transform:uppercase; letter-spacing:.06em; font-weight:600; }
+      .nb-cardhead { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:5px; }
+      .nb-cardtitle { font-size:10px; color:var(--text-dim); text-transform:uppercase; letter-spacing:.06em; font-weight:600; }
       .nb-iconbtn {
         display:inline-flex; align-items:center; justify-content:center; gap:5px;
-        height:26px; min-width:26px; padding:0 7px; border:none; border-radius:13px;
-        background:transparent; color:var(--text-dim); cursor:pointer; font-size:11.5px; flex-shrink:0;
+        height:22px; min-width:22px; padding:0 6px; border:none; border-radius:11px;
+        background:transparent; color:var(--text-dim); cursor:pointer; font-size:11px; flex-shrink:0;
         transition:background-color .1s ease,color .1s ease;
       }
       .nb-iconbtn:hover { background:var(--hover); color:var(--text); }
-      .nb-iconbtn svg { width:13px; height:13px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+      .nb-iconbtn svg { width:12px; height:12px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+      /* the size toggle (half &harr; full width) — the arrows squeeze together
+         on the half cards to hint "make me wider", and spread apart on the
+         full cards to hint "make me narrower" */
+      .nb-card.nb-half .nb-wsize .nb-ws-out { display:none; }
+      .nb-card.nb-full .nb-wsize .nb-ws-in { display:none; }
       /* ---- weather widget ---- */
-      .wx-place { font-size:12.5px; color:var(--text); font-weight:600; margin-bottom:8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .wx-now { display:flex; align-items:center; gap:14px; }
-      .wx-icon svg { width:52px; height:52px; fill:none; stroke:var(--text); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; display:block; }
-      .wx-temp { font-size:38px; font-weight:600; letter-spacing:-.02em; color:var(--text); line-height:1; }
-      .wx-temp sup { font-size:16px; font-weight:500; color:var(--text-dim); }
+      .wx-place { font-size:11.5px; color:var(--text); font-weight:600; margin-bottom:5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .wx-now { display:flex; align-items:center; gap:10px; }
+      .wx-icon svg { width:34px; height:34px; fill:none; stroke:var(--text); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; display:block; }
+      .wx-temp { font-size:25px; font-weight:600; letter-spacing:-.02em; color:var(--text); line-height:1; }
+      .wx-temp sup { font-size:12px; font-weight:500; color:var(--text-dim); }
       .wx-condbox { min-width:0; margin-left:2px; }
-      .wx-cond { font-size:12.5px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .wx-hl { font-size:11px; color:var(--text-dim); margin-top:3px; white-space:nowrap; }
-      .wx-stats { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin-top:13px; }
-      .wx-stat { background:var(--hover); border-radius:9px; padding:7px 9px; min-width:0; }
-      .wx-stat b { display:block; font-size:12px; color:var(--text); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .wx-stat span { display:block; font-size:9.5px; color:var(--text-dim); margin-top:2px; text-transform:uppercase; letter-spacing:.05em; }
-      .wx-strip { display:grid; grid-template-columns:repeat(5,1fr); gap:6px; margin-top:13px; }
-      .wx-h { text-align:center; padding:7px 2px 6px; border-radius:9px; background:var(--hover); min-width:0; }
-      .wx-h b { display:block; font-size:10px; color:var(--text-dim); font-weight:500; }
-      .wx-h svg { width:17px; height:17px; fill:none; stroke:var(--text); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; margin:5px 0 4px; }
-      .wx-h i { font-style:normal; font-size:11.5px; color:var(--text); font-weight:600; }
-      .wx-days { margin-top:9px; }
-      .wx-day { display:flex; align-items:center; gap:10px; padding:6px 2px; border-top:1px solid var(--border); font-size:12px; color:var(--text); }
+      .wx-cond { font-size:11.5px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .wx-hl { font-size:10px; color:var(--text-dim); margin-top:2px; white-space:nowrap; }
+      .wx-stats { display:grid; grid-template-columns:repeat(3,1fr); gap:5px; margin-top:8px; }
+      .wx-stat { background:var(--hover); border-radius:7px; padding:5px 7px; min-width:0; }
+      .wx-stat b { display:block; font-size:11px; color:var(--text); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .wx-stat span { display:block; font-size:8.5px; color:var(--text-dim); margin-top:1px; text-transform:uppercase; letter-spacing:.05em; }
+      .wx-strip { display:grid; grid-template-columns:repeat(5,1fr); gap:5px; margin-top:8px; }
+      .wx-h { text-align:center; padding:5px 2px 4px; border-radius:7px; background:var(--hover); min-width:0; }
+      .wx-h b { display:block; font-size:9.5px; color:var(--text-dim); font-weight:500; }
+      .wx-h svg { width:14px; height:14px; fill:none; stroke:var(--text); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; margin:3px 0 2px; }
+      .wx-h i { font-style:normal; font-size:10.5px; color:var(--text); font-weight:600; }
+      .wx-days { margin-top:6px; }
+      .wx-day { display:flex; align-items:center; gap:9px; padding:3px 2px; border-top:1px solid var(--border); font-size:11px; color:var(--text); }
       .wx-day span:first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .wx-day svg { width:17px; height:17px; fill:none; stroke:var(--text); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; flex-shrink:0; }
-      .wx-day .wx-hl2 { font-size:11px; color:var(--text-dim); white-space:nowrap; font-variant-numeric:tabular-nums; }
-      .wx-msg { font-size:12px; color:var(--text-dim); line-height:1.6; padding:8px 0 4px; }
-      .wx-skel { padding:10px 0 6px; }
-      .wx-skel i { display:block; height:10px; border-radius:5px; background:var(--hover); margin-bottom:9px; }
-      .wx-skel i:nth-child(1) { width:55%; height:14px; }
+      .wx-day svg { width:15px; height:15px; fill:none; stroke:var(--text); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; flex-shrink:0; }
+      .wx-day .wx-hl2 { font-size:10.5px; color:var(--text-dim); white-space:nowrap; font-variant-numeric:tabular-nums; }
+      .wx-msg { font-size:11.5px; color:var(--text-dim); line-height:1.6; padding:6px 0 3px; }
+      .wx-skel { padding:8px 0 4px; }
+      .wx-skel i { display:block; height:9px; border-radius:5px; background:var(--hover); margin-bottom:8px; }
+      .wx-skel i:nth-child(1) { width:55%; height:12px; }
       .wx-skel i:nth-child(2) { width:80%; }
       .wx-skel i:nth-child(3) { width:40%; }
       /* weather location picker — positioned absolutely in DOCUMENT
@@ -596,34 +639,89 @@ function newTabPage() {
       /* ---- recently visited widget ---- */
       .rv-list { display:flex; flex-direction:column; }
       .rv-row {
-        display:flex; align-items:center; gap:10px; padding:7px 8px; border-radius:9px;
+        display:flex; align-items:center; gap:9px; padding:5px 7px; border-radius:8px;
         cursor:grab; text-decoration:none; color:inherit; min-width:0;
         transition:background-color .1s ease; border:1px solid transparent;
       }
       .rv-row:hover { background:var(--hover); }
       .rv-row.dragging { opacity:.45; cursor:grabbing; }
-      .rv-row .rv-ic { width:26px; height:26px; border-radius:7px; flex-shrink:0; display:flex; align-items:center; justify-content:center; color:#fff; font-size:12px; font-weight:600; overflow:hidden; }
-      .rv-row .rv-ic img { width:26px; height:26px; border-radius:7px; object-fit:cover; display:block; }
+      .rv-row .rv-ic { width:22px; height:22px; border-radius:6px; flex-shrink:0; display:flex; align-items:center; justify-content:center; color:#fff; font-size:11px; font-weight:600; overflow:hidden; }
+      .rv-row .rv-ic img { width:22px; height:22px; border-radius:6px; object-fit:cover; display:block; }
       .rv-row .rv-main { display:block; flex:1; min-width:0; }
       /* Titles are <span>s — inline boxes ignore overflow/ellipsis, so a
          long title painted right through the card boundary (the row's own
          box stayed put while the text ran over). Blockifying the row's
          text spans is what actually arms the ellipsis. */
-      .rv-row .rv-title { display:block; font-size:12px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .rv-row .rv-sub { display:block; font-size:10px; color:var(--text-dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:1px; }
-      .rv-row .rv-time { font-size:10px; color:var(--text-dim); flex-shrink:0; white-space:nowrap; }
+      .rv-row .rv-title { display:block; font-size:11.5px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .rv-row .rv-sub { display:block; font-size:9.5px; color:var(--text-dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:1px; }
+      .rv-row .rv-time { font-size:9.5px; color:var(--text-dim); flex-shrink:0; white-space:nowrap; }
       .rv-empty { font-size:12px; color:var(--text-dim); line-height:1.6; padding:4px 2px 2px; }
+      /* ---- recent notes widget ---- */
+      .rn-list { display:flex; flex-direction:column; }
+      .rn-row {
+        display:flex; align-items:flex-start; gap:9px; padding:5px 7px; border-radius:8px;
+        text-decoration:none; color:inherit; min-width:0; border:1px solid transparent;
+        transition:background-color .1s ease;
+      }
+      .rn-row:hover { background:var(--hover); }
+      .rn-row .rn-ic {
+        width:22px; height:22px; border-radius:6px; flex-shrink:0; margin-top:1px;
+        display:flex; align-items:center; justify-content:center;
+        background:color-mix(in srgb, var(--accent) 14%, transparent); color:var(--accent);
+      }
+      .rn-row .rn-ic svg { width:13px; height:13px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+      .rn-row .rn-main { flex:1; min-width:0; }
+      .rn-row .rn-title { display:block; font-size:11.5px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .rn-row .rn-sub { display:block; font-size:9.5px; color:var(--text-dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:1px; }
+      .rn-row .rn-time { font-size:9.5px; color:var(--text-dim); flex-shrink:0; white-space:nowrap; margin-top:3px; }
+      .rn-foot { margin-top:6px; }
+      .rn-foot a { font-size:11px; color:var(--text-dim); text-decoration:none; display:inline-flex; align-items:center; gap:5px; padding:4px 6px; border-radius:7px; }
+      .rn-foot a:hover { color:var(--accent); background:var(--hover); }
+      .rn-foot svg { width:11px; height:11px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+      .rn-empty { font-size:12px; color:var(--text-dim); line-height:1.6; padding:4px 2px 2px; }
+      .rn-empty a { color:var(--accent); text-decoration:none; }
+      /* ---- clipboard history widget ---- */
+      .cl-list { display:flex; flex-direction:column; }
+      .cl-row {
+        display:flex; align-items:flex-start; gap:8px; padding:5px 7px; border-radius:8px;
+        cursor:pointer; min-width:0; border:1px solid transparent;
+        transition:background-color .1s ease;
+      }
+      .cl-row:hover { background:var(--hover); }
+      .cl-row .cl-txt {
+        flex:1; min-width:0; font-size:11px; color:var(--text); line-height:1.4; white-space:pre-wrap;
+        word-break:break-word; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden;
+        font-family:ui-monospace, 'Cascadia Mono', 'Source Code Pro', Menlo, Consolas, monospace;
+      }
+      .cl-row .cl-time { font-size:9.5px; color:var(--text-dim); flex-shrink:0; white-space:nowrap; margin-top:3px; }
+      .cl-empty { font-size:12px; color:var(--text-dim); line-height:1.6; padding:4px 2px 2px; }
+      .cl-hint { font-size:10px; color:var(--text-dim); padding:2px 8px 0; }
       /* ---- tiles card ---- */
       #tiles { margin-top:2px; }
-      #restoreRow { margin-top:10px; }
+      #restoreRow { margin-top:8px; }
+      /* ---- time widget (Vivaldi's clock card: analog face + digital readout,
+         ticking only while the page is visible) ---- */
+      .tmw-face svg { width:56px; height:56px; display:block; }
+      .tmw-now { display:flex; align-items:center; gap:12px; }
+      .tmw-digital { min-width:0; }
+      .tmw-time { font-size:24px; font-weight:600; letter-spacing:-.01em; color:var(--text); line-height:1.1; font-variant-numeric:tabular-nums; }
+      .tmw-time .tmw-sec { font-size:12px; font-weight:500; color:var(--text-dim); }
+      .tmw-date { font-size:11px; color:var(--text-dim); margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .tmw-rows { margin-top:7px; }
+      .tmw-zrow { display:flex; align-items:center; gap:8px; padding:3px 0; border-top:1px solid var(--border); font-size:11px; color:var(--text); }
+      .tmw-zrow span:first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .tmw-zrow b { font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; }
+      .tmw-zrow i { font-style:normal; font-size:9.5px; color:var(--text-dim); white-space:nowrap; }
+      .tmw-empty { font-size:11.5px; color:var(--text-dim); line-height:1.5; padding:4px 2px 2px; }
+      .tmw-empty a { color:var(--accent); text-decoration:none; }
       /* keep the hero markup honest on small windows */
-      @media (max-width: 700px) { .nb-hero { padding-top:6vh; } }
+      @media (max-width: 700px) { .nb-hero { padding-top:3vh; } }
     </style>
 
     <div class="nb-hero">
-      <div style="width:40px;height:40px;border-radius:50%;border:2px solid var(--accent);
-                  border-bottom-color:transparent;transform:rotate(-45deg);margin-bottom:22px"></div>
-      <div id="greeting" style="font-size:26px;font-weight:600;letter-spacing:-.02em;margin-bottom:30px;color:var(--text)"></div>
+      <div style="width:34px;height:34px;border-radius:50%;border:2px solid var(--accent);
+                  border-bottom-color:transparent;transform:rotate(-45deg);margin-bottom:12px"></div>
+      <div id="greeting" style="font-size:22px;font-weight:600;letter-spacing:-.02em;margin-bottom:14px;color:var(--text)"></div>
 
       <div style="width:100%;max-width:540px;position:relative">
         <input type="search" id="q" placeholder="Search or enter address" autofocus
@@ -647,13 +745,36 @@ function newTabPage() {
 
     <div class="nb-dash">
       <div class="nb-grid" id="nbGrid">
-        <section class="nb-card nb-w" id="wxCard" data-widget="weather" aria-label="Weather">
+        <section class="nb-card nb-w nb-half" id="timeCard" data-widget="time" aria-label="Time">
+          <div class="nb-cardhead" data-drag draggable="true" title="Drag to move this widget">
+            <div class="nb-cardtitle">Time</div>
+            <div style="display:flex;gap:2px">
+              <button class="nb-iconbtn nb-wsize" data-size="time" title="Switch between half and full width">
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
+              </button>
+              <button class="nb-iconbtn nb-wremove" data-remove="time" title="Remove widget">&times;</button>
+            </div>
+          </div>
+          <div class="tmw-now">
+            <div class="tmw-face" id="tmwFace" aria-hidden="true"></div>
+            <div class="tmw-digital">
+              <div class="tmw-time" id="tmwTime">--:--</div>
+              <div class="tmw-date" id="tmwDate">&mdash;</div>
+            </div>
+          </div>
+          <div class="tmw-rows" id="tmwRows"></div>
+        </section>
+
+        <section class="nb-card nb-w nb-half" id="wxCard" data-widget="weather" aria-label="Weather">
           <div class="nb-cardhead" data-drag draggable="true" title="Drag to move this widget">
             <div class="nb-cardtitle">Weather</div>
             <div style="display:flex;gap:2px">
               <button class="nb-iconbtn" id="wxUnitBtn" title="Switch between Celsius and Fahrenheit">&deg;C</button>
               <button class="nb-iconbtn" id="wxLocBtn" title="Change location">
                 <svg viewBox="0 0 24 24"><path d="M12 21s-7-6.1-7-11a7 7 0 0 1 14 0c0 4.9-7 11-7 11z"/><circle cx="12" cy="10" r="2.6"/></svg>
+              </button>
+              <button class="nb-iconbtn nb-wsize" data-size="weather" title="Switch between half and full width">
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
               </button>
               <button class="nb-iconbtn nb-wremove" data-remove="weather" title="Remove widget">&times;</button>
             </div>
@@ -663,18 +784,61 @@ function newTabPage() {
           </div>
         </section>
 
-        <section class="nb-card nb-w" id="recentCard" data-widget="recent" aria-label="Recently visited">
+        <section class="nb-card nb-w nb-half" id="recentCard" data-widget="recent" aria-label="Recently visited">
           <div class="nb-cardhead" data-drag draggable="true" title="Drag to move this widget">
             <div class="nb-cardtitle">Recently visited</div>
-            <button class="nb-iconbtn nb-wremove" data-remove="recent" title="Remove widget">&times;</button>
+            <div style="display:flex;gap:2px">
+              <button class="nb-iconbtn nb-wsize" data-size="recent" title="Switch between half and full width">
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
+              </button>
+              <button class="nb-iconbtn nb-wremove" data-remove="recent" title="Remove widget">&times;</button>
+            </div>
           </div>
           <div class="rv-list" id="recentList"><div class="rv-empty">Pages you visit will appear here.</div></div>
         </section>
 
-        <section class="nb-card nb-w" id="tilesCard" data-widget="tiles" style="grid-column:1/-1" aria-label="Frequently visited">
+        <section class="nb-card nb-w nb-half" id="notesCard" data-widget="notes" aria-label="Recent notes">
+          <div class="nb-cardhead" data-drag draggable="true" title="Drag to move this widget">
+            <div class="nb-cardtitle">Recent notes</div>
+            <div style="display:flex;gap:2px">
+              <button class="nb-iconbtn nb-wsize" data-size="notes" title="Switch between half and full width">
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
+              </button>
+              <button class="nb-iconbtn nb-wremove" data-remove="notes" title="Remove widget">&times;</button>
+            </div>
+          </div>
+          <div class="rn-list" id="notesWList"><div class="rn-empty">Documents you edit in the Notes app will appear here.</div></div>
+          <div class="rn-foot">
+            <a href="daybreak://notes">
+              <svg viewBox="0 0 24 24"><rect x="4" y="4" width="12" height="16" rx="2"/><path d="M16 9h4v11a1.5 1.5 0 0 1-1.5 1.5H8"/><path d="M7.5 8.5h5M7.5 12h5M7.5 15.5h3"/></svg>
+              Open Notes
+            </a>
+          </div>
+        </section>
+
+        <section class="nb-card nb-w nb-half" id="clipCard" data-widget="clip" aria-label="Clipboard history">
+          <div class="nb-cardhead" data-drag draggable="true" title="Drag to move this widget">
+            <div class="nb-cardtitle">Clipboard history</div>
+            <div style="display:flex;gap:2px">
+              <button class="nb-iconbtn nb-wsize" data-size="clip" title="Switch between half and full width">
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
+              </button>
+              <button class="nb-iconbtn nb-wremove" data-remove="clip" title="Remove widget">&times;</button>
+            </div>
+          </div>
+          <div class="cl-list" id="clipWList"><div class="cl-empty">Nothing copied yet &mdash; copies made anywhere land here.</div></div>
+          <div class="cl-hint">Click an entry to put it back on the clipboard.</div>
+        </section>
+
+        <section class="nb-card nb-w nb-half" id="tilesCard" data-widget="tiles" aria-label="Frequently visited">
           <div class="nb-cardhead" data-drag draggable="true" title="Drag to move this widget">
             <div class="nb-cardtitle" id="tilesLabel" style="display:none">Frequently visited</div>
-            <button class="nb-iconbtn nb-wremove" data-remove="tiles" title="Remove widget">&times;</button>
+            <div style="display:flex;gap:2px">
+              <button class="nb-iconbtn nb-wsize" data-size="tiles" title="Switch between half and full width">
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
+              </button>
+              <button class="nb-iconbtn nb-wremove" data-remove="tiles" title="Remove widget">&times;</button>
+            </div>
           </div>
           <div id="tiles"></div>
           <div id="restoreRow" style="display:none">
@@ -753,12 +917,12 @@ function newTabPage() {
       var safeTitle = escapeHtml(title || host);
       var safeLetter = escapeHtml(letter);
       var iconHtml = favicon
-        ? '<img src="' + escapeHtml(favicon) + '" alt="" style="width:30px;height:30px;flex-shrink:0;border-radius:7px;object-fit:cover" onerror="this.remove()">'
-        : '<div style="width:30px;height:30px;flex-shrink:0;border-radius:7px;display:flex;align-items:center;justify-content:center;' +
-            'background:hsl(' + hue + ',55%,45%);color:#fff;font-size:13px;font-weight:600">' + safeLetter + '</div>';
+        ? '<img src="' + escapeHtml(favicon) + '" alt="" style="width:28px;height:28px;flex-shrink:0;border-radius:7px;object-fit:cover" onerror="this.remove()">'
+        : '<div style="width:28px;height:28px;flex-shrink:0;border-radius:7px;display:flex;align-items:center;justify-content:center;' +
+            'background:hsl(' + hue + ',55%,45%);color:#fff;font-size:12.5px;font-weight:600">' + safeLetter + '</div>';
       return '<a href="' + safeUrl + '" data-url="' + safeUrl + '" data-id="' + escapeHtml(id || '') + '" draggable="true" ' +
-        'style="text-decoration:none;color:inherit;display:flex;align-items:center;gap:10px;' +
-        'padding:11px 12px;border-radius:9px;border:1px solid var(--border);background:var(--panel);cursor:pointer;' +
+        'style="text-decoration:none;color:inherit;display:flex;align-items:center;gap:9px;' +
+        'padding:9px 11px;border-radius:9px;border:1px solid var(--border);background:var(--panel);cursor:pointer;' +
         'transition:border-color .12s ease,transform .12s ease" ' +
         'onmouseover="this.style.borderColor=\\'var(--accent)\\';this.style.transform=\\'translateY(-1px)\\'" ' +
         'onmouseout="this.style.borderColor=\\'var(--border)\\';this.style.transform=\\'none\\'">' +
@@ -828,7 +992,7 @@ function newTabPage() {
         return;
       }
       label.style.display = 'block';
-      el.innerHTML = '<div id="tilesGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px">' +
+      el.innerHTML = '<div id="tilesGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px">' +
         picked.map(function (t) { return tile(t.url, t.title, t.favicon, t.bookmarkId); }).join('') + '</div>';
       wireTiles();
     }
@@ -1061,6 +1225,70 @@ function newTabPage() {
           return b.timestamp - a.timestamp; // newer first among unordered
         });
         renderRecent(list.slice(0, 8));
+      }).catch(function () { /* the empty state stays */ });
+    }
+
+    // ---- Recent notes widget ----
+    // The Notes app's document list, newest first. Rows deep-link into the
+    // app (?doc=<id> opens that exact document) and the list re-renders
+    // itself from the store broadcast whenever a note changes anywhere —
+    // the widget holds no state of its own, so a sync is one IPC read.
+    var NOTE_COUNT = 6;
+    function relTime(ts) {
+      var d = Date.now() - Number(ts || 0);
+      if (d < 60e3) return 'just now';
+      if (d < 3600e3) return Math.floor(d / 60e3) + 'm ago';
+      if (d < 86400e3) return Math.floor(d / 3600e3) + 'h ago';
+      if (d < 7 * 86400e3) return Math.floor(d / 86400e3) + 'd ago';
+      var dt = new Date(Number(ts));
+      return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    }
+    function refreshNotesWidget() {
+      var el = document.getElementById('notesWList');
+      if (!el) return;
+      window.internalAPI.getNotes().then(function (docs) {
+        if (!Array.isArray(docs)) return;
+        if (!docs.length) {
+          el.innerHTML = '<div class="rn-empty">No documents yet &mdash; <a href="daybreak://notes">open the Notes app</a> to write one.</div>';
+          return;
+        }
+        el.innerHTML = docs.slice(0, NOTE_COUNT).map(function (d) {
+          return '<a class="rn-row" href="daybreak://notes?doc=' + encodeURIComponent(d.id || '') + '">' +
+            '<span class="rn-ic"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 12h6M9 15.5h6M9 8.5h2.5"/></svg></span>' +
+            '<span class="rn-main"><span class="rn-title">' + escapeHtml(d.title || 'Untitled document') + '</span></span>' +
+            '<span class="rn-time">' + escapeHtml(relTime(d.updatedAt)) + '</span>' +
+            '</a>';
+        }).join('');
+      }).catch(function () { /* the empty state stays */ });
+    }
+
+    // ---- Clipboard history widget ----
+    // The store the Clipboard history app serves (main.js watches the
+    // system clipboard): newest first, click copies the entry back to the
+    // clipboard. Re-renders from the store broadcast, no polling of its own.
+    var CLIP_COUNT = 7;
+    function refreshClipWidget() {
+      var el = document.getElementById('clipWList');
+      if (!el) return;
+      window.internalAPI.getClipboard().then(function (items) {
+        if (!Array.isArray(items)) return;
+        if (!items.length) {
+          el.innerHTML = '<div class="cl-empty">Nothing copied yet &mdash; copies made anywhere land here.</div>';
+          return;
+        }
+        el.innerHTML = items.slice(0, CLIP_COUNT).map(function (it) {
+          return '<div class="cl-row" data-id="' + escapeHtml(it.id || '') + '" title="Copy this entry to the clipboard">' +
+            '<span class="cl-txt">' + escapeHtml(String(it.text || '').slice(0, 400)) + '</span>' +
+            '<span class="cl-time">' + escapeHtml(relTime(it.timestamp)) + '</span>' +
+            '</div>';
+        }).join('');
+        el.querySelectorAll('.cl-row').forEach(function (row) {
+          row.addEventListener('click', function () {
+            window.internalAPI.copyClipboardItem(row.getAttribute('data-id')).then(function (res) {
+              showToast(res && res.ok ? 'Copied \u2014 paste it anywhere' : ((res && res.error) || 'That copy is gone'));
+            }).catch(function () { showToast('Could not copy that entry'); });
+          });
+        });
       }).catch(function () { /* the empty state stays */ });
     }
 
@@ -1416,9 +1644,94 @@ function newTabPage() {
     onStoreSync('history', function () { refreshTiles(); refreshRecent(); });
     onStoreSync('settings', refreshTiles);
     onStoreSync('favicons', function () { refreshTiles(); refreshRecent(); });
+    onStoreSync('notes', refreshNotesWidget);     // a note saved/deleted anywhere re-renders the widget
+    onStoreSync('clipboard', refreshClipWidget);  // every new copy lands in the widget live
 
     refreshTiles().catch(function () {});
     refreshRecent();
+    refreshNotesWidget();
+    refreshClipWidget();
+
+    // ---- Time widget ----
+    // Vivaldi's clock card: a small analog face beside a digital readout,
+    // the date underneath, and the world clocks the Time app keeps (the
+    // same localStorage list — one configuration, two views). The tick runs
+    // once a second but ONLY does work while the page is visible AND the
+    // card is on the board: a hidden New Tab costs nothing and resyncs from
+    // Date.now() the moment it returns, so there is no drift and no hidden
+    // CPU.
+    var tmwHour, tmwMin, tmwSec;
+    (function () {
+      var NS = 'http://www.w3.org/2000/svg';
+      var svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('viewBox', '0 0 100 100');
+      var face = document.createElementNS(NS, 'circle');
+      face.setAttribute('cx', '50'); face.setAttribute('cy', '50'); face.setAttribute('r', '46');
+      face.setAttribute('fill', 'none'); face.setAttribute('stroke', 'var(--border)'); face.setAttribute('stroke-width', '4');
+      svg.appendChild(face);
+      [0, 90, 180, 270].forEach(function (deg) { // four main ticks only — a widget stays airy
+        var t = document.createElementNS(NS, 'line');
+        var a = deg * Math.PI / 180;
+        t.setAttribute('x1', 50 + 36 * Math.sin(a)); t.setAttribute('y1', 50 - 36 * Math.cos(a));
+        t.setAttribute('x2', 50 + 43 * Math.sin(a)); t.setAttribute('y2', 50 - 43 * Math.cos(a));
+        t.setAttribute('stroke', 'var(--text-dim)'); t.setAttribute('stroke-width', '3.4'); t.setAttribute('stroke-linecap', 'round');
+        svg.appendChild(t);
+      });
+      function hand(len, w, col) {
+        var l = document.createElementNS(NS, 'line');
+        l.setAttribute('x1', '50'); l.setAttribute('y1', '50');
+        l.setAttribute('x2', '50'); l.setAttribute('y2', 50 - len);
+        l.setAttribute('stroke', col); l.setAttribute('stroke-width', w); l.setAttribute('stroke-linecap', 'round');
+        svg.appendChild(l);
+        return l;
+      }
+      tmwHour = hand(23, 7, 'var(--text)');
+      tmwMin = hand(33, 5, 'var(--text)');
+      tmwSec = hand(38, 2.4, 'var(--accent)');
+      var hub = document.createElementNS(NS, 'circle');
+      hub.setAttribute('cx', '50'); hub.setAttribute('cy', '50'); hub.setAttribute('r', '4.5');
+      hub.setAttribute('fill', 'var(--accent)');
+      svg.appendChild(hub);
+      document.getElementById('tmwFace').appendChild(svg);
+    })();
+    function tmwZoneList() {
+      try { var v = JSON.parse(localStorage.getItem('tmWorldZones') || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+    }
+    function tmwZoneLabel(z) { return String(z).split('/').pop().replace(/_/g, ' '); }
+    function tmwZoneTime(now, z) {
+      try { return now.toLocaleTimeString('en-US', { timeZone: z, hour: 'numeric', minute: '2-digit' }); }
+      catch (e) { return '--:--'; }
+    }
+    function tmwTick() {
+      if (document.hidden) return;
+      var card = document.getElementById('timeCard');
+      if (!card || card.style.display === 'none') return; // removed from the board: no work
+      var now = new Date();
+      var h = now.getHours() % 12, m = now.getMinutes(), s = now.getSeconds();
+      if (tmwHour) {
+        tmwHour.setAttribute('transform', 'rotate(' + ((h + m / 60) * 30) + ' 50 50)');
+        tmwMin.setAttribute('transform', 'rotate(' + ((m + s / 60) * 6) + ' 50 50)');
+        tmwSec.setAttribute('transform', 'rotate(' + (s * 6) + ' 50 50)');
+      }
+      var tEl = document.getElementById('tmwTime');
+      var hrs24 = now.getHours();
+      var hr12 = hrs24 % 12 === 0 ? 12 : hrs24 % 12;
+      var ampm = hrs24 < 12 ? 'AM' : 'PM';
+      tEl.textContent = hr12 + ':' + String(m).padStart(2, '0') + ' ' + ampm;
+      document.getElementById('tmwDate').textContent = now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+      var rows = document.getElementById('tmwRows');
+      var zones = tmwZoneList();
+      if (!zones.length) {
+        rows.innerHTML = '<div class="tmw-empty">World clocks you add in the <a href="daybreak://time">Time app</a> show up here.</div>';
+        return;
+      }
+      rows.innerHTML = zones.slice(0, 4).map(function (z) {
+        return '<div class="tmw-zrow"><span>' + escapeHtml(tmwZoneLabel(z)) + '</span><b>' + escapeHtml(tmwZoneTime(now, z)) + '</b></div>';
+      }).join('');
+    }
+    setInterval(tmwTick, 1000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) tmwTick(); });
+    tmwTick();
 
     // ---- Vivaldi-style widget management ----
     // The dashboard is a widget board now. Each card is a widget the user
@@ -1429,8 +1742,8 @@ function newTabPage() {
     // localStorage as one ordered id list — hidden widgets keep their DOM
     // and state (display:none, never destroyed), so restoring one costs no
     // re-fetch of weather data or history and all the wiring survives.
-    var WIDGET_LABELS = { weather: 'Weather', recent: 'Recently visited', tiles: 'Frequently visited' };
-    var WIDGET_IDS = ['weather', 'recent', 'tiles'];
+    var WIDGET_LABELS = { time: 'Time', weather: 'Weather', recent: 'Recently visited', notes: 'Recent notes', clip: 'Clipboard history', tiles: 'Frequently visited' };
+    var WIDGET_IDS = ['time', 'weather', 'recent', 'notes', 'clip', 'tiles'];
     var nbGrid = document.getElementById('nbGrid');
     var nbWidgetOrder = [];
     try {
@@ -1439,9 +1752,44 @@ function newTabPage() {
       nbWidgetOrder = nbWidgetOrder.filter(function (id) { return WIDGET_IDS.indexOf(id) !== -1; });
       WIDGET_IDS.forEach(function (id) { if (nbWidgetOrder.indexOf(id) === -1) nbWidgetOrder.push(id); }); // upgrade: new widgets join the board
     } catch (e) { nbWidgetOrder = WIDGET_IDS.slice(); }
+    // Upgrades from the old 3-widget board: a stale order carrying only the
+    // original trio keeps those first and appends the newcomers at the end.
+    // (The pre-4.0-era hardcoded full-width tiles card also becomes a normal
+    // half card here — full width is now a choice, not a default.)
     function saveWidgetOrder() {
       try { localStorage.setItem('nbWidgetOrder', JSON.stringify(nbWidgetOrder)); } catch (e) { /* session-only then */ }
     }
+    // ---- per-widget width (half | full) ----
+    // Every widget starts at half width so two can share a row; the toggle
+    // on each header flips it. Sizes persist in their own localStorage map
+    // so an order drag never has to touch them.
+    var nbWidgetSizes = {};
+    try {
+      nbWidgetSizes = JSON.parse(localStorage.getItem('nbWidgetSizes') || 'null') || {};
+      if (!nbWidgetSizes || typeof nbWidgetSizes !== 'object' || Array.isArray(nbWidgetSizes)) nbWidgetSizes = {};
+    } catch (e) { nbWidgetSizes = {}; }
+    function applyWidgetSize(id) {
+      var card = widgetCard(id);
+      if (!card) return;
+      var full = nbWidgetSizes[id] === 'full';
+      card.classList.toggle('nb-full', full);
+      card.classList.toggle('nb-half', !full);
+      var btn = card.querySelector('.nb-wsize');
+      if (btn) btn.title = full ? 'Make this widget half width' : 'Make this widget full width';
+    }
+    function saveWidgetSizes() {
+      try { localStorage.setItem('nbWidgetSizes', JSON.stringify(nbWidgetSizes)); } catch (e) { /* session-only then */ }
+    }
+    WIDGET_IDS.forEach(applyWidgetSize);
+    nbGrid.querySelectorAll('.nb-wsize[data-size]').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var id = btn.getAttribute('data-size');
+        nbWidgetSizes[id] = nbWidgetSizes[id] === 'full' ? 'half' : 'full';
+        saveWidgetSizes();
+        applyWidgetSize(id);
+      });
+    });
     function widgetCard(id) { return document.querySelector('.nb-card[data-widget="' + id + '"]'); }
     // Layout = move every active card into saved order (appendChild moves,
     // it does not re-render) and hide the rest. Nothing is rebuilt, so a
@@ -1492,7 +1840,14 @@ function newTabPage() {
         e.preventDefault();
         if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
         var r = card.getBoundingClientRect();
-        var after = e.clientY > r.top + r.height / 2; // works for the full-width tiles card and the 2-column cells alike
+        // On the multi-column board the pointer's side of the TARGET decides:
+        // hovering a card in the SAME visual row as the dragged one reads the
+        // left/right half (drop before/after in that row), any other card
+        // reads the top/bottom half — the old height-only rule dropped a
+        // same-row drag on the wrong side half the time.
+        var sameRow = dragCardEl.getBoundingClientRect().top - r.top < r.height / 2
+                   && r.top - dragCardEl.getBoundingClientRect().top < r.height / 2;
+        var after = sameRow ? (e.clientX > r.left + r.width / 2) : (e.clientY > r.top + r.height / 2);
         if (after && card.nextSibling !== dragCardEl) nbGrid.insertBefore(dragCardEl, card.nextSibling);
         else if (!after && card.previousSibling !== dragCardEl) nbGrid.insertBefore(dragCardEl, card);
         card.classList.add('nb-dropring');
@@ -1518,6 +1873,9 @@ function newTabPage() {
             applyWidgetLayout();
             renderAddMenu();
             if (id === 'weather') { if (!wxCur()) wxDetect(false); else wxLoad(); } // a restored card never shows stale data
+            if (id === 'notes') refreshNotesWidget();
+            if (id === 'clip') refreshClipWidget();
+            if (id === 'time') tmwTick(); // repaint the clock the moment it returns
           });
         });
       }
@@ -5169,6 +5527,13 @@ function notesPage() {
       .nt-tb.on { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
       .nt-tb svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
       .nt-tb svg .f { fill: currentColor; stroke: none; }
+      /* The GitHub Markdown mode switch is the one toolbar control a Docs
+         grammar of bare icons hides — and the one people look for when a
+         note "should render like a README". It gets a labeled pill so the
+         feature is discoverable, while every other control stays an icon. */
+      .nt-tb.nt-tb-labeled { width: auto; padding: 0 9px; gap: 5px; border: 1px solid var(--border); border-radius: 999px; }
+      .nt-tb.nt-tb-labeled:hover { border-color: var(--accent); }
+      .nt-tb.nt-tb-labeled span { font-size: 10.5px; font-weight: 650; letter-spacing: .02em; white-space: nowrap; }
       .nt-sel {
         height: 26px; border: 1px solid transparent; border-radius: 4px; background: transparent;
         color: var(--text); font-size: 12px; outline: none; cursor: pointer; flex-shrink: 0;
@@ -5231,6 +5596,28 @@ function notesPage() {
       }
       .nt-doc th { background: #f1f3f4; font-weight: 600; }
       .nt-doc s, .nt-doc strike { color: inherit; }
+      /* ---- GitHub Markdown mode ---- */
+      .nt-toolbar.nt-disabled { opacity: .4; pointer-events: none; }
+      #ntGhWrap { width: 100%; max-width: 1012px; margin: 0 auto; background: var(--bg); min-height: 100%; }
+      .nt-gh-tabs {
+        display: flex; align-items: center; gap: 4px; padding: 10px 16px 0;
+        border-bottom: 1px solid var(--border); position: sticky; top: 0;
+        background: var(--bg); z-index: 5;
+      }
+      .nt-gh-tab {
+        border: none; background: transparent; cursor: pointer; color: var(--text-dim);
+        font-size: 13px; padding: 7px 13px 9px; border-bottom: 2px solid transparent; line-height: 1.4;
+      }
+      .nt-gh-tab:hover { color: var(--text); }
+      .nt-gh-tab.on { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
+      .nt-gh-hint { margin-left: auto; font-size: 10.5px; color: var(--text-dim); padding: 0 2px 8px 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #ntGhSrc {
+        display: block; width: 100%; box-sizing: border-box; min-height: 60vh; padding: 16px 22px 40px;
+        border: none; outline: none; resize: none; background: transparent; color: var(--text);
+        font-family: ui-monospace, 'Cascadia Mono', 'Source Code Pro', Menlo, Consolas, monospace;
+        font-size: 14px; line-height: 1.65; tab-size: 4;
+      }
+      #ntGhFrame { min-height: 60vh; }
       /* right-click context menu (Google-Docs style: icon rows, separators,
          disabled states, right-aligned shortcut hints, submenus) */
       .nt-ctx {
@@ -5372,12 +5759,72 @@ function notesPage() {
           </select>
           <select class="nt-sel" id="selFont" title="Font" aria-label="Font">
             <option value="">Font</option>
-            <option value="Arial">Arial</option>
-            <option value="Georgia">Georgia</option>
-            <option value="'Times New Roman'">Times New Roman</option>
-            <option value="Verdana">Verdana</option>
-            <option value="'Trebuchet MS'">Trebuchet MS</option>
-            <option value="'Courier New'">Courier New</option>
+            <optgroup label="Sans-serif">
+              <option value="Arial, 'Helvetica Neue', Helvetica, sans-serif">Arial</option>
+              <option value="Helvetica, Arial, sans-serif">Helvetica</option>
+              <option value="Verdana, Geneva, DejaVu Sans, sans-serif">Verdana</option>
+              <option value="'Trebuchet MS', 'Segoe UI', Tahoma, sans-serif">Trebuchet MS</option>
+              <option value="Tahoma, Verdana, 'DejaVu Sans', sans-serif">Tahoma</option>
+              <option value="Calibri, Carlito, 'Segoe UI', sans-serif">Calibri</option>
+              <option value="Candara, Caladea, sans-serif">Candara</option>
+              <option value="Corbel, 'Liberation Sans', sans-serif">Corbel</option>
+              <option value="'Segoe UI', 'SF Pro Text', Roboto, Ubuntu, sans-serif">Segoe UI</option>
+              <option value="Roboto, 'Noto Sans', 'Liberation Sans', sans-serif">Roboto</option>
+              <option value="'Noto Sans', 'Open Sans', 'Segoe UI', sans-serif">Noto Sans</option>
+              <option value="'Open Sans', 'Noto Sans', Arial, sans-serif">Open Sans</option>
+              <option value="Lato, 'Segoe UI', Arial, sans-serif">Lato</option>
+              <option value="Inter, Roboto, 'Segoe UI', sans-serif">Inter</option>
+              <option value="Ubuntu, 'Liberation Sans', 'Segoe UI', sans-serif">Ubuntu</option>
+              <option value="'Liberation Sans', Arial, 'Noto Sans', sans-serif">Liberation Sans</option>
+              <option value="Impact, 'Arial Narrow', sans-serif">Impact</option>
+              <option value="'Comic Sans MS', 'Comic Neue', 'Segoe UI', cursive">Comic Sans MS</option>
+              <option value="'Trebuchet MS', 'Segoe UI', Tahoma, sans-serif">Trebuchet MS</option>
+              <option value="'Franklin Gothic Medium', 'Franklin Gothic', 'Arial Narrow', Arial, sans-serif">Franklin Gothic</option>
+              <option value="'Century Gothic', 'URW Gothic', 'Avant Garde', Futura, sans-serif">Century Gothic</option>
+              <option value="Bahnschrift, 'DIN Alternate', 'Franklin Gothic Medium', 'Segoe UI', sans-serif">Bahnschrift</option>
+              <option value="'Arial Black', 'Arial Bold', Gadget, sans-serif">Arial Black</option>
+              <option value="'Lucida Grande', 'Lucida Sans Unicode', 'Lucida Sans', Tahoma, sans-serif">Lucida Grande</option>
+              <option value="'PT Sans', 'Noto Sans', 'Liberation Sans', Arial, sans-serif">PT Sans</option>
+              <option value="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">System UI</option>
+            </optgroup>
+            <optgroup label="Serif">
+              <option value="Georgia, 'Noto Serif', 'Liberation Serif', serif">Georgia</option>
+              <option value="'Times New Roman', 'Liberation Serif', 'Nimbus Roman', serif">Times New Roman</option>
+              <option value="Cambria, Caladea, Georgia, serif">Cambria</option>
+              <option value="Constantia, 'Palatino Linotype', Georgia, serif">Constantia</option>
+              <option value="Garamond, 'EB Garamond', Georgia, serif">Garamond</option>
+              <option value="'Palatino Linotype', Palatino, 'Book Antiqua', 'URW Palladio L', serif">Palatino</option>
+              <option value="'Book Antiqua', 'Palatino Linotype', Palatino, serif">Book Antiqua</option>
+              <option value="'Bookman Old Style', 'URW Bookman', Bookman, serif">Bookman Old Style</option>
+              <option value="'Noto Serif', 'Liberation Serif', Georgia, serif">Noto Serif</option>
+              <option value="'Liberation Serif', 'Times New Roman', 'Nimbus Roman', serif">Liberation Serif</option>
+              <option value="Optima, Candara, 'Segoe UI', sans-serif">Optima</option>
+              <option value="Baskerville, 'Baskerville Old Face', 'Palatino Linotype', 'URW Palladio L', Georgia, serif">Baskerville</option>
+              <option value="'American Typewriter', 'Courier Prime', 'Courier New', 'Bookman Old Style', serif">American Typewriter</option>
+              <option value="Didot, 'Bodoni MT', 'Bodoni 72', 'Times New Roman', serif">Didot</option>
+              <option value="'Hoefler Text', 'Bodoni MT', Georgia, 'Liberation Serif', serif">Hoefler Text</option>
+              <option value="Charter, 'Bitstream Charter', 'Sitka Text', Cambria, Georgia, serif">Charter</option>
+              <option value="'PT Serif', 'Noto Serif', 'Liberation Serif', Georgia, serif">PT Serif</option>
+              <option value="Rockwell, 'Rockwell Nova', 'Roboto Slab', 'DejaVu Serif', serif">Rockwell</option>
+            </optgroup>
+            <optgroup label="Monospace">
+              <option value="'Courier New', 'Liberation Mono', 'Courier Prime', monospace">Courier New</option>
+              <option value="Consolas, 'Liberation Mono', Menlo, monospace">Consolas</option>
+              <option value="Menlo, Monaco, Consolas, 'DejaVu Sans Mono', monospace">Menlo</option>
+              <option value="Monaco, Menlo, Consolas, monospace">Monaco</option>
+              <option value="'Cascadia Code', 'Cascadia Mono', Consolas, 'Fira Code', monospace">Cascadia Code</option>
+              <option value="'Fira Code', 'Cascadia Code', Consolas, monospace">Fira Code</option>
+              <option value="'Source Code Pro', 'Cascadia Mono', Consolas, monospace">Source Code Pro</option>
+              <option value="'Liberation Mono', 'Courier New', monospace">Liberation Mono</option>
+              <option value="'DejaVu Sans Mono', 'Liberation Mono', Menlo, monospace">DejaVu Sans Mono</option>
+              <option value="'JetBrains Mono', 'Cascadia Code', 'Fira Code', Consolas, monospace">JetBrains Mono</option>
+              <option value="'IBM Plex Mono', 'Cascadia Mono', Consolas, 'Liberation Mono', monospace">IBM Plex Mono</option>
+              <option value="'Roboto Mono', 'DejaVu Sans Mono', 'Liberation Mono', Menlo, monospace">Roboto Mono</option>
+              <option value="'Ubuntu Mono', 'DejaVu Sans Mono', 'Liberation Mono', monospace">Ubuntu Mono</option>
+              <option value="'PT Mono', 'DejaVu Sans Mono', 'Liberation Mono', monospace">PT Mono</option>
+              <option value="'Courier Prime', 'Courier New', 'Liberation Mono', monospace">Courier Prime</option>
+              <option value="'SF Mono', Menlo, Monaco, 'Cascadia Mono', 'Segoe UI Mono', monospace">SF Mono</option>
+            </optgroup>
           </select>
           <select class="nt-sel" id="selSize" title="Font size" aria-label="Font size">
             <option value="">Size</option>
@@ -5412,6 +5859,7 @@ function notesPage() {
           <span class="nt-sep"></span>
           <button class="nt-tb" id="tbFormula" title="Insert formula (KaTeX)"><svg viewBox="0 0 24 24"><path d="M5 19c2.8 0 3.4-2.6 3.8-5.5C9.2 10.4 9.6 7 12.5 7"/><path d="M6.5 11h8"/><path d="M14.5 11c2.5 0 3 2 3 4s.7 4 3.5 4" stroke-width="1.6"/></svg></button>
           <button class="nt-tb" data-cmd="insertHorizontalRule" title="Horizontal rule"><svg viewBox="0 0 24 24"><line x1="4" y1="12" x2="20" y2="12" stroke-width="1.9"/><line x1="8" y1="7" x2="16" y2="7" opacity=".45"/><line x1="8" y1="17" x2="16" y2="17" opacity=".45"/></svg></button>
+          <button class="nt-tb nt-tb-labeled" id="tbGhMode" title="GitHub Markdown mode — write raw Markdown, preview it exactly like a github.com README"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 5v14"/><path d="M6.5 9.5l2.5 2.5-2.5 2.5"/><path d="M15 9.5h3M15 12h3M15 14.5h3"/></svg><span>GitHub MD</span></button>
           <button class="nt-tb" id="tbMdAuto" title="Markdown auto-format is on — click to turn it off"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 14.5V9.5l2.5 3 2.5-3v5"/><path d="M16.5 9.5v5M16.5 14.5l-2-2.2M16.5 14.5l2-2.2" transform="translate(0,.4)"/></svg></button>
           <button class="nt-tb" id="tbMarkdown" title="Insert Markdown (paste and convert)"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 14.5V9.5l2.5 3 2.5-3v5"/><path d="M16.5 9.5v5M16.5 14.5l-2-2.2M16.5 14.5l2-2.2" transform="translate(0,.4)"/></svg></button>
           <input type="color" id="foreColorInput" class="nt-color" value="#202124">
@@ -5426,6 +5874,21 @@ function notesPage() {
           </div>
           <div class="nt-page" id="ntPage" style="display:none">
             <div id="ntDoc" class="nt-doc markdown-body" contenteditable="true" spellcheck="true" role="textbox" aria-multiline="true" aria-label="Document body" data-placeholder="Start writing &mdash; Markdown shortcuts like '# ', '- ' and '**bold**' work as you type"></div>
+          </div>
+          <!-- GitHub Markdown mode: a real github.com-shaped writing surface.
+               Write = a raw Markdown source editor; Preview = the source
+               rendered with marked + GitHub's own stylesheet inside an
+               ISOLATED FRAME, so the preview can be genuinely dark on dark
+               chrome (and light on light chrome) without touching the rich
+               editor's white paper anywhere else on the page. -->
+          <div id="ntGhWrap" style="display:none">
+            <div class="nt-gh-tabs">
+              <button class="nt-gh-tab on" id="ntGhTabWrite" type="button">Write</button>
+              <button class="nt-gh-tab" id="ntGhTabPreview" type="button">Preview</button>
+              <span class="nt-gh-hint">GitHub-flavored Markdown &mdash; the Preview renders with GitHub&rsquo;s own stylesheet, README-style.</span>
+            </div>
+            <textarea id="ntGhSrc" spellcheck="false" placeholder="# Heading&#10;&#10;Write Markdown here &mdash; **bold**, *italic*, &#96;code&#96;, - lists, [ ] task lists, tables, &#96;&#96;&#96; fences, $math$&hellip;"></textarea>
+            <iframe id="ntGhFrame" title="Markdown preview" style="display:none;width:100%;border:none;background:transparent"></iframe>
           </div>
         </div>
       </main>
@@ -5550,7 +6013,11 @@ function notesPage() {
     function flushSave() {
       if (!current) return Promise.resolve();
       if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-      return api.saveNote({ id: currentId, title: titleEl.value, content: doc.innerHTML }).then(function (res) {
+      // GitHub Markdown mode edits the document's md source; the rich HTML
+      // field rides along unchanged so neither mode ever clobbers the other.
+      var payload = { id: currentId, title: titleEl.value, content: doc.innerHTML };
+      if (ghActive()) payload.md = ghSrc.value;
+      return api.saveNote(payload).then(function (res) {
         if (res && res.updatedAt) current.updatedAt = res.updatedAt;
         setSaveState('Saved');
       }).catch(function () { setSaveState('Could not save'); });
@@ -5571,7 +6038,7 @@ function notesPage() {
     // ---- word count ----
     function updateCount() {
       if (!current) { countEl.textContent = ''; return; }
-      var text = (doc.innerText || '').replace(/[\\u00a0\\u200b]/g, ' ');
+      var text = ghActive() ? ghSrc.value : (doc.innerText || '').replace(/[\\u00a0\\u200b]/g, ' ');
       var words = text.split(/\\s+/).filter(function (w) { return w.length; }).length;
       countEl.textContent = words + (words === 1 ? ' word' : ' words');
     }
@@ -5640,6 +6107,8 @@ function notesPage() {
     function showEmpty() {
       emptyEl.style.display = '';
       pageEl.style.display = 'none';
+      ghWrap.style.display = 'none'; // never leave a stale GitHub surface on an empty editor
+      document.getElementById('ntToolbar').classList.remove('nt-disabled');
       titleEl.value = '';
       countEl.textContent = '';
       setSaveState('');
@@ -5663,6 +6132,7 @@ function notesPage() {
         renderAllFormulas(doc);
         setSaveState('Saved');
         showEditor();
+        applyGhState(); // a document last edited in GitHub Markdown mode opens there again
         updateCount();
         renderList();
       }).catch(function () { showToast('Could not open the document'); });
@@ -6139,7 +6609,7 @@ function notesPage() {
 
     // ---- GitHub-style markdown rendering ----
     // The document element carries the "markdown-body" class and GitHub's
-    // own stylesheet (daybreak://vendor/github-markdown.min.css), so every
+    // own stylesheet (GitHub's, injected by the vendor bundle), so every
     // rendered block — headings, code fences, GFM tables, task lists,
     // blockquotes, links — looks exactly the way it does on github.com,
     // while the Docs-style toolbar formatting still wins via inline styles
@@ -7079,8 +7549,267 @@ function notesPage() {
     document.getElementById('ntCanvas').addEventListener('wheel', closeCtx, { passive: true });
     window.addEventListener('blur', closeCtx);
 
+    // ---- GitHub Markdown mode ----
+    // A per-document writing surface exactly like editing a README on
+    // github.com: Write shows the raw Markdown source, Preview renders it
+    // with marked + GitHub's OWN stylesheet inside an isolated frame (so
+    // dark chrome gets GitHub's dark README styling without ever touching
+    // the rich editor's white paper), and autosave rides the same 700 ms
+    // debounce as the rich editor — the source persists as the document's
+    // md field, independent of its rich-text HTML.
+    var ghWrap = document.getElementById('ntGhWrap');
+    var ghSrc = document.getElementById('ntGhSrc');
+    var ghFrame = document.getElementById('ntGhFrame');
+    var ghTabWrite = document.getElementById('ntGhTabWrite');
+    var ghTabPreview = document.getElementById('ntGhTabPreview');
+    var tbGhMode = document.getElementById('tbGhMode');
+    var ghFrameReady = false;
+    var ghTab = 'write';
+    var ghPreviewTimer = null;
+    function ghActive() { return !!(currentId && ghWrap && ghWrap.style.display !== 'none'); }
+    function ghEnabled(id) {
+      try { return localStorage.getItem('ntGhMode:' + id) === '1'; } catch (e) { return false; }
+    }
+    function setGhEnabled(id, on) {
+      try { localStorage.setItem('ntGhMode:' + id, on ? '1' : '0'); } catch (e) { /* session-only then */ }
+    }
+    // The preview frame carries BOTH GitHub stylesheets; the theme decides
+    // which one is live. One skeleton document is written once, then every
+    // render only replaces the body's content — no reload flicker.
+    function ghFrameBody() {
+      if (ghFrameReady) return ghFrame.contentDocument ? ghFrame.contentDocument.getElementById('ghBody') : null;
+      var fd = ghFrame.contentDocument;
+      if (!fd) return null;
+      fd.open();
+      fd.write('<!doctype html><html><head><meta charset="utf-8">' +
+        // The ONE vendor bundle does everything: it sets window.katex and
+        // window.marked here inside the frame AND injects both stylesheets
+        // itself (<style id="ghLightCss"> with the KaTeX css + GitHub light,
+        // <style id="ghDarkCss"> dark, injected disabled) — same ids as the
+        // old <link> pair, so the toggle below works unchanged. One file,
+        // one request, hard-cached.
+        '<script src="daybreak://vendor/notes-render.js"><\\/script>' +
+        '<style>html,body{margin:0;background:transparent}' +
+        '.markdown-body{max-width:980px;margin:0 auto;padding:45px 32px;box-sizing:border-box;min-height:100vh}' +
+        '.ntx{display:inline-block}.ntx-block{display:block;text-align:center;margin:8px 0}</style>' +
+        '</head><body><div class="markdown-body" id="ghBody"></div></body></html>');
+      fd.close();
+      ghFrameReady = true;
+      return fd.getElementById('ghBody');
+    }
+    function ghSyncTheme() {
+      var fd = ghFrame.contentDocument;
+      if (!fd) return;
+      var dark = document.body.classList.contains('dark');
+      var lightCss = fd.getElementById('ghLightCss');
+      var darkCss = fd.getElementById('ghDarkCss');
+      if (lightCss) lightCss.disabled = dark;
+      if (darkCss) darkCss.disabled = !dark;
+    }
+    function ghSyncHeight() {
+      var fd = ghFrame.contentDocument;
+      if (!fd || ghFrame.style.display === 'none') return;
+      var h = Math.max(fd.documentElement.scrollHeight, fd.body ? fd.body.scrollHeight : 0);
+      ghFrame.style.height = Math.max(h, 320) + 'px';
+    }
+    function ghRenderPreview() {
+      var body = ghFrameBody();
+      if (!body) return;
+      body.innerHTML = markdownToHtml(ghSrc.value || '');
+      renderAllFormulas(body);
+      ghSyncTheme();
+      ghSyncHeight();
+    }
+    function ghQueuePreview() {
+      if (ghTab !== 'preview') return;
+      if (ghPreviewTimer) clearTimeout(ghPreviewTimer);
+      ghPreviewTimer = setTimeout(function () { ghPreviewTimer = null; ghRenderPreview(); }, 250);
+    }
+    function setGhTab(t) {
+      ghTab = t;
+      var onWrite = t === 'write';
+      ghTabWrite.classList.toggle('on', onWrite);
+      ghTabPreview.classList.toggle('on', !onWrite);
+      ghSrc.style.display = onWrite ? 'block' : 'none';
+      ghFrame.style.display = onWrite ? 'none' : 'block';
+      if (!onWrite) { ghRenderPreview(); setTimeout(ghSyncHeight, 60); }
+    }
+    ghTabWrite.addEventListener('click', function () { setGhTab('write'); });
+    ghTabPreview.addEventListener('click', function () { setGhTab('preview'); });
+    ghSrc.addEventListener('input', function () { scheduleSave(); updateCount(); ghQueuePreview(); });
+    window.addEventListener('resize', ghSyncHeight);
+    onStoreSync('settings', ghSyncTheme);
+    // Rich text -> Markdown, for the first switch of a document that has
+    // only rich content. Best-effort over the editor's own shapes: headings,
+    // bold/italic/strike, inline code, links, images, lists (nested, with
+    // the editor's tickable checklists), quotes, code blocks, rules, tables
+    // and rendered formulas back to their TeX. Anything exotic degrades to
+    // its text.
+    function htmlToMd(html) {
+      var root = document.createElement('div');
+      root.innerHTML = String(html == null ? '' : html);
+      root.querySelectorAll('.ntx').forEach(function (s) {
+        var tex = s.getAttribute('data-tex') || '';
+        s.replaceWith(document.createTextNode(s.classList.contains('ntx-block') ? '$$\\n' + tex + '\\n$$' : '$' + tex + '$'));
+      });
+      function inline(node) {
+        var out = '';
+        node.childNodes.forEach(function (n) {
+          if (n.nodeType === 3) { out += String(n.nodeValue || '').replace(/\\s+/g, ' '); return; }
+          if (n.nodeType !== 1) return;
+          var tag = (n.tagName || '').toLowerCase();
+          if (tag === 'br') { out += '\\n'; return; }
+          var t = inline(n).trim();
+          if (!t && tag !== 'img' && tag !== 'a') return;
+          if (tag === 'b' || tag === 'strong') out += '**' + t + '**';
+          else if (tag === 'i' || tag === 'em') out += '*' + t + '*';
+          else if (tag === 's' || tag === 'del' || tag === 'strike') out += '~~' + t + '~~';
+          else if (tag === 'code') out += '\\x60' + n.textContent.replace(/\\s+/g, ' ').trim() + '\\x60';
+          else if (tag === 'a') out += '[' + (inline(n).trim() || n.getAttribute('href') || '') + '](' + (n.getAttribute('href') || '') + ')';
+          else if (tag === 'img') out += '![' + (n.getAttribute('alt') || '') + '](' + (n.getAttribute('src') || '') + ')';
+          else out += inline(n);
+        });
+        return out;
+      }
+      function checkOf(li) {
+        var box = li.querySelector ? li.querySelector('.nt-check-box') : null;
+        if (!box) return null;
+        return box.classList.contains('checked') ? '[x] ' : '[ ] ';
+      }
+      function block(node, depth) {
+        var tag = (node.tagName || '').toLowerCase();
+        var pad = depth > 0 ? new Array(depth * 2 + 1).join(' ') : '';
+        switch (tag) {
+          case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6':
+            return pad + new Array(Number(tag.slice(1)) + 1).join('#') + ' ' + inline(node).trim();
+          case 'p': case 'div': case 'section': case 'article': {
+            var inner = inline(node).trim();
+            if (inner) return pad + inner;
+            return null;
+          }
+          case 'blockquote': {
+            var q = [];
+            node.childNodes.forEach(function (n) {
+              if (n.nodeType !== 1) return;
+              var r = block(n, depth);
+              if (r) q.push(r);
+            });
+            if (!q.length) q.push(inline(node).trim());
+            return q.map(function (l) { return pad + '> ' + l; }).join('\\n');
+          }
+          case 'pre': {
+            var code = node.querySelector('code') || node;
+            return pad + '\\x60\\x60\\x60\\n' + (code.textContent || '').replace(/\\n+$/, '') + '\\n' + pad + '\\x60\\x60\\x60';
+          }
+          case 'hr':
+            return pad + '---';
+          case 'ul': case 'ol': {
+            var out = [];
+            var i = 1;
+            node.childNodes.forEach(function (n) {
+              if (n.nodeType !== 1 || (n.tagName || '').toLowerCase() !== 'li') return;
+              var bullet = tag === 'ol' ? (i + '. ') : '- ';
+              i++;
+              var li = n;
+              // inline/text children first, nested lists rendered after at one
+              // deeper indent level
+              var txtParts = [];
+              var nested = [];
+              li.childNodes.forEach(function (c) {
+                if (c.nodeType === 1) {
+                  var ct = (c.tagName || '').toLowerCase();
+                  if (ct === 'ul' || ct === 'ol') { nested.push(block(c, depth + 1)); return; }
+                }
+                txtParts.push(c);
+              });
+              var probe = document.createElement('div');
+              txtParts.forEach(function (c) { probe.appendChild(c.cloneNode(true)); });
+              var liText = inline(probe).replace(/\\s+/g, ' ').trim();
+              out.push(pad + bullet + (checkOf(li) || '') + liText);
+              nested.forEach(function (nl) { if (nl) out.push(nl); });
+            });
+            return out.join('\\n');
+          }
+          case 'table': {
+            var rows = [];
+            var header = null;
+            node.querySelectorAll('tr').forEach(function (tr) {
+              var cells = [];
+              tr.querySelectorAll('th,td').forEach(function (c) { cells.push(inline(c).replace(/\\|/g, '\\\\|').replace(/\\s+/g, ' ').trim()); });
+              if (!cells.length) return;
+              if (header === null && tr.querySelector('th')) { header = cells; return; }
+              rows.push(cells);
+            });
+            if (!header) return null;
+            var padRow = function (cells) {
+              var full = cells.slice();
+              while (full.length < header.length) full.push('');
+              return pad + '| ' + full.slice(0, header.length).join(' | ') + ' |';
+            };
+            var sep = pad + '| ' + header.map(function () { return '---'; }).join(' | ') + ' |';
+            return [padRow(header), sep].concat(rows.map(padRow)).join('\\n');
+          }
+          default:
+            return pad + inline(node).trim();
+        }
+      }
+      var parts = [];
+      root.childNodes.forEach(function (n) {
+        if (n.nodeType === 1) { var r = block(n, 0); if (r) parts.push(r); }
+        else if (n.nodeType === 3 && String(n.nodeValue || '').trim()) parts.push(String(n.nodeValue).trim());
+      });
+      return parts.join('\\n\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
+    }
+    function enterGhMode() {
+      if (!current) return;
+      var md = current.md || '';
+      var hadRich = sanitizeHtml(current.content || '').replace(/<[^>]*>/g, '').trim().length > 0;
+      if (!md.trim() && hadRich) {
+        md = htmlToMd(current.content || '');
+        current.md = md;
+        showToast('Markdown seeded from this document\u2019s rich text');
+      }
+      ghSrc.value = md;
+      pageEl.style.display = 'none';
+      ghWrap.style.display = '';
+      document.getElementById('ntToolbar').classList.add('nt-disabled');
+      setGhTab('write');
+      updateCount();
+      setSaveState('Saved');
+    }
+    function exitGhMode() {
+      ghWrap.style.display = 'none';
+      document.getElementById('ntToolbar').classList.remove('nt-disabled');
+      pageEl.style.display = '';
+      updateCount();
+    }
+    function applyGhState() {
+      if (!currentId) return;
+      tbGhMode.classList.toggle('on', ghEnabled(currentId));
+      if (ghEnabled(currentId)) enterGhMode();
+      else if (ghActive()) exitGhMode(); // a doc opened rich while the previous one was in GitHub mode
+    }
+    function toggleGhMode() {
+      if (!currentId) { showToast('Open a document first'); return; }
+      if (saveTimer) flushSave();
+      var on = !ghEnabled(currentId);
+      setGhEnabled(currentId, on);
+      tbGhMode.classList.toggle('on', on);
+      if (on) { enterGhMode(); showToast('GitHub Markdown mode \u2014 raw Markdown in, github.com rendering out'); }
+      else { exitGhMode(); showToast('Back to the rich-text editor'); }
+    }
+    tbGhMode.addEventListener('click', toggleGhMode);
+
     // ---- boot ----
-    syncList();
+    // A deep link (daybreak://notes?doc=<id>, used by the Recent notes
+    // widget) opens that exact document instead of the most recent one.
+    syncList().then(function () {
+      var m = /[?&]doc=([^&]+)/.exec(location.search || '');
+      if (m) {
+        var want = decodeURIComponent(m[1]);
+        if (want && docs.some(function (d) { return d.id === want; })) openDoc(want);
+      }
+    });
     onStoreSync('notes', syncList);
     refreshToolbarState();
     (function () { // reflect the persisted markdown auto-format state
@@ -7096,18 +7825,17 @@ function notesPage() {
 <head>
 <meta charset="utf-8">
 <title>Notes — Daybreak</title>
-<link rel="stylesheet" href="daybreak://katex/katex.min.css">
-<script src="daybreak://katex/katex.min.js"></script>
+<!-- The ONE vendor bundle: sets window.katex and window.marked (a failed
+     load falls back to the built-in parser below, never to a broken editor)
+     AND injects the renderer stylesheets itself. Injection waits for
+     DOMContentLoaded, so the rules land after the page's own stylesheet and
+     win the ties against the page's .nt-doc rules — the same "loads last"
+     discipline the old body-end <link> had, in one file and one request. -->
+<script src="daybreak://vendor/notes-render.js"></script>
 <style>${BASE_STYLE}${body}</style>
 </head>
 <body>
 <div id="toast"></div>
-<!-- GitHub-style markdown rendering: the stylesheet loads LAST so its rules
-     win the ties against the page's own .nt-doc rules, and the parser is a
-     classic script that sets window.marked (a failed load falls back to the
-     built-in parser below, never to a broken editor). -->
-<link rel="stylesheet" href="daybreak://vendor/github-markdown.min.css">
-<script src="daybreak://vendor/marked.min.js"></script>
 <script>${SCRIPT_COMMON}
 ${THEME_INIT}
 ${script}</script>
@@ -8195,6 +8923,977 @@ ${script}</script>
 </html>`;
 }
 
+// The Weather app (daybreak://weather, an app in the Apps hub). A full-page
+// forecast built on the SAME Open-Meteo IPC the New Tab widget uses — one
+// cached main-process request serves both, and the saved places / picked
+// location / unit live on the same localStorage keys, so the app and the
+// widget are two views of one configuration. The page adds the things a
+// widget is too small for: a details grid (pressure, UV, cloud cover, wind
+// bearing), a 24-hour strip and a seven-day outlook with range bars.
+function weatherPage() {
+  const style = `
+    html, body { height: 100%; }
+    body { overflow-y: auto; }
+    .wx-root { max-width: 1080px; margin: 0 auto; padding: 26px 30px 40px; }
+    /* ---- top bar ---- */
+    .wx-top { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; flex-wrap: wrap; }
+    .wx-brand {
+      display: flex; align-items: center; gap: 9px; margin-right: auto;
+      font-size: 17px; font-weight: 650; color: var(--text); letter-spacing: -.01em;
+    }
+    .wx-mark {
+      width: 16px; height: 16px; border-radius: 50%; flex-shrink: 0;
+      border: 2px solid var(--accent); border-bottom-color: transparent; transform: rotate(-45deg);
+    }
+    .wx-searchbox { position: relative; }
+    .wx-searchbox input[type="search"] {
+      width: 250px; padding: 8px 13px; border: 1px solid var(--border); border-radius: 999px;
+      background: var(--panel); color: var(--text); font-size: 12.5px; outline: none;
+    }
+    .wx-searchbox input[type="search"]:focus { border-color: var(--accent); }
+    .wx-results {
+      display: none; position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 40;
+      max-height: 250px; overflow-y: auto; background: var(--bg); border: 1px solid var(--border);
+      border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.22); padding: 6px;
+    }
+    .wx-results.open { display: block; }
+    .wx-chipbtn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      height: 34px; min-width: 34px; padding: 0 13px; border: 1px solid var(--border); border-radius: 999px;
+      background: var(--panel); color: var(--text); font-size: 12.5px; font-weight: 600; cursor: pointer;
+      transition: border-color .1s ease, color .1s ease, background-color .1s ease;
+    }
+    .wx-chipbtn:hover { border-color: var(--accent); color: var(--accent); }
+    .wx-chipbtn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    /* The refresh button's arrows spin while a fetch is in flight — the
+       motion is the only feedback the header gives (the hero swaps to its
+       skeleton half a second later, when the fetch actually starts). */
+    .wx-chipbtn.wx-refreshing svg { animation: wx-spin .8s linear infinite; }
+    @keyframes wx-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    /* ---- saved place chips ---- */
+    .wx-places { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 16px; }
+    .wx-places:empty { display: none; }
+    .wx-placechip {
+      display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 6px 0 12px;
+      border: 1px solid var(--border); border-radius: 999px; background: var(--panel);
+      font-size: 12px; color: var(--text); cursor: pointer; max-width: 260px;
+    }
+    .wx-placechip:hover { border-color: var(--accent); }
+    .wx-placechip.active { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); font-weight: 600; }
+    .wx-placechip .wx-pname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .wx-placechip .wx-pdel {
+      width: 18px; height: 18px; border: none; border-radius: 50%; background: transparent;
+      color: var(--text-dim); font-size: 12px; line-height: 1; cursor: pointer; flex-shrink: 0;
+    }
+    .wx-placechip .wx-pdel:hover { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+    /* ---- hero ---- */
+    .wx-hero {
+      border-radius: 18px; padding: 26px 30px 24px; color: #fff; position: relative; overflow: hidden;
+      background: linear-gradient(155deg, #3f7fd0 0%, #5f9ad8 45%, #8fbde3 100%);
+    }
+    body.dark .wx-hero { background: linear-gradient(155deg, #17304e 0%, #21456e 55%, #2c5a88 100%); }
+    .wx-hero.is-night { background: linear-gradient(155deg, #232a4d 0%, #2e3a66 55%, #41508a 100%); }
+    body.dark .wx-hero.is-night { background: linear-gradient(155deg, #141a33 0%, #1f2748 55%, #2c3762 100%); }
+    .wx-hero-loc { font-size: 15px; font-weight: 600; opacity: .96; letter-spacing: -.01em; }
+    .wx-hero-upd { font-size: 11px; opacity: .72; margin-top: 3px; }
+    .wx-hero-main { display: flex; align-items: center; gap: 26px; margin-top: 18px; flex-wrap: wrap; }
+    .wx-hero-icon svg { width: 110px; height: 110px; fill: none; stroke: #fff; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; display: block; filter: drop-shadow(0 2px 6px rgba(0,0,0,.18)); }
+    .wx-hero-temp { font-size: 64px; font-weight: 600; letter-spacing: -.03em; line-height: 1; }
+    .wx-hero-temp sup { font-size: 26px; font-weight: 500; opacity: .85; }
+    .wx-hero-condbox { min-width: 0; }
+    .wx-hero-cond { font-size: 16px; font-weight: 600; }
+    .wx-hero-hl { font-size: 13px; opacity: .85; margin-top: 4px; }
+    .wx-skel-hero { height: 170px; }
+    /* ---- details grid ---- */
+    .wx-details { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
+    @media (max-width: 860px) { .wx-details { grid-template-columns: repeat(2, 1fr); } }
+    .wx-detail {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 13px; padding: 12px 14px; min-width: 0;
+    }
+    .wx-detail-label { display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .06em; font-weight: 600; }
+    .wx-detail-label svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+    .wx-detail-val { font-size: 17px; font-weight: 600; color: var(--text); margin-top: 7px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .wx-detail-sub { font-size: 10.5px; color: var(--text-dim); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .wx-wind-arrow { display: inline-block; transition: none; }
+    /* ---- hourly strip ---- */
+    .wx-section { margin-top: 18px; }
+    .wx-sectitle { font-size: 11px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .06em; font-weight: 600; margin-bottom: 9px; }
+    .wx-hourwrap {
+      display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; overscroll-behavior-x: contain;
+    }
+    .wx-hourwrap::-webkit-scrollbar { height: 8px; }
+    .wx-hourwrap::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+    .wx-hourwrap::-webkit-scrollbar-track { background: transparent; }
+    .wx-hour {
+      flex: 0 0 auto; width: 74px; text-align: center; padding: 11px 4px 10px; border-radius: 12px;
+      background: var(--panel); border: 1px solid var(--border); min-width: 0;
+    }
+    .wx-hour.now { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); }
+    .wx-hour b { display: block; font-size: 10.5px; color: var(--text-dim); font-weight: 600; }
+    .wx-hour svg { width: 22px; height: 22px; fill: none; stroke: var(--text); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; margin: 7px 0 6px; }
+    .wx-hour i { font-style: normal; font-size: 13px; color: var(--text); font-weight: 600; display: block; }
+    .wx-hour span { display: block; font-size: 9.5px; color: var(--text-dim); margin-top: 3px; }
+    /* ---- 7-day outlook ---- */
+    .wx-weeklist { background: var(--panel); border: 1px solid var(--border); border-radius: 13px; padding: 4px 16px; }
+    .wx-wrow { display: flex; align-items: center; gap: 14px; padding: 11px 0; border-top: 1px solid var(--border); font-size: 12.5px; color: var(--text); min-width: 0; }
+    .wx-wrow:first-child { border-top: none; }
+    .wx-wrow .wx-wday { width: 96px; flex-shrink: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .wx-wrow svg { width: 21px; height: 21px; fill: none; stroke: var(--text); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+    .wx-wrow .wx-wpop { width: 44px; flex-shrink: 0; font-size: 10.5px; color: var(--text-dim); text-align: right; font-variant-numeric: tabular-nums; }
+    .wx-wrow .wx-wmin { width: 34px; flex-shrink: 0; text-align: right; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+    .wx-wrow .wx-wmax { width: 34px; flex-shrink: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .wx-wtrack { flex: 1; height: 5px; border-radius: 3px; background: var(--hover); position: relative; min-width: 60px; }
+    .wx-wband { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: linear-gradient(90deg, #6aa6e0, #e0a33f); }
+    .wx-sunrow { display: flex; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+    .wx-suncell {
+      flex: 1; min-width: 200px; display: flex; align-items: center; gap: 11px;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 13px; padding: 12px 15px;
+    }
+    .wx-suncell svg { width: 19px; height: 19px; fill: none; stroke: var(--accent); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+    .wx-suncell .wx-sunlabel { font-size: 10px; color: var(--text-dim); text-transform: uppercase; letter-spacing: .06em; font-weight: 600; }
+    .wx-suncell .wx-sunval { font-size: 13.5px; color: var(--text); font-weight: 600; margin-top: 2px; }
+    /* ---- messages ---- */
+    .wx-msgcard {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 26px;
+      font-size: 12.5px; color: var(--text-dim); line-height: 1.7; text-align: center;
+    }
+    .wx-msgcard .wx-actions2 { display: flex; gap: 8px; justify-content: center; margin-top: 12px; }
+    .wx-skel i { display: block; height: 10px; border-radius: 5px; background: var(--hover); margin-bottom: 9px; }
+    .wx-footnote { margin-top: 22px; font-size: 10.5px; color: var(--text-dim); text-align: center; }
+    .wx-footnote a { color: var(--text-dim); }
+  `;
+
+  const body = `
+    <style>${style}</style>
+    <div class="wx-root">
+      <header class="wx-top">
+        <div class="wx-brand"><span class="wx-mark"></span>Weather</div>
+        <div class="wx-searchbox">
+          <input type="search" id="wxSearch" placeholder="Search any city worldwide&hellip;" autocomplete="off" aria-label="Search for a city">
+          <div class="wx-results" id="wxResults"></div>
+        </div>
+        <button class="wx-chipbtn" id="wxDetectBtn" title="Use my current location">
+          <svg viewBox="0 0 24 24"><path d="M12 21s-7-6.1-7-11a7 7 0 0 1 14 0c0 4.9-7 11-7 11z"/><circle cx="12" cy="10" r="2.6"/></svg>
+          My location
+        </button>
+        <button class="wx-chipbtn" id="wxUnitBtn" title="Switch between Celsius and Fahrenheit">&deg;C</button>
+        <button class="wx-chipbtn" id="wxRefreshBtn" title="Refresh the forecast now">
+          <svg viewBox="0 0 24 24"><path d="M20 11.5A8 8 0 1 0 18.9 16"/><path d="M20 4v7.5h-7.5"/></svg>
+          Refresh
+        </button>
+      </header>
+
+      <div class="wx-places" id="wxPlaces"></div>
+
+      <section class="wx-hero" id="wxHero">
+        <div class="wx-skel"><i style="width:38%;height:16px"></i><i style="width:64%"></i><i style="width:46%"></i><i style="width:28%"></i></div>
+      </section>
+
+      <section class="wx-details" id="wxDetails"></section>
+
+      <section class="wx-section" id="wxHourSection" style="display:none">
+        <div class="wx-sectitle">Next 24 hours</div>
+        <div class="wx-hourwrap" id="wxHourly"></div>
+      </section>
+
+      <section class="wx-section" id="wxWeekSection" style="display:none">
+        <div class="wx-sectitle">7-day outlook</div>
+        <div class="wx-weeklist" id="wxWeek"></div>
+        <div class="wx-sunrow" id="wxSun"></div>
+      </section>
+
+      <div class="wx-footnote">Forecast data by <a href="https://open-meteo.com" data-ext>Open-Meteo</a> &middot; refreshed every 10 minutes while this page is open</div>
+    </div>
+  `;
+
+  const script = `
+    // One configuration shared with the New Tab widget: the same localStorage
+    // keys hold the saved places, the picked one and the unit, so a city
+    // added here is already on the widget's list and vice versa.
+    var wx = { locs: [], cur: 0, unit: 'c' };
+    try {
+      wx.locs = JSON.parse(localStorage.getItem('nbWxLocs') || '[]');
+      wx.cur = parseInt(localStorage.getItem('nbWxCur') || '0', 10) || 0;
+      wx.unit = localStorage.getItem('nbWxUnit') === 'f' ? 'f' : 'c';
+      if (!Array.isArray(wx.locs)) wx.locs = [];
+    } catch (e) { wx.locs = []; }
+    if (wx.cur >= wx.locs.length) wx.cur = Math.max(0, wx.locs.length - 1);
+
+    function wxSave() {
+      try {
+        localStorage.setItem('nbWxLocs', JSON.stringify(wx.locs));
+        localStorage.setItem('nbWxCur', String(wx.cur));
+        localStorage.setItem('nbWxUnit', wx.unit);
+      } catch (e) { /* session-only then */ }
+    }
+    function wxCur() { return wx.locs[wx.cur] || wx.locs[0] || null; }
+
+    // ---- WMO codes → label + icon kind (the same table the widget uses) ----
+    function wxLabel(code) {
+      var L = { 0:'Clear sky',1:'Mainly clear',2:'Partly cloudy',3:'Overcast',45:'Fog',48:'Rime fog',
+        51:'Light drizzle',53:'Drizzle',55:'Dense drizzle',56:'Freezing drizzle',57:'Freezing drizzle',
+        61:'Light rain',63:'Rain',65:'Heavy rain',66:'Freezing rain',67:'Freezing rain',
+        71:'Light snow',73:'Snow',75:'Heavy snow',77:'Snow grains',
+        80:'Light showers',81:'Showers',82:'Violent showers',85:'Snow showers',86:'Heavy snow showers',
+        95:'Thunderstorm',96:'Thunderstorm, hail',99:'Thunderstorm, hail' };
+      return L[code] || 'Cloudy';
+    }
+    function wxKind(code) {
+      if (code === 0) return 'clear';
+      if (code === 1 || code === 2) return 'partly';
+      if (code === 3) return 'cloud';
+      if (code === 45 || code === 48) return 'fog';
+      if (code >= 51 && code <= 57) return 'drizzle';
+      if ((code >= 61 && code <= 67) || (code >= 80 && code <= 82)) return 'rain';
+      if ((code >= 71 && code <= 77) || code === 85 || code === 86) return 'snow';
+      if (code >= 95) return 'thunder';
+      return 'cloud';
+    }
+    function wxSvg(kind, day) {
+      var sun = '<circle cx="12" cy="12" r="4.2"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/>';
+      var moon = '<path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/>';
+      var cloud = '<path d="M6.5 18a4 4 0 0 1-.6-7.95A5.5 5.5 0 0 1 16.5 9a3.9 3.9 0 0 1 1 7.7"/>';
+      var drops = function (n) {
+        var s = '';
+        for (var i = 0; i < n; i++) s += '<path d="M' + (8 + i * 3.6) + ' 19l1-2.4" stroke-width="1.7"/>';
+        return s;
+      };
+      var flakes = '<path d="M8 19.6h.01M11.6 19.6h.01M15.2 19.6h.01" stroke-width="2.4"/>';
+      var bolt = '<path d="M12.6 13.5l-2.4 4.2h2.8l-1.6 3.8"/>';
+      if (kind === 'clear') return '<svg viewBox="0 0 24 24">' + (day ? sun : moon) + '</svg>';
+      if (kind === 'partly') return '<svg viewBox="0 0 24 24">' + (day ? '<circle cx="8.4" cy="7.4" r="2.9"/><path d="M8.4 2.6v1.4M3.6 7.4h-1.4M4.9 3.9l1 1M13.3 3.9l-1 1" stroke-width="1.6"/>' : '<path d="M18.6 8.2a5 5 0 0 1-4.4-4.4A4.6 4.6 0 1 0 18.6 8.2z"/>') + cloud + '</svg>';
+      if (kind === 'cloud') return '<svg viewBox="0 0 24 24">' + cloud + '</svg>';
+      if (kind === 'fog') return '<svg viewBox="0 0 24 24">' + cloud + '<path d="M5 20.2h14M7 22h10" stroke-width="1.6"/></svg>';
+      if (kind === 'drizzle') return '<svg viewBox="0 0 24 24">' + cloud + drops(3) + '</svg>';
+      if (kind === 'rain') return '<svg viewBox="0 0 24 24">' + cloud + '<path d="M8 18.6l1.4-3.4M12 20l1.4-3.4M16 18.6l1.4-3.4" stroke-width="1.7"/></svg>';
+      if (kind === 'snow') return '<svg viewBox="0 0 24 24">' + cloud + flakes + '</svg>';
+      if (kind === 'thunder') return '<svg viewBox="0 0 24 24">' + cloud + bolt + '</svg>';
+      return '<svg viewBox="0 0 24 24">' + cloud + '</svg>';
+    }
+    // Small line icons for the details tiles.
+    function wxTileIcon(kind) {
+      var icons = {
+        thermo: '<svg viewBox="0 0 24 24"><path d="M10 4a2 2 0 0 1 4 0v9.2a4.5 4.5 0 1 1-4 0z"/><path d="M12 8v6"/></svg>',
+        drop: '<svg viewBox="0 0 24 24"><path d="M12 3.5s6 6.6 6 11a6 6 0 0 1-12 0c0-4.4 6-11 6-11z"/></svg>',
+        wind: '<svg viewBox="0 0 24 24"><path d="M3 8.5h10.5a2.8 2.8 0 1 0-2.8-2.8M3 12.5h15.5a2.8 2.8 0 1 1-2.8 2.8M3 16.5h7.5"/></svg>',
+        gauge: '<svg viewBox="0 0 24 24"><path d="M4.5 15.5a8 8 0 1 1 15 0"/><path d="M12 14l3.5-4.5"/><circle cx="12" cy="15.5" r="1.6"/></svg>',
+        umbrella: '<svg viewBox="0 0 24 24"><path d="M12 3.5a9 9 0 0 1 9 8.5H3a9 9 0 0 1 9-8.5z"/><path d="M12 12v6.2a2.3 2.3 0 0 1-4.6 0"/></svg>',
+        cloud: '<svg viewBox="0 0 24 24"><path d="M6.5 18a4 4 0 0 1-.6-7.95A5.5 5.5 0 0 1 16.5 9a3.9 3.9 0 0 1 1 7.7z"/></svg>',
+        uv: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></svg>',
+        sunrise: '<svg viewBox="0 0 24 24"><path d="M5 16a7 7 0 0 1 14 0"/><path d="M12 4v3M5.5 8l1.6 1.6M18.5 8l-1.6 1.6M3 19.5h18"/></svg>',
+        sunset: '<svg viewBox="0 0 24 24"><path d="M5 16a7 7 0 0 1 14 0"/><path d="M12 8V5M5.5 8l1.6 1.6M18.5 8l-1.6 1.6M3 19.5h18"/></svg>'
+      };
+      return icons[kind] || '';
+    }
+    function wxCompass(deg) {
+      var names = ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
+      return names[Math.round((Number(deg) || 0) / 22.5) % 16] || '';
+    }
+    function wxClock(iso) {
+      if (!iso) return '\\u2014';
+      var h = parseInt(String(iso).slice(11, 13), 10);
+      var m = String(iso).slice(14, 16);
+      if (isNaN(h)) return '\\u2014';
+      var ampm = h >= 12 ? 'PM' : 'AM';
+      var h12 = h % 12; if (h12 === 0) h12 = 12;
+      return h12 + ':' + m + ' ' + ampm;
+    }
+    function wxClock12(hhmm) {
+      var h = parseInt(String(hhmm).slice(0, 2), 10);
+      var m = String(hhmm).slice(3, 5);
+      var ampm = h >= 12 ? 'PM' : 'AM';
+      var h12 = h % 12; if (h12 === 0) h12 = 12;
+      return h12 + ':' + m + ' ' + ampm;
+    }
+    function degSym() { return wx.unit === 'f' ? '\\u00b0F' : '\\u00b0C'; }
+    function windUnit() { return wx.unit === 'f' ? 'mph' : 'km/h'; }
+
+    // ---- render ----
+    function wxSkeleton() {
+      document.getElementById('wxHero').innerHTML = '<div class="wx-skel"><i style="width:38%;height:16px"></i><i style="width:64%"></i><i style="width:46%"></i><i style="width:28%"></i></div>';
+    }
+    function wxError(msg) {
+      document.getElementById('wxHero').className = 'wx-hero';
+      document.getElementById('wxHero').innerHTML =
+        '<div class="wx-msgcard" style="background:transparent;border:none;padding:6px 0;color:#fff">' + escapeHtml(msg) +
+        '<div class="wx-actions2">' +
+        '<button class="wx-chipbtn" id="wxRetry" style="background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.4);color:#fff">Retry</button>' +
+        '<button class="wx-chipbtn" id="wxErrPick" style="background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.4);color:#fff">Search a city</button>' +
+        '</div></div>';
+      document.getElementById('wxRetry').addEventListener('click', wxLoad);
+      document.getElementById('wxErrPick').addEventListener('click', function () { focusSearch(); });
+    }
+    function wxClear() {
+      document.getElementById('wxDetails').innerHTML = '';
+      document.getElementById('wxHourSection').style.display = 'none';
+      document.getElementById('wxWeekSection').style.display = 'none';
+    }
+
+    function renderWeather(data) {
+      var c = data && data.current;
+      if (!c) { wxError('Weather is not available for this place right now.'); return; }
+      var kind = wxKind(c.weather_code);
+      var day = c.is_day !== 0;
+      var hero = document.getElementById('wxHero');
+      hero.className = 'wx-hero' + (day ? '' : ' is-night');
+      var upd = 'Updated ' + new Date(String(c.time || '')).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+      var hi = data.daily && data.daily.temperature_2m_max ? Math.round(data.daily.temperature_2m_max[0]) : Math.round(c.temperature_2m);
+      var lo = data.daily && data.daily.temperature_2m_min ? Math.round(data.daily.temperature_2m_min[0]) : Math.round(c.temperature_2m);
+      hero.innerHTML =
+        '<div class="wx-hero-loc">' + escapeHtml(wxCur() ? wxCur().name : '') + '</div>' +
+        '<div class="wx-hero-upd">' + escapeHtml(upd) + '</div>' +
+        '<div class="wx-hero-main">' +
+          '<span class="wx-hero-icon">' + wxSvg(kind, day) + '</span>' +
+          '<span class="wx-hero-temp">' + Math.round(c.temperature_2m) + '<sup>' + degSym() + '</sup></span>' +
+          '<span class="wx-hero-condbox"><span class="wx-hero-cond">' + escapeHtml(wxLabel(c.weather_code)) + '</span>' +
+          '<span class="wx-hero-hl" style="display:block">H ' + hi + '&deg; &middot; L ' + lo + '&deg; &middot; Feels like ' + Math.round(c.apparent_temperature) + '&deg;</span></span>' +
+        '</div>';
+
+      // Details grid: eight tiles. Every value is guarded — the enriched
+      // fields arrive together, but a degraded upstream answer must never
+      // throw mid-render.
+      var num = function (v, f) { return (typeof v === 'number' && isFinite(v)) ? f(v) : '\\u2014'; };
+      var windDeg = typeof c.wind_direction_10m === 'number' ? c.wind_direction_10m : null;
+      var tiles = [
+        { icon: 'thermo', label: 'Feels like', val: num(c.apparent_temperature, function (v) { return Math.round(v) + '&deg;'; }), sub: 'Wind chill included' },
+        { icon: 'drop', label: 'Humidity', val: num(c.relative_humidity_2m, function (v) { return Math.round(v) + '%'; }), sub: 'Relative humidity' },
+        { icon: 'wind', label: 'Wind', val: num(c.wind_speed_10m, function (v) { return Math.round(v) + ' ' + windUnit(); }),
+          sub: windDeg !== null ? wxCompass(windDeg) + ' <span class="wx-wind-arrow" style="display:inline-block;transform:rotate(' + Math.round(windDeg) + 'deg)">&uarr;</span>' : '' },
+        { icon: 'gauge', label: 'Pressure', val: num(c.surface_pressure, function (v) { return Math.round(v) + ' hPa'; }), sub: 'Surface pressure' },
+        { icon: 'umbrella', label: 'Precipitation', val: num(c.precipitation, function (v) { return v.toFixed(1) + ' mm'; }), sub: 'In the last hour' },
+        { icon: 'cloud', label: 'Cloud cover', val: num(c.cloud_cover, function (v) { return Math.round(v) + '%'; }), sub: 'Of the sky' },
+        { icon: 'uv', label: 'UV index', val: data.daily && data.daily.uv_index_max ? num(data.daily.uv_index_max[0], function (v) { return (Math.round(v * 10) / 10).toString(); }) : '\\u2014',
+          sub: uvWord(data.daily && data.daily.uv_index_max ? data.daily.uv_index_max[0] : null) },
+        { icon: 'umbrella', label: 'Rain chance', val: data.daily && data.daily.precipitation_probability_max ? num(data.daily.precipitation_probability_max[0], function (v) { return Math.round(v) + '%'; }) : '\\u2014', sub: 'Peak today' }
+      ];
+      var dhtml = '';
+      for (var t = 0; t < tiles.length; t++) {
+        dhtml += '<div class="wx-detail"><div class="wx-detail-label">' + wxTileIcon(tiles[t].icon) + escapeHtml(tiles[t].label) + '</div>' +
+          '<div class="wx-detail-val">' + tiles[t].val + '</div>' +
+          '<div class="wx-detail-sub">' + tiles[t].sub + '</div></div>';
+      }
+      document.getElementById('wxDetails').innerHTML = dhtml;
+
+      // ---- next 24 hours ----
+      try {
+        var times = data.hourly && data.hourly.time ? data.hourly.time : [];
+        var idx = times.indexOf(String(c.time || ''));
+        if (idx < 0) { for (var q = 0; q < times.length; q++) { if (times[q] > String(c.time || '')) { idx = q; break; } } }
+        if (idx >= 0) {
+          var cells = '';
+          var end = Math.min(times.length, idx + 24);
+          for (var i = idx; i < end; i++) {
+            var hhmm = String(times[i]).slice(11, 16);
+            var pop = data.hourly.precipitation_probability ? data.hourly.precipitation_probability[i] : null;
+            cells += '<div class="wx-hour' + (i === idx ? ' now' : '') + '"><b>' + escapeHtml(i === idx ? 'Now' : wxClock12(hhmm)) + '</b>' +
+              wxSvg(wxKind(data.hourly.weather_code[i]), 1) +
+              '<i>' + Math.round(data.hourly.temperature_2m[i]) + '&deg;</i>' +
+              (pop !== null && pop !== undefined ? '<span>' + Math.round(pop) + '%</span>' : '<span>&nbsp;</span>') +
+              '</div>';
+          }
+          document.getElementById('wxHourly').innerHTML = cells;
+          document.getElementById('wxHourSection').style.display = '';
+        }
+      } catch (e) { /* strip stays hidden */ }
+
+      // ---- seven days with range bars ----
+      try {
+        var dts = data.daily.time || [];
+        var mins = data.daily.temperature_2m_min || [];
+        var maxs = data.daily.temperature_2m_max || [];
+        var weekMin = Math.min.apply(null, mins), weekMax = Math.max.apply(null, maxs);
+        var span = Math.max(1, weekMax - weekMin);
+        var names = ['Today', 'Tomorrow'];
+        var rows = '';
+        for (var d = 0; d < Math.min(7, dts.length); d++) {
+          var dn = d < names.length ? names[d] : new Date(dts[d] + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'long' });
+          var l = Math.max(0, (mins[d] - weekMin) / span * 100);
+          var w = Math.max(8, (maxs[d] - mins[d]) / span * 100);
+          var popD = data.daily.precipitation_probability_max ? data.daily.precipitation_probability_max[d] : null;
+          rows += '<div class="wx-wrow"><span class="wx-wday">' + escapeHtml(dn) + '</span>' +
+            wxSvg(wxKind(data.daily.weather_code[d]), 1) +
+            '<span class="wx-wpop">' + (popD !== null && popD !== undefined ? Math.round(popD) + '%' : '') + '</span>' +
+            '<span class="wx-wmin">' + Math.round(mins[d]) + '&deg;</span>' +
+            '<span class="wx-wtrack"><span class="wx-wband" style="left:' + l.toFixed(1) + '%;width:' + w.toFixed(1) + '%"></span></span>' +
+            '<span class="wx-wmax">' + Math.round(maxs[d]) + '&deg;</span></div>';
+        }
+        document.getElementById('wxWeek').innerHTML = rows;
+        document.getElementById('wxWeekSection').style.display = '';
+        var sun = '';
+        if (data.daily.sunrise && data.daily.sunrise[0]) {
+          sun += '<div class="wx-suncell">' + wxTileIcon('sunrise') + '<div><div class="wx-sunlabel">Sunrise</div><div class="wx-sunval">' + escapeHtml(wxClock(data.daily.sunrise[0])) + '</div></div></div>';
+        }
+        if (data.daily.sunset && data.daily.sunset[0]) {
+          sun += '<div class="wx-suncell">' + wxTileIcon('sunset') + '<div><div class="wx-sunlabel">Sunset</div><div class="wx-sunval">' + escapeHtml(wxClock(data.daily.sunset[0])) + '</div></div></div>';
+        }
+        document.getElementById('wxSun').innerHTML = sun;
+      } catch (e2) { /* week stays hidden */ }
+    }
+    function uvWord(v) {
+      if (typeof v !== 'number' || !isFinite(v)) return '';
+      if (v < 3) return 'Low';
+      if (v < 6) return 'Moderate';
+      if (v < 8) return 'High';
+      if (v < 11) return 'Very high';
+      return 'Extreme';
+    }
+
+    function wxLoad() {
+      var loc = wxCur();
+      if (!loc) { wxDetect(false); return; }
+      wxClear();
+      wxSkeleton();
+      window.internalAPI.weatherCurrent(loc.lat, loc.lon, wx.unit).then(function (res) {
+        if (res && res.ok) renderWeather(res.data);
+        else wxError('Weather is not available right now \\u2014 check the connection.');
+      }).catch(function () { wxError('Weather is not available right now \\u2014 check the connection.'); });
+    }
+
+    function wxDetect(openSearchAfter) {
+      wxClear();
+      var hero = document.getElementById('wxHero');
+      hero.className = 'wx-hero';
+      hero.innerHTML = '<div class="wx-msgcard" style="background:transparent;border:none;padding:6px 0;color:#fff">Detecting your location&hellip;</div>';
+      window.internalAPI.weatherLocate().then(function (res) {
+        if (res && res.ok && res.place) {
+          var hit = wx.locs.findIndex(function (l) { return Math.abs(l.lat - res.place.lat) < 0.05 && Math.abs(l.lon - res.place.lon) < 0.05; });
+          if (hit === -1) { wx.locs.push(res.place); hit = wx.locs.length - 1; }
+          wx.cur = hit;
+          wxSave();
+          renderPlaces();
+          wxLoad();
+        } else {
+          wxError('Could not detect your location automatically. Search for your city above.');
+          if (openSearchAfter) focusSearch();
+        }
+      }).catch(function () {
+        wxError('Could not detect your location automatically. Search for your city above.');
+        if (openSearchAfter) focusSearch();
+      });
+    }
+
+    // ---- saved place chips ----
+    function renderPlaces() {
+      var el = document.getElementById('wxPlaces');
+      var html = '';
+      wx.locs.forEach(function (l, i) {
+        html += '<span class="wx-placechip' + (i === wx.cur ? ' active' : '') + '" data-i="' + i + '" title="' + escapeHtml(l.name) + '">' +
+          '<span class="wx-pname">' + escapeHtml(l.name) + '</span>' +
+          '<button class="wx-pdel" data-del="' + i + '" title="Remove">&times;</button></span>';
+      });
+      el.innerHTML = html;
+      el.querySelectorAll('.wx-placechip').forEach(function (chip) {
+        chip.addEventListener('click', function (e) {
+          if (e.target.closest('.wx-pdel')) return;
+          wx.cur = parseInt(chip.getAttribute('data-i'), 10) || 0;
+          wxSave();
+          renderPlaces();
+          wxLoad();
+        });
+      });
+      el.querySelectorAll('.wx-pdel').forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          var i = parseInt(btn.getAttribute('data-del'), 10);
+          wx.locs.splice(i, 1);
+          if (wx.cur >= wx.locs.length) wx.cur = Math.max(0, wx.locs.length - 1);
+          wxSave();
+          renderPlaces();
+          if (!wx.locs.length) wxDetect(false);
+          else wxLoad();
+        });
+      });
+    }
+
+    // ---- city search (dropdown under the header field, debounced) ----
+    var searchTimer = null;
+    function focusSearch() {
+      var inp = document.getElementById('wxSearch');
+      if (inp) { inp.focus(); }
+    }
+    function closeResults() {
+      document.getElementById('wxResults').classList.remove('open');
+    }
+    function wxSearch(q) {
+      var box = document.getElementById('wxResults');
+      if (!q) { box.classList.remove('open'); return; }
+      box.innerHTML = '<div class="ctx-item" style="color:var(--text-dim)">Searching&hellip;</div>';
+      box.classList.add('open');
+      window.internalAPI.weatherGeocode(q).then(function (res) {
+        if (!box.isConnected) return;
+        var list = res && res.ok && Array.isArray(res.results) ? res.results : [];
+        if (!list.length) { box.innerHTML = '<div class="ctx-item" style="color:var(--text-dim)">No place found for "' + escapeHtml(q) + '"</div>'; return; }
+        box.innerHTML = list.map(function (r, i) {
+          var sub = [r.admin1, r.country].filter(Boolean).join(', ');
+          return '<div class="ctx-item" data-ri="' + i + '"><b>' + escapeHtml(r.name) + '</b>' +
+            (sub ? ' <span style="color:var(--text-dim);font-size:11px">\\u00b7 ' + escapeHtml(sub) + '</span>' : '') + '</div>';
+        }).join('');
+        box.querySelectorAll('[data-ri]').forEach(function (row) {
+          row.addEventListener('click', function () {
+            var r = list[parseInt(row.getAttribute('data-ri'), 10)];
+            if (!r) return;
+            var place = { name: r.name + (r.country ? ', ' + r.country : ''), lat: r.latitude, lon: r.longitude };
+            var hit = wx.locs.findIndex(function (l) { return Math.abs(l.lat - place.lat) < 0.05 && Math.abs(l.lon - place.lon) < 0.05; });
+            if (hit === -1) { wx.locs.push(place); hit = wx.locs.length - 1; }
+            wx.cur = hit;
+            wxSave();
+            document.getElementById('wxSearch').value = '';
+            closeResults();
+            renderPlaces();
+            wxLoad();
+          });
+        });
+      }).catch(function () {
+        if (box.isConnected) box.innerHTML = '<div class="ctx-item" style="color:var(--text-dim)">Search is not available right now</div>';
+      });
+    }
+
+    // ---- wiring ----
+    document.getElementById('wxUnitBtn').textContent = wx.unit === 'c' ? '\\u00b0C' : '\\u00b0F';
+    document.getElementById('wxUnitBtn').addEventListener('click', function () {
+      wx.unit = wx.unit === 'c' ? 'f' : 'c';
+      wxSave();
+      this.textContent = wx.unit === 'c' ? '\\u00b0C' : '\\u00b0F';
+      wxLoad();
+    });
+    document.getElementById('wxDetectBtn').addEventListener('click', function () { wxDetect(false); });
+    // Manual refresh: re-fetch right now (bypassing the ten-minute cadence)
+    // with a spinning indicator for as long as the fetch is in flight, so
+    // the user always has a visible way to pull the latest forecast.
+    var wxRefreshing = false;
+    document.getElementById('wxRefreshBtn').addEventListener('click', function () {
+      if (wxRefreshing) return;
+      if (!wxCur()) { wxDetect(false); return; }
+      wxRefreshing = true;
+      this.classList.add('wx-refreshing');
+      var done = function () {
+        wxRefreshing = false;
+        var btn = document.getElementById('wxRefreshBtn');
+        if (btn) btn.classList.remove('wx-refreshing');
+      };
+      var loc = wxCur();
+      wxClear();
+      wxSkeleton();
+      window.internalAPI.weatherCurrent(loc.lat, loc.lon, wx.unit).then(function (res) {
+        done();
+        if (res && res.ok) renderWeather(res.data);
+        else wxError('Weather is not available right now \\u2014 check the connection.');
+      }).catch(function () {
+        done();
+        wxError('Weather is not available right now \\u2014 check the connection.');
+      });
+    });
+    document.getElementById('wxSearch').addEventListener('input', function () {
+      if (searchTimer) clearTimeout(searchTimer);
+      var val = this.value.trim();
+      searchTimer = setTimeout(function () { wxSearch(val); }, 380);
+    });
+    document.getElementById('wxSearch').addEventListener('keydown', function (e) { if (e.key === 'Escape') closeResults(); });
+    document.addEventListener('mousedown', function (e) {
+      if (!e.target.closest('.wx-searchbox')) closeResults();
+    });
+    window.addEventListener('blur', closeResults);
+
+    // Refresh on a ten-minute cadence while the page is actually visible —
+    // a backgrounded Weather tab fetches nothing, and the shared main-process
+    // cache makes a burst of tabs cost one upstream request.
+    setInterval(function () {
+      if (document.hidden || !wxCur()) return;
+      wxLoad();
+    }, 10 * 60 * 1000);
+
+    if (!wxCur()) wxDetect(true);
+    else wxLoad();
+    renderPlaces();
+  `;
+
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Weather — Daybreak</title>
+<style>${BASE_STYLE}</style>
+</head>
+<body>
+${body}
+<div id="toast"></div>
+<script>${SCRIPT_COMMON}
+${THEME_INIT}
+${script}</script>
+</body>
+</html>`;
+}
+
+// ---------------- time (daybreak://time, an app in the Apps hub) ----------
+// The Time app: a hero clock (analog + digital), world clocks the user adds
+// (real IANA time zones rendered through Intl, so daylight-saving is always
+// right and nothing is hard-coded), and reminders. Reminders live in the
+// MAIN process (reminders.json through the time:reminders:* IPC) so one
+// fires a system notification at its time even if no Time page is open —
+// the page only edits and displays them, the scheduling is main-side. The
+// world-clock list is page-local (localStorage), like the New Tab tiles.
+// Clocks tick once per second but ONLY while the page is visible: a
+// backgrounded Time tab freezes its timer (Chromium throttles it anyway)
+// and resyncs from Date.now() on return, so no drift and no hidden CPU.
+function timePage() {
+  const style = `
+    /* ---- hero clock ---- */
+    .tm-hero { display:flex; align-items:center; gap:26px; flex-wrap:wrap; padding:18px 20px; }
+    .tm-face { flex-shrink:0; }
+    .tm-face svg { width:148px; height:148px; display:block; }
+    .tm-digital { min-width:0; }
+    .tm-time { font-size:44px; font-weight:600; letter-spacing:-.02em; color:var(--text); line-height:1.05; font-variant-numeric:tabular-nums; }
+    .tm-time .tm-sec { font-size:20px; font-weight:500; color:var(--text-dim); }
+    .tm-time .tm-ampm { font-size:16px; font-weight:600; color:var(--text-dim); margin-left:6px; }
+    .tm-date { font-size:13.5px; color:var(--text); margin-top:6px; font-weight:600; }
+    .tm-zone { font-size:11px; color:var(--text-dim); margin-top:3px; }
+    /* ---- world clocks ---- */
+    .tm-addrow { display:flex; gap:8px; padding:0 20px 14px; flex-wrap:wrap; }
+    .tm-addrow select, .tm-form select, .tm-form input[type="datetime-local"] {
+      height:32px; padding:0 10px; border:1px solid var(--border); border-radius:8px;
+      background:var(--bg); color:var(--text); font-size:12.5px; outline:none;
+    }
+    .tm-addrow select:focus, .tm-form input:focus, .tm-form select:focus { border-color:var(--accent); }
+    .tm-wrow { display:flex; align-items:center; gap:14px; padding:11px 20px; border-top:1px solid var(--border); }
+    .tm-wrow:hover { background:var(--hover); }
+    .tm-wcity { flex:1; min-width:0; }
+    .tm-wcity .tm-wname { font-size:13px; font-weight:600; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .tm-wcity .tm-wsub { font-size:10.5px; color:var(--text-dim); margin-top:2px; }
+    .tm-wtime { font-size:19px; font-weight:600; color:var(--text); font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .tm-wtime .tm-wsec { font-size:11.5px; color:var(--text-dim); font-weight:500; }
+    .tm-wdiff { font-size:10.5px; color:var(--text-dim); white-space:nowrap; width:64px; text-align:right; }
+    /* ---- reminders ---- */
+    .tm-form { display:flex; gap:8px; padding:0 20px 14px; flex-wrap:wrap; align-items:center; }
+    .tm-form input[type="text"] { flex:1; min-width:180px; }
+    .tm-list .p-row { align-items:center; }
+    .tm-rttl { flex:1; min-width:0; }
+    .tm-rttl .tm-rname { font-size:13px; color:var(--text); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .tm-rttl .tm-rwhen { font-size:11px; color:var(--text-dim); margin-top:2px; }
+    .tm-rttl .tm-rwhen .tm-rrel { color:var(--accent); font-weight:600; }
+    .tm-rrow.past { opacity:.55; }
+    .tm-rbadge {
+      flex-shrink:0; font-size:10px; font-weight:700; letter-spacing:.04em; text-transform:uppercase;
+      color:var(--text-dim); border:1px solid var(--border); border-radius:999px; padding:2px 8px; white-space:nowrap;
+    }
+    .tm-rbadge.due { color:var(--accent); border-color:var(--accent); }
+  `;
+
+  const body = `
+    <style>${style}</style>
+    <section class="p-card" data-filtergroup>
+      <div class="p-head"><h2>Time</h2></div>
+      <div class="p-lede">A clock for the desk and reminders that fire real system notifications &mdash; even when no Time page is open. Everything stays on this device.</div>
+      <div class="tm-hero" id="tmHero">
+        <div class="tm-face" id="tmFace" aria-hidden="true"></div>
+        <div class="tm-digital">
+          <div class="tm-time" id="tmTime">--:--</div>
+          <div class="tm-date" id="tmDate">&mdash;</div>
+          <div class="tm-zone" id="tmZone"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="p-card" data-filtergroup>
+      <div class="p-head"><h2>World clocks</h2></div>
+      <div class="p-lede">Keep clocks for the cities you care about. Times are rendered with the real time-zone database &mdash; daylight saving just works.</div>
+      <div class="tm-addrow">
+        <select id="tmZonePick" aria-label="Pick a time zone"></select>
+        <button class="action" id="tmZoneAdd">Add clock</button>
+      </div>
+      <div id="tmWorldList"></div>
+    </section>
+
+    <section class="p-card" data-filtergroup>
+      <div class="p-head"><h2>Reminders</h2></div>
+      <div class="p-lede">A reminder pops a system notification at its time &mdash; Daybreak does not need to be in the foreground. Repeats fire again on schedule.</div>
+      <div class="tm-form">
+        <input type="text" id="tmRTitle" placeholder="Remind me to&hellip;" aria-label="Reminder title">
+        <input type="datetime-local" id="tmRWhen" aria-label="Reminder time">
+        <select id="tmRRepeat" aria-label="Repeat">
+          <option value="none">Once</option>
+          <option value="daily">Daily</option>
+          <option value="weekly">Weekly</option>
+          <option value="monthly">Monthly</option>
+        </select>
+        <button class="action" id="tmRSave">Add</button>
+        <button class="secondary" id="tmRCancel" style="display:none">Cancel edit</button>
+      </div>
+      <div class="tm-list" id="tmRList"><div class="empty">No reminders yet &mdash; add one above.</div></div>
+    </section>
+    <div class="empty pn-hide" id="pnNoResults">No matching reminders</div>
+  `;
+
+  const script = `
+    var ZONE_KEY = 'tmWorldZones';
+    var editingId = null;
+    var localZone;
+    try { localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (e) { localZone = 'UTC'; }
+
+    function zoneCity(z) { return String(z).split('/').pop().replace(/_/g, ' '); }
+    function zoneRegion(z) { var p = String(z).split('/'); return p.length > 1 ? p[0].replace(/_/g, ' ') : ''; }
+    function loadZones() {
+      try { var v = JSON.parse(localStorage.getItem(ZONE_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
+    }
+    function saveZones(list) {
+      try { localStorage.setItem(ZONE_KEY, JSON.stringify(list)); } catch (e) { /* session-only then */ }
+    }
+
+    // ---- hero clock (analog SVG built once, hands rotated per tick) ----
+    var SVG_NS = 'http://www.w3.org/2000/svg';
+    var hourHand, minHand, secHand;
+    (function buildFace() {
+      var NS = 'http://www.w3.org/2000/svg';
+      var svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('viewBox', '0 0 100 100');
+      var face = document.createElementNS(NS, 'circle');
+      face.setAttribute('cx', '50'); face.setAttribute('cy', '50'); face.setAttribute('r', '47');
+      face.setAttribute('fill', 'none'); face.setAttribute('stroke', 'var(--border)'); face.setAttribute('stroke-width', '2.5');
+      svg.appendChild(face);
+      for (var i = 0; i < 12; i++) {
+        var tick = document.createElementNS(NS, 'line');
+        var a = i * 30 * Math.PI / 180;
+        var inner = i % 3 === 0 ? 38 : 41.5;
+        tick.setAttribute('x1', 50 + inner * Math.sin(a)); tick.setAttribute('y1', 50 - inner * Math.cos(a));
+        tick.setAttribute('x2', 50 + 44 * Math.sin(a)); tick.setAttribute('y2', 50 - 44 * Math.cos(a));
+        tick.setAttribute('stroke', i % 3 === 0 ? 'var(--text-dim)' : 'var(--border)');
+        tick.setAttribute('stroke-width', i % 3 === 0 ? '2.6' : '1.6');
+        tick.setAttribute('stroke-linecap', 'round');
+        svg.appendChild(tick);
+      }
+      function hand(len, w, col) {
+        var l = document.createElementNS(NS, 'line');
+        l.setAttribute('x1', '50'); l.setAttribute('y1', '50');
+        l.setAttribute('x2', '50'); l.setAttribute('y2', 50 - len);
+        l.setAttribute('stroke', col); l.setAttribute('stroke-width', w);
+        l.setAttribute('stroke-linecap', 'round');
+        svg.appendChild(l);
+        return l;
+      }
+      hourHand = hand(24, 4.6, 'var(--text)');
+      minHand = hand(34, 3.2, 'var(--text)');
+      secHand = hand(39, 1.4, 'var(--accent)');
+      var hub = document.createElementNS(NS, 'circle');
+      hub.setAttribute('cx', '50'); hub.setAttribute('cy', '50'); hub.setAttribute('r', '3');
+      hub.setAttribute('fill', 'var(--accent)');
+      svg.appendChild(hub);
+      document.getElementById('tmFace').appendChild(svg);
+    })();
+
+    function fmtZoneTime(d, tz, withSec) {
+      try {
+        return d.toLocaleTimeString('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit', second: withSec ? '2-digit' : undefined, hour12: true });
+      } catch (e) { return '--:--'; }
+    }
+    function zoneOffsetMinutes(d, tz) {
+      try {
+        var dtf = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        var parts = {};
+        dtf.formatToParts(d).forEach(function (p) { parts[p.type] = p.value; });
+        var asUTC = Date.UTC(+parts.year, parts.month - 1, +parts.day, +parts.hour % 24, +parts.minute, +parts.second);
+        return Math.round((asUTC - d.getTime()) / 60000);
+      } catch (e) { return 0; }
+    }
+
+    function tick() {
+      if (document.hidden) return; // background tab: no work, no wake-ups
+      var now = new Date();
+      var h = now.getHours() % 12, m = now.getMinutes(), s = now.getSeconds();
+      hourHand.setAttribute('transform', 'rotate(' + ((h + m / 60) * 30) + ' 50 50)');
+      minHand.setAttribute('transform', 'rotate(' + ((m + s / 60) * 6) + ' 50 50)');
+      secHand.setAttribute('transform', 'rotate(' + (s * 6) + ' 50 50)');
+      var tEl = document.getElementById('tmTime');
+      var hrs24 = now.getHours();
+      var ampm = hrs24 < 12 ? 'AM' : 'PM';
+      var hr12 = hrs24 % 12 === 0 ? 12 : hrs24 % 12;
+      tEl.innerHTML = String(hr12).padStart(2, '0') + ':' + String(m).padStart(2, '0') +
+        '<span class="tm-sec">:' + String(s).padStart(2, '0') + '</span><span class="tm-ampm">' + ampm + '</span>';
+      document.getElementById('tmDate').textContent = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+      document.getElementById('tmZone').textContent = 'Your time zone: ' + localZone;
+      renderWorldTimes(now);
+    }
+    // One cadence for everything visible: the hero, the world clocks and
+    // the reminder's relative labels all read off the same tick.
+    setInterval(tick, 1000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) tick(); });
+    tick();
+
+    // ---- world clocks ----
+    var COMMON_ZONES = [
+      'America/Los_Angeles', 'America/Denver', 'America/Chicago', 'America/New_York', 'America/Sao_Paulo',
+      'Europe/London', 'Europe/Paris', 'Europe/Berlin', 'Europe/Moscow', 'Africa/Cairo', 'Africa/Lagos',
+      'Asia/Dubai', 'Asia/Karachi', 'Asia/Kolkata', 'Asia/Shanghai', 'Asia/Hong_Kong', 'Asia/Tokyo', 'Asia/Singapore',
+      'Australia/Sydney', 'Pacific/Auckland'
+    ];
+    function populateZonePick() {
+      var all = [];
+      try { if (typeof Intl.supportedValuesOf === 'function') all = Intl.supportedValuesOf('timeZone'); } catch (e) { /* older engine */ }
+      if (!all.length) all = COMMON_ZONES;
+      var seen = {}; var opts = [];
+      COMMON_ZONES.forEach(function (z) { if (!seen[z]) { seen[z] = 1; opts.push(z); } });
+      all.forEach(function (z) { if (!seen[z] && z !== localZone) { seen[z] = 1; opts.push(z); } });
+      var sel = document.getElementById('tmZonePick');
+      sel.innerHTML = opts.map(function (z) { return '<option value="' + escapeHtml(z) + '">' + escapeHtml(z) + '</option>'; }).join('');
+    }
+    function renderWorld() {
+      var list = loadZones();
+      var el = document.getElementById('tmWorldList');
+      if (!list.length) { el.innerHTML = '<div class="empty">No world clocks yet &mdash; add a city above.</div>'; return; }
+      el.innerHTML = list.map(function (z) {
+        return '<div class="tm-wrow" data-zone="' + escapeHtml(z) + '">' +
+          '<div class="tm-wcity"><div class="tm-wname">' + escapeHtml(zoneCity(z)) + '</div>' +
+          '<div class="tm-wsub">' + escapeHtml([zoneRegion(z), z].filter(Boolean).join(' \u00b7 ')) + '</div></div>' +
+          '<div class="tm-wtime" data-wtime>' + '</div>' +
+          '<div class="tm-wdiff" data-wdiff></div>' +
+          '<button class="icon-btn" data-zdel="' + escapeHtml(z) + '">Remove</button>' +
+          '</div>';
+      }).join('');
+      el.querySelectorAll('button[data-zdel]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          saveZones(loadZones().filter(function (z) { return z !== btn.getAttribute('data-zdel'); }));
+          renderWorld(); tick();
+        });
+      });
+      tick();
+    }
+    function renderWorldTimes(now) {
+      var list = document.querySelectorAll('#tmWorldList .tm-wrow');
+      list.forEach(function (row) {
+        var z = row.getAttribute('data-zone');
+        var t = row.querySelector('[data-wtime]');
+        var dEl = row.querySelector('[data-wdiff]');
+        if (t) t.innerHTML = escapeHtml(fmtZoneTime(now, z, false)) + '<span class="tm-wsec"> ' + escapeHtml(now.toLocaleTimeString('en-US', { timeZone: z, second: '2-digit', minute: '2-digit', hour: '2-digit', hour12: false }).slice(-2)) + '</span>';
+        if (dEl) {
+          var off = zoneOffsetMinutes(now, z) - zoneOffsetMinutes(now, localZone);
+          var daysAhead = 0;
+          try {
+            var d1 = now.toLocaleDateString('en-US', { timeZone: z });
+            var d2 = now.toLocaleDateString('en-US', { timeZone: localZone });
+            if (d1 !== d2) daysAhead = new Date(now.toLocaleString('en-US', { timeZone: z })) > new Date(now.toLocaleString('en-US', { timeZone: localZone })) ? 1 : -1;
+          } catch (e) { /* cosmetic */ }
+          var sign = off >= 0 ? '+' : '\u2212';
+          var ah = Math.floor(Math.abs(off) / 60), am = Math.abs(off) % 60;
+          dEl.textContent = sign + ah + (am ? ':' + String(am).padStart(2, '0') : 'h') + (daysAhead === 1 ? ' · next day' : daysAhead === -1 ? ' · prev day' : '');
+        }
+      });
+    }
+    document.getElementById('tmZoneAdd').addEventListener('click', function () {
+      var z = document.getElementById('tmZonePick').value;
+      var list = loadZones();
+      if (!z || list.indexOf(z) !== -1) return;
+      list.push(z); saveZones(list); renderWorld();
+    });
+
+    // ---- reminders (main-process store; notifications fire from main) ----
+    function fmtWhen(ts) {
+      var d = new Date(ts);
+      return d.toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    }
+    function relWhen(ts) {
+      var diff = ts - Date.now();
+      if (diff <= 0) return 'now';
+      var mins = Math.round(diff / 60000);
+      if (mins < 60) return 'in ' + mins + ' min';
+      var hrs = Math.floor(mins / 60);
+      if (hrs < 24) return 'in ' + hrs + 'h ' + (mins % 60 ? (mins % 60) + 'm' : '');
+      var days = Math.round(hrs / 24);
+      return 'in ' + days + ' day' + (days === 1 ? '' : 's');
+    }
+    var reminders = [];
+    function renderReminders() {
+      var el = document.getElementById('tmRList');
+      if (!reminders.length) { el.innerHTML = '<div class="empty">No reminders yet &mdash; add one above.</div>'; panelFilter(); return; }
+      var now = Date.now();
+      var sorted = reminders.slice().sort(function (a, b) { return nextDue(a) - nextDue(b); });
+      el.innerHTML = sorted.map(function (r) {
+        var due = nextDue(r);
+        var past = r.repeat === 'none' && r.fired;
+        var rep = r.repeat === 'none' ? '' : r.repeat.charAt(0).toUpperCase() + r.repeat.slice(1);
+        return '<div class="p-row tm-rrow' + (past ? ' past' : '') + '" data-filter data-id="' + escapeHtml(r.id) + '">' +
+          '<div class="tm-rttl">' +
+          '<div class="tm-rname">' + escapeHtml(r.title || 'Reminder') + '</div>' +
+          '<div class="tm-rwhen">' + (past ? 'Rang at ' : '') + escapeHtml(fmtWhen(due)) +
+          (past ? '' : ' \u2014 <span class="tm-rrel">' + escapeHtml(relWhen(due)) + '</span>') + '</div></div>' +
+          (rep ? '<span class="tm-rbadge">' + rep + '</span>' : (past ? '<span class="tm-rbadge">Rang</span>' : '<span class="tm-rbadge due">Soon</span>')) +
+          '<button class="icon-btn" data-redit="' + escapeHtml(r.id) + '">Edit</button>' +
+          '<button class="icon-btn" data-rdel="' + escapeHtml(r.id) + '">Remove</button>' +
+          '</div>';
+      }).join('');
+      el.querySelectorAll('button[data-rdel]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          window.internalAPI.reminderDelete(btn.getAttribute('data-rdel')).then(function (list) { reminders = list; renderReminders(); if (editingId) stopEdit(); });
+        });
+      });
+      el.querySelectorAll('button[data-redit]').forEach(function (btn) {
+        btn.addEventListener('click', function () { startEdit(btn.getAttribute('data-redit')); });
+      });
+      panelFilter();
+    }
+    // The page sorts by the SAME rule main.js fires by: the next occurrence
+    // of the repeat schedule (or the one-shot time), never a stale first
+    // occurrence.
+    function nextDue(r) {
+      if (r.repeat === 'none') return r.at;
+      var t = r.at;
+      var guard = 0;
+      while (t <= Math.max(Date.now(), r.lastFiredAt || 0) && guard++ < 5000) {
+        var d = new Date(t);
+        if (r.repeat === 'daily') d.setDate(d.getDate() + 1);
+        else if (r.repeat === 'weekly') d.setDate(d.getDate() + 7);
+        else if (r.repeat === 'monthly') d.setMonth(d.getMonth() + 1);
+        else break;
+        t = d.getTime();
+      }
+      return t;
+    }
+    function startEdit(id) {
+      var r = reminders.find(function (x) { return x.id === id; });
+      if (!r) return;
+      editingId = id;
+      document.getElementById('tmRTitle').value = r.title || '';
+      var d = new Date(nextDue(r));
+      var pad = function (n) { return String(n).padStart(2, '0'); };
+      document.getElementById('tmRWhen').value = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+      document.getElementById('tmRRepeat').value = r.repeat || 'none';
+      document.getElementById('tmRSave').textContent = 'Save';
+      document.getElementById('tmRCancel').style.display = '';
+      document.getElementById('tmRTitle').focus();
+    }
+    function stopEdit() {
+      editingId = null;
+      document.getElementById('tmRSave').textContent = 'Add';
+      document.getElementById('tmRCancel').style.display = 'none';
+      document.getElementById('tmRTitle').value = '';
+      document.getElementById('tmRWhen').value = '';
+      document.getElementById('tmRRepeat').value = 'none';
+    }
+    document.getElementById('tmRCancel').addEventListener('click', stopEdit);
+    document.getElementById('tmRSave').addEventListener('click', function () {
+      var title = document.getElementById('tmRTitle').value.trim();
+      var whenVal = document.getElementById('tmRWhen').value;
+      if (!title) { showToast('Give the reminder a title first'); return; }
+      var at = whenVal ? new Date(whenVal).getTime() : 0;
+      if (!at || isNaN(at)) { showToast('Pick a date and time for the reminder'); return; }
+      var repeat = document.getElementById('tmRRepeat').value || 'none';
+      if (editingId) {
+        window.internalAPI.reminderUpdate(editingId, { title: title, at: at, repeat: repeat, fired: false, lastFiredAt: 0 })
+          .then(function (list) { reminders = list; renderReminders(); stopEdit(); showToast('Reminder updated'); });
+      } else {
+        window.internalAPI.reminderAdd({ title: title, at: at, repeat: repeat })
+          .then(function (list) { reminders = list; renderReminders(); document.getElementById('tmRTitle').value = ''; document.getElementById('tmRWhen').value = ''; showToast('Reminder set \u2014 a notification will pop at its time'); });
+      }
+    });
+    window.internalAPI.reminderList().then(function (list) { reminders = list || []; renderReminders(); });
+    onStoreSync('reminders', function () {
+      window.internalAPI.reminderList().then(function (list) { reminders = list || []; renderReminders(); });
+    });
+
+    populateZonePick();
+    renderWorld();
+  `;
+
+  return panelShell({ title: 'Time', active: 'apps', search: 'Search reminders', body: body, script: script });
+}
+
 // Small self-contained tools bundled into Daybreak, reachable from the new
 // tab page and the Apps hub. Add an entry here (and its route in main.js's
 // protocol.handle) for anything added later — nothing else needs to change.
@@ -8214,6 +9913,20 @@ const APPS = [
     url: 'daybreak://calendar'
   },
   {
+    id: 'weather',
+    name: 'Weather',
+    mark: '\u00b0',
+    description: 'Current conditions, the next 24 hours and a seven-day outlook for your saved places, in \u00b0C or \u00b0F. Shares the New Tab widget\u2019s places and unit.',
+    url: 'daybreak://weather'
+  },
+  {
+    id: 'time',
+    name: 'Time',
+    mark: 'T',
+    description: 'A desk clock with world clocks for the cities you follow, plus reminders that fire real system notifications. Everything stays on this device.',
+    url: 'daybreak://time'
+  },
+  {
     id: 'authenticator',
     name: 'Authenticator',
     mark: '2F',
@@ -8224,7 +9937,7 @@ const APPS = [
     id: 'clipboard',
     name: 'Clipboard history',
     mark: 'CB',
-    description: 'Everything you copy on this computer, kept one click away. The last 200 copies, searchable.',
+    description: 'Everything you copy on this computer, kept one click away. The last 1,000 copies, searchable.',
     url: 'daybreak://clipboard'
   }
 ];
@@ -8671,7 +10384,10 @@ function performancePage() {
       });
     });
     refresh();
-    setInterval(refresh, 2000);
+    // A hidden Performance tab skips its tick entirely — the 2 s poll walks
+    // every renderer's CPU deltas in the main process, so an unnoticed
+    // Performance tab in the background was paying that cost forever.
+    setInterval(function () { if (document.hidden) return; refresh(); }, 2000);
   `;
   return `<!doctype html>
 <html>
@@ -8901,4 +10617,92 @@ function errorPage(params) {
   return panelShell({ title: 'Error', active: '', body: body, script: script });
 }
 
-module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, adblockPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, appsPage, performancePage, notesPage, calendarPage, errorPage, APPS };
+// ---------------- split-screen divider (daybreak://split-divider) ----------
+// The thin draggable strip between two split-screen panes. It is its own
+// tiny WebContentsView, not part of the overlay: the overlay can only cover
+// the toolbar strip (it cannot pass clicks through), while this strip is
+// deliberately the ONLY thing allowed to cover content — the 4px line the
+// user grabs to resize. Hovering it raises a small pill with the Chrome
+// split actions: Swap sides, reset to 50/50, exit. Drag reporting is
+// press/release only (window.api.splitDragStart / splitDragEnd) — the main
+// process tracks the OS cursor itself while a drag is live, so the strip
+// does not need to forward move events.
+function splitDividerPage(theme) {
+  const dark = theme === 'dark';
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Split</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+  body { user-select: none; -webkit-user-select: none; cursor: col-resize; }
+  body.light { --line:#c4c8cd; --pill:#ffffff; --pillb:#d5d9de; --txt:#3c4043; --hov:rgba(60,64,67,.12); }
+  body.dark  { --line:#4a4d52; --pill:#2b2c2f; --pillb:#3f4247; --txt:#e8eaed; --hov:rgba(232,234,237,.16); }
+  body.dragging { cursor: col-resize; }
+  #strip {
+    position: absolute; top: 0; bottom: 0; left: 50%; width: 4px; transform: translateX(-2px);
+    background: var(--line); border-radius: 2px; cursor: col-resize;
+  }
+  body.dragging #strip { background: var(--accent, #6f9ee8); }
+  #pill {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    display: none; flex-direction: column; gap: 5px; padding: 5px;
+    background: var(--pill); border: 1px solid var(--pillb); border-radius: 999px;
+    box-shadow: 0 4px 16px rgba(0,0,0,.28);
+  }
+  body:hover #pill, body.dragging #pill { display: flex; }
+  .pbtn {
+    width: 26px; height: 26px; border: none; border-radius: 50%; background: transparent;
+    color: var(--txt); cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0;
+  }
+  .pbtn:hover { background: var(--hov); }
+  .pbtn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; display: block; }
+</style>
+</head>
+<body class="${dark ? 'dark' : 'light'}">
+  <div id="strip"></div>
+  <div id="pill">
+    <button class="pbtn" id="btnSwap" title="Swap sides">
+      <svg viewBox="0 0 24 24"><path d="M16 3.5 20.5 8 16 12.5"/><path d="M20.5 8H7.5"/><path d="M8 20.5 3.5 16 8 11.5"/><path d="M3.5 16h13"/></svg>
+    </button>
+    <button class="pbtn" id="btnReset" title="Reset to 50 / 50">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>
+    </button>
+    <button class="pbtn" id="btnExit" title="Exit split screen">
+      <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+  </div>
+  <script>
+    var body = document.body;
+    var strip = document.getElementById('strip');
+    var dragging = false;
+    function startDrag(e) {
+      if (e.button !== 0 || dragging) return;
+      e.preventDefault();
+      dragging = true;
+      body.classList.add('dragging');
+      try { strip.setPointerCapture(e.pointerId); } catch (err) { /* older engine */ }
+      window.api.splitDragStart();
+    }
+    function endDrag(e) {
+      if (!dragging) return;
+      dragging = false;
+      body.classList.remove('dragging');
+      try { strip.releasePointerCapture(e.pointerId); } catch (err) { /* was not captured */ }
+      window.api.splitDragEnd();
+    }
+    strip.addEventListener('mousedown', startDrag);
+    window.addEventListener('mouseup', endDrag);
+    window.addEventListener('blur', function () { if (dragging) endDrag({ pointerId: 0 }); });
+    strip.addEventListener('dblclick', function (e) { e.preventDefault(); window.api.splitReset(); });
+    document.getElementById('btnSwap').addEventListener('click', function (e) { e.stopPropagation(); window.api.splitSwap(); });
+    document.getElementById('btnReset').addEventListener('click', function (e) { e.stopPropagation(); window.api.splitReset(); });
+    document.getElementById('btnExit').addEventListener('click', function (e) { e.stopPropagation(); window.api.splitExit(); });
+    document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  </script>
+</body>
+</html>`;
+}
+
+module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, adblockPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, appsPage, performancePage, notesPage, calendarPage, weatherPage, timePage, splitDividerPage, errorPage, APPS };

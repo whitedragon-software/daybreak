@@ -643,6 +643,14 @@ if (window.location.protocol === 'daybreak:') {
     removeClipboardItem: (id) => ipcRenderer.invoke('clipboard:remove', id),
     clearClipboard: () => ipcRenderer.invoke('clipboard:clear'),
 
+    // Time app reminders (daybreak://time). The list lives in the main
+    // process so a due reminder fires a system notification even when no
+    // Time page is open; the page edits it through these calls.
+    reminderList: () => ipcRenderer.invoke('time:reminders:list'),
+    reminderAdd: (payload) => ipcRenderer.invoke('time:reminders:add', payload),
+    reminderUpdate: (id, patch) => ipcRenderer.invoke('time:reminders:update', id, patch),
+    reminderDelete: (id) => ipcRenderer.invoke('time:reminders:delete', id),
+
     // Notes app (daybreak://notes). list returns metadata only (titles and
     // timestamps — the doc list never waits on every document's body);
     // get/save/delete operate on one document. save with no id creates;

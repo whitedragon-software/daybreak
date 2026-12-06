@@ -20,7 +20,10 @@
   },
   "devDependencies": {
     "electron": "^45.2.3",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "github-markdown-css": "^5.9.0",
+    "katex": "^0.19.1",
+    "marked": "^18.4.0"
   },
   "build": {
     "appId": "dev.whitedragon.daybreak",
@@ -33,11 +36,7 @@
       "index.html",
       "2FA.html",
       "package.json",
-      "node_modules/katex/dist/katex.min.css",
-      "node_modules/katex/dist/katex.min.js",
-      "node_modules/katex/dist/fonts/**/*",
-      "node_modules/marked/lib/marked.umd.js",
-      "node_modules/github-markdown-css/github-markdown-light.css"
+      "vendor/**/*"
     ],
     "directories": {
       "output": "dist"
@@ -52,10 +51,5 @@
     "linux": {
       "target": "AppImage"
     }
-  },
-  "dependencies": {
-    "github-markdown-css": "^5.9.0",
-    "katex": "^0.19.1",
-    "marked": "^18.4.0"
   }
 }
