@@ -1062,7 +1062,15 @@ function layout(st) {
       tab.view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
     }
     if (st.divider && !st.divider.webContents.isDestroyed()) {
-      st.divider.setBounds({ x: leftW, y: tabTop, width: gap, height: paneH });
+      if (st.splitDragging) {
+        // Drag layer: the strip's view is stretched over the whole content
+        // area so its page keeps receiving pointer events along the entire
+        // drag path (the page is transparent, so the panes stay visible and
+        // the strip line itself is positioned by the page at the cursor).
+        st.divider.setBounds({ x: 0, y: tabTop, width, height: paneH });
+      } else {
+        st.divider.setBounds({ x: leftW, y: tabTop, width: gap, height: paneH });
+      }
     }
     return;
   }
@@ -1103,7 +1111,14 @@ function layout(st) {
 // (st.activeId is the focused pane), and either pane's × closes just that
 // side. Everything Chrome's split view does on desktop is covered: resize by
 // dragging, swap sides, reset to 50/50, close one side, exit to a single tab.
-const SPLIT_DIVIDER_W = 10;
+// The divider is a 16px-wide sliver whose VISIBLE line is only the 4px
+// center — the transparent margins are the grab area, so catching a
+// 4-pixel line with a mouse cursor is no longer a precision sport (Chrome's
+// splitter behaves the same way). While a drag is live the view further
+// expands over the whole content area (its page is fully transparent) so
+// pointer events keep arriving regardless of cursor speed — see
+// startSplitDrag.
+const SPLIT_DIVIDER_W = 16;
 const SPLIT_MIN_RATIO = 0.15;
 const SPLIT_MAX_RATIO = 0.85;
 
@@ -1182,6 +1197,8 @@ function enterSplit(st, aId, bId) {
 
 function exitSplit(st, activateId) {
   stopSplitDrag();
+  st.splitDragging = false;
+  cancelSplitAnimation();
   st.split = null;
   st.splitPicking = false;
   hideSplitDivider(st);
@@ -1199,15 +1216,29 @@ function swapSplitSides(st) {
   pushState(st);
 }
 
-// Divider drag: the divider view reports press/release; while pressed the
-// main process polls the OS cursor (screen.getCursorScreenPoint) against the
-// window's CONTENT bounds — exact coordinates, no frame-offset guessing —
-// and re-lays-out live. The poll runs ONLY during a drag (24 ms), so idle
-// cost is zero.
+// Divider drag, rebuilt for smoothness. The strip view reports press and
+// every pointer MOVE (split:dragStart / split:dragMove): on press the main
+// process stretches the divider view over the whole content area — its page
+// is transparent, so the panes stay visible — and pointer capture on the
+// page keeps the move events flowing no matter how fast the cursor sweeps.
+// clientX in that expanded layer IS the content coordinate, so the ratio
+// updates at event rate (per frame, no quantization) instead of a 24 ms
+// polling grid — that polling grid was the "chunky" in the old drag. A
+// cursor poll stays as the safety net for what pointer events cannot see:
+// the toolbar strip above the drag layer and a cursor released outside the
+// window. Idle cost is still zero: the poll runs ONLY during a drag.
 let splitDragTimer = null;
 function startSplitDrag(st) {
   if (!winAlive(st) || !st.split || !st.split.b) return;
+  cancelSplitAnimation();
   stopSplitDrag();
+  st.splitDragging = true;
+  st.lastLayoutKey = null; // force a pass: the drag layer must expand NOW
+  layout(st);
+  // Tell the strip page the layer is up: from now it positions its line at
+  // the cursor and forwards pointer moves. Sent AFTER layout so the first
+  // move the page reports already lands in the expanded coordinate space.
+  try { if (st.divider && !st.divider.webContents.isDestroyed()) st.divider.webContents.send('split:expanded'); } catch (e) { /* cosmetic */ }
   const sample = () => {
     if (!winAlive(st) || !st.split || !st.split.b) { stopSplitDrag(); return; }
     try {
@@ -1229,6 +1260,40 @@ function startSplitDrag(st) {
 
 function stopSplitDrag() {
   if (splitDragTimer) { clearInterval(splitDragTimer); splitDragTimer = null; }
+  if (splitMoveTimer) { clearTimeout(splitMoveTimer); splitMoveTimer = null; splitMoveSt = null; }
+  // Collapse the drag layer back to the strip on whichever window was
+  // dragging (dragEnd IPC carries no state reference, so sweep the list —
+  // at most a handful of entries, and only the dragger's flag is set).
+  for (const wst of windows) {
+    if (wst.splitDragging) {
+      wst.splitDragging = false;
+      wst.lastLayoutKey = null;
+      layout(wst);
+    }
+  }
+}
+
+// Double-click / pill-button 50-50 reset, eased: the ratio glides to 0.5
+// over 200ms with an ease-out curve instead of snapping, so the panes
+// visibly settle. The tiny 16ms timer lives only for those 200ms.
+let splitAnimTimer = null;
+function cancelSplitAnimation() {
+  if (splitAnimTimer) { clearInterval(splitAnimTimer); splitAnimTimer = null; }
+}
+function animateSplitReset(st) {
+  if (!winAlive(st) || !st.split || !st.split.b) return;
+  cancelSplitAnimation();
+  const from = st.split.ratio;
+  const t0 = Date.now();
+  const DUR = 200;
+  splitAnimTimer = setInterval(() => {
+    if (!winAlive(st) || !st.split || !st.split.b || st.splitDragging) { cancelSplitAnimation(); return; }
+    const k = Math.min(1, (Date.now() - t0) / DUR);
+    const eased = 1 - Math.pow(1 - k, 3);
+    st.split.ratio = Math.round((from + (0.5 - from) * eased) * 1000) / 1000;
+    layout(st);
+    if (k >= 1) cancelSplitAnimation();
+  }, 16);
 }
 
 // ---------------- state push ----------------
@@ -1878,7 +1943,15 @@ function createTabView(st) {
     const spare = st.spareViews.pop();
     if (spare && !spare.webContents.isDestroyed()) { view = spare; break; }
   }
-  if (!view) return new WebContentsView({ webPreferences: tabViewWebPreferences(st) });
+  if (!view) {
+    view = new WebContentsView({ webPreferences: tabViewWebPreferences(st) });
+  }
+  // Paint-holding: a fresh view shows the theme's page background from its
+  // first frame instead of Chromium's white default. The white flash before
+  // a page's own background paints is the cheapest possible "this browser
+  // feels slow" signal — removing it makes even a short load read as
+  // instant, and it is one call per view, not per navigation.
+  try { view.setBackgroundColor(pageBackgroundColor()); } catch (e) { /* cosmetic */ }
   // The spare was parked on about:blank so its process would spawn; that
   // placeholder must never surface as a back-button entry in the real tab.
   try { view.webContents.stop(); } catch (e) { /* nothing loading */ }
@@ -1886,14 +1959,31 @@ function createTabView(st) {
   return view;
 }
 
+// The background a tab view paints while its next page parses: the theme's
+// page background, not white. (Also used for the spare pool above.)
+function pageBackgroundColor() {
+  const dark = settings.theme === 'dark' || (settings.theme !== 'light' && nativeTheme.shouldUseDarkColors);
+  return dark ? '#202124' : '#ffffff';
+}
+
 // Keeps exactly one warm spare per window. Runs asynchronously (a beat
 // after the previous view was taken) so it never competes with the load the
 // user is actually waiting for.
+//
+// RAM guard: a spare is a whole Chromium renderer (40–80 MB resident). On a
+// machine that is already close to memory pressure, "instant next tab" is
+// the wrong trade — the Memory Saver pressure tier destroys spares first
+// anyway, but that is after the RAM was spent. When the system reports low
+// free memory the pool simply does not refill, and new tabs fall back to
+// the normal cold start until RAM frees up.
 function topUpSpareView(st) {
   if (!winAlive(st)) return;
   if (!st.spareViews) st.spareViews = [];
   if (st.spareViews.length) return;
+  const freeMB = systemFreeMB();
+  if (freeMB !== null && freeMB < 1024) return; // starved machine: no spare
   const view = new WebContentsView({ webPreferences: tabViewWebPreferences(st) });
+  view.setBackgroundColor(pageBackgroundColor());
   st.spareViews.push(view);
   // Park on about:blank: the navigation is what forces Chromium to allocate
   // the renderer process — an un-navigated view would stay a husk.
@@ -4006,17 +4096,19 @@ function setupDownloadsFor(ses, priv) {
 }
 
 // Internal page HTML is pure/static — the generated strings never depend on
-// request data (only view-source does) — so each page is built once and
-// reused. Tens of KB of strings total; repeat opens skip string-building
-// entirely.
+// request data (only view-source does) — so each page is built ONCE and kept
+// as the exact UTF-8 bytes the protocol will hand out. Serving is then a Map
+// hit and a zero-copy Response of those bytes: no string re-encoding on any
+// navigation (a 100 KB+ page re-encoded per request was the last per-load
+// work left on this path). Tens of KB of buffers total.
 const internalPageCache = new Map();
 function serveInternalPage(key, build) {
-  let html = internalPageCache.get(key);
-  if (html === undefined) {
-    html = build();
-    internalPageCache.set(key, html);
+  let body = internalPageCache.get(key);
+  if (body === undefined) {
+    body = Buffer.from(build(), 'utf8');
+    internalPageCache.set(key, body);
   }
-  return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+  return new Response(body, { headers: { 'content-type': 'text/html; charset=utf-8' } });
 }
 
 // The internal-page handler is registered on BOTH sessions — tabs live in
@@ -4488,14 +4580,34 @@ ipcMain.handle('tabs:splitClosePane', (e, side) => {
   if (id) closeTab(st, id);
 });
 ipcMain.on('split:dragStart', (e) => { const st = stateFromEvent(e); if (st) startSplitDrag(st); });
+// The expanded drag layer reports pointer moves with the exact content x —
+// the ratio is recomputed from each event (event-rate precision, no 24 ms
+// polling grid), but the LAYOUT itself is coalesced to one pass per 16ms
+// frame. A gaming mouse can fire moves at 125–1000 Hz; relayouting two live
+// WebContentsViews on every one of those events would spend real CPU
+// repainting frames nobody can see. Storing the latest ratio and draining it
+// once per frame keeps the drag at display smoothness with bounded cost.
+let splitMoveTimer = null;
+let splitMoveSt = null;
+ipcMain.on('split:dragMove', (e, x) => {
+  const st = stateFromEvent(e);
+  if (!st || !st.splitDragging || !st.split || !st.split.b) return;
+  const [width] = st.win.getContentSize();
+  let ratio = (Number(x) || 0) / Math.max(1, width);
+  ratio = Math.min(SPLIT_MAX_RATIO, Math.max(SPLIT_MIN_RATIO, ratio));
+  st.split.ratio = Math.round(ratio * 1000) / 1000;
+  if (splitMoveTimer) return; // a layout pass is already queued for this frame
+  splitMoveSt = st;
+  splitMoveTimer = setTimeout(() => {
+    splitMoveTimer = null;
+    if (splitMoveSt && winAlive(splitMoveSt) && splitMoveSt.splitDragging) layout(splitMoveSt);
+    splitMoveSt = null;
+  }, 16);
+});
 ipcMain.on('split:dragEnd', () => stopSplitDrag());
 ipcMain.on('split:reset', (e) => {
   const st = stateFromEvent(e);
-  if (st && st.split && st.split.b) {
-    st.split.ratio = 0.5;
-    layout(st);
-    pushState(st);
-  }
+  if (st && st.split && st.split.b) animateSplitReset(st); // eased, not snapped
 });
 ipcMain.on('split:swap', (e) => { const st = stateFromEvent(e); if (st) swapSplitSides(st); });
 ipcMain.on('split:exit', (e) => {

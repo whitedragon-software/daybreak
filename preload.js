@@ -29,7 +29,15 @@ contextBridge.exposeInMainWorld('api', {
   splitScreenSwap: () => ipcRenderer.invoke('tabs:splitSwap'),
   splitScreenClosePane: (side) => ipcRenderer.invoke('tabs:splitClosePane', side),
   splitDragStart: () => ipcRenderer.send('split:dragStart'),
+  // The expanded drag layer reports every pointer move with its content x;
+  // main.js turns that into the pane ratio at event rate.
+  splitDragMove: (x) => ipcRenderer.send('split:dragMove', x),
   splitDragEnd: () => ipcRenderer.send('split:dragEnd'),
+  // Raised by main.js the moment the drag layer has stretched this view
+  // over the content area — the divider page switches its strip to
+  // cursor-following mode from that instant (before it, clientX would be a
+  // coordinate inside the 16px strip and meaningless for placement).
+  onSplitExpanded: (cb) => ipcRenderer.on('split:expanded', () => cb()),
   splitReset: () => ipcRenderer.send('split:reset'),
   splitSwap: () => ipcRenderer.send('split:swap'),
   splitExit: () => ipcRenderer.send('split:exit'),

@@ -218,13 +218,17 @@ Under the search bar, the New Tab page carries a dashboard of widget
 cards (arranged by the user — see the widget board section below):
 
 **Time.** The board's first card is a compact desk clock in the Vivaldi
-shape: a small analog face (four main ticks, an accent second hand)
-beside a digital `H:MM AM/PM` readout with the short date, and — when
-the Time app has world clocks saved — up to four of those cities with
-their live times underneath. It reads the same configuration the Time
-app edits, so a clock added in either place appears in both. The tick
-runs once a second but only does work while the page is visible and the
-card is on the board; a hidden New Tab costs nothing.
+shape: a small analog face (a soft ring with an inner hairline circle,
+twelve hour ticks, and hour, minute and accent second hands that rotate
+as CSS transforms — hour and minute glide continuously, the second hand
+lands each second with a springy mechanical tick) beside a digital
+`H:MM AM/PM` readout with the short date, and — when the Time app has
+world clocks saved — up to four of those cities with their live times
+underneath. It reads the same configuration the Time app edits, so a
+clock added in either place appears in both. The tick runs once a second
+but only does work while the page is visible and the card is on the
+board; a hidden New Tab costs nothing, and resuming never sweeps the
+hands through missed seconds — big jumps snap instead of animating.
 
 **Weather.** The card detects the user's location automatically on first
 open — IP geolocation (city precision, no permission prompt) feeds the
@@ -276,12 +280,27 @@ Every card is a first-class widget:
 - **Drag to rearrange** — grab a card's header (the dotted handle in front
   of the title) and the whole card reorders live among the others; the
   layout persists in `localStorage` (`nbWidgetOrder`). The board is a
-  **four-column grid** on wide windows, so two half-width widgets genuinely
-  share a row and dropping one next to another packs them side by side —
-  the drop target is read by the pointer's side of the hovered card
-  (left/right within the same row, above/below across rows), which is what
-  makes same-row insertion exact. Narrow windows collapse the grid to two
-  columns and then one.
+  **three-column grid** on wide windows — the Vivaldi start page packs its
+  cards in thirds — so two half-width widgets genuinely share a row and
+  dropping one next to another packs them side by side; the drop target is
+  read by the pointer's side of the hovered card (left/right within the
+  same row, above/below across rows), which is what makes same-row
+  insertion exact. The column count steps down EARLY as the window narrows
+  (two columns below 1140px, one below 760px), so cards are dropped while
+  they are still comfortable instead of being squeezed into cramped strips.
+- **Equal heights, per row** — the Vivaldi rule the board is built
+  around: every card in a row stretches to exactly the row's height (the
+  tallest card's), and each card is a flex column whose body — the list,
+  the clock rows, the tiles grid — grows to absorb the difference, so
+  nothing sits too big or too low. List widgets scroll inside that shared
+  height; a full-width card is the one exception (it owns its row alone)
+  and is capped so it can never become a page-length column.
+- **Narrow-window hardening** — the board's side margins are a clamp that
+  scales with the window (never disappearing), card headers never wrap or
+  overflow: the title ellipsizes while the button group keeps its size, so
+  the small header buttons stay inside their card at any width instead of
+  escaping it, and the hero type, clock face and weather numbers tighten
+  at narrow sizes.
 - **Half or full width, per widget** — the arrows button on each card's
   header flips it between **half** (spanning half the board, the default
   for every widget — a card never fills the whole row just because it
@@ -1001,18 +1020,27 @@ The page reads like a dedicated weather app:
 The third stop in the hub (`daybreak://time`, "Time") is a desk clock and
 reminder tool, three panels deep:
 
-- **A hero clock**: a hand-drawn analog face (twelve ticks, hour, minute
-  and accent second hands) beside a large digital readout with running
-  seconds and AM/PM, the full weekday/date line, and the local IANA time
-  zone underneath. The tick updates the hands and the world clocks once a
-  second, but skips all work while the tab is hidden — a backgrounded Time
-  page costs nothing and resyncs from the clock on return.
+- **A hero clock**: a glassy gradient panel holding a 172px analog face —
+  a soft filled ring with a hairline inner circle, sixty whisper-light
+  minute ticks under twelve heavier hour ticks, the numerals 12/3/6/9 at
+  the quarters, and hour, minute and accent second hands that rotate as
+  CSS transforms, so the hands GLIDE: hour and minute sweep continuously
+  and the second hand lands each second with a springy mechanical tick
+  instead of jumping (big resync jumps snap rather than spin). Beside it,
+  a large light-weight digital readout with running seconds and an AM/PM
+  chip, the full weekday/date line, and the local IANA time zone as a
+  pill. The tick updates the hands and the world clocks once a second,
+  but skips all work while the tab is hidden — a backgrounded Time page
+  costs nothing and resyncs from the clock on return.
 - **World clocks**: the user adds any city from the real IANA time-zone
   database — a curated common-cities list first, the complete
-  `Intl.supportedValuesOf('timeZone')` catalogue behind it — and every row
-  renders the city's live time, its region and its offset against the
-  local zone (`+5:30h`, `−5h · prev day`). Daylight saving comes from
-  `Intl` itself, so nothing goes stale. The list lives in the page's
+  `Intl.supportedValuesOf('timeZone')` catalogue behind it — and every
+  row renders its own miniature analog dial (the same three smooth hands
+  at 34px, driven by the zone's real time) beside the city's live time,
+  its region and its offset against the local zone (`+5:30h`,
+  `−5h · prev day`). Daylight saving comes from `Intl` itself, so nothing
+  goes stale, and the per-zone `Intl.DateTimeFormat` objects are cached,
+  so a tick costs no formatter construction. The list lives in the page's
   `localStorage` — the same key the New Tab's Time widget reads — so the
   app and the widget are one configuration viewed twice.
 - **Reminders**: a title, a date-time and a repeat (Once / Daily / Weekly
@@ -1029,15 +1057,23 @@ reminder tool, three panels deep:
 
 ### Instant internal pages
 
-Opening any internal page — or a new tab — costs no renderer cold-start
-and no string building: every internal page's HTML is prebuilt once right
-after startup (not just the New Tab page), and each window keeps one
-pre-created, `about:blank`-parked `WebContentsView` whose renderer
-process is already alive. A new tab hands its URL to that warm view
-(after clearing the placeholder from history) and the pool refills a
-beat later; the spare dies with its window. The same preferences object
-builds both pooled and fresh views, so a recycled renderer is configured
-exactly like a brand-new one.
+Opening any internal page — or a new tab — costs no renderer cold-start,
+no string building and no re-encoding: every internal page's HTML is
+prebuilt once right after startup and kept as the exact UTF-8 bytes the
+protocol hands out (a Map hit and a zero-copy `Response` per request —
+the page string is never re-encoded on the navigation path), and each
+window keeps one pre-created, `about:blank`-parked `WebContentsView`
+whose renderer process is already alive. A new tab hands its URL to that
+warm view (after clearing the placeholder from history) and the pool
+refills a beat later; the spare dies with its window. Fresh views also
+paint the theme's page background from their first frame instead of
+Chromium's white default, so no navigation ever opens with a white flash
+— the cheapest possible "this feels slow" signal, gone for one call per
+view. The spare pool is RAM-aware: when the system reports low free
+memory the pool stops refilling (a spare is a whole renderer), trading
+the instant next tab for headroom on starved machines. The same
+preferences object builds both pooled and fresh views, so a recycled
+renderer is configured exactly like a brand-new one.
 
 ### Clipboard history
 
@@ -1210,15 +1246,26 @@ on the backdrop calls the whole attempt off and restores the single tab
 stretches over the whole window — a WebContentsView cannot pass clicks
 through, so during the pick the left pane is intentionally inert).
 
-Both halves are real tabs, and the pair carries the Chrome split-screen
+Both halves are real tabs, and the pair carries the full mainstream split-screen
 feature set:
 
-- **A draggable divider** sits between the panes: a 4px line inside its
-  own tiny view — deliberately the only thing in the app that ever covers
-  page content, because grabbing it is exactly what it is for. Dragging
-  resizes both panes live (the main process polls the OS cursor only
-  while a drag is live, clamped to 15–85%); double-clicking resets to
-  50/50.
+- **A draggable divider** sits between the panes: a 4px line inside a
+  16px-wide view whose transparent margins are the grab area, so catching
+  a 4-pixel line is not a precision sport. Dragging resizes both panes
+  live, and it is SMOOTH by construction: on press the strip's view
+  stretches over the whole content area (its page is transparent, so the
+  panes stay visible) and pointer capture keeps every pointermove
+  arriving no matter how fast the cursor sweeps — each move carries its
+  exact content x, the ratio is recomputed per event, and the relayout is
+  coalesced to one pass per 16ms frame, so the panes track the cursor at
+  display rate (a 1000Hz gaming mouse costs no more CPU than a 125Hz
+  one). The strip line and the hover pill follow the cursor directly
+  during the drag, clamped to 15–85%. A cursor poll remains as the safety
+  net for the two places pointer events cannot see — the toolbar strip
+  and a cursor released outside the window — and it runs only while a
+  drag is live, so idle cost is zero. Double-clicking (or the pill's
+  reset button) glides the panes back to 50/50 over 200ms with an
+  ease-out curve instead of snapping.
 - **A hover pill on the divider** offers Swap sides, the 50/50 reset and
   Exit split screen.
 - **Closing a side** (either pane's ×) closes just that tab; the survivor

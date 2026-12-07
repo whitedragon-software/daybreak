@@ -512,26 +512,47 @@ function newTabPage() {
          needs the width. The board spans most of the window with a bounded
          max so huge displays keep readable cards, and it carries bottom
          padding so the "Add widget" pill floats clear of the window's bottom
-         edge instead of touching it. */
-      .nb-dash { width:100%; max-width:1200px; margin:10px auto 0; padding:0 22px 18px; box-sizing:border-box; }
-      .nb-grid { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:8px; align-items:start; }
+         edge instead of touching it.
+         The side padding is a clamp, not a constant: on a wide window the
+         board keeps generous margins, and as the window narrows the margins
+         scale down WITH it but never below a floor — the old fixed 22px read
+         as "the margins shrink away" once cards got tight. */
+      .nb-dash { width:100%; max-width:1240px; margin:10px auto 0; padding:0 clamp(14px, 3vw, 44px) 18px; box-sizing:border-box; }
+      /* The column count steps down EARLY — 3-up only above 1140px, 2-up
+         above 760px — so a narrowing window drops a column while the cards
+         are still comfortable instead of squeezing three into cramped
+         strips. */
+      .nb-grid { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:8px; }
       .nb-card.nb-half { grid-column:span 1; }
       .nb-card.nb-full { grid-column:1 / -1; }
-      @media (max-width: 1080px) {
+      @media (max-width: 1140px) {
         .nb-grid { grid-template-columns:repeat(2, minmax(0,1fr)); }
         .nb-card.nb-half { grid-column:span 1; }
         .nb-card.nb-full { grid-column:1 / -1; }
       }
-      @media (max-width: 680px) {
+      @media (max-width: 760px) {
         .nb-grid { grid-template-columns:1fr; }
         .nb-card.nb-half, .nb-card.nb-full { grid-column:1 / -1; }
       }
-      .nb-card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:7px 9px 8px; min-width:0; box-sizing:border-box; }
-      /* List widgets scroll INSIDE a fixed-height body instead of growing
-         forever — Vivaldi's cards hold a bounded panel, not a page-length
-         column, and a tall Recent list was pushing every other widget's
-         row taller with it. */
-      .rv-list, .rn-list, .cl-list { max-height:148px; overflow-y:auto; overscroll-behavior:contain; }
+      /* Equal heights, the Vivaldi rule: every card in a row stretches to
+         the row's height (the grid's default stretch, no align-items:start
+         to fight it), and each card is a flex COLUMN so its body — the list,
+         the clock rows, the tiles grid — grows to absorb the difference
+         instead of leaving a dead zone under a short card. The result is a
+         board where nothing sits too big or too low: cards in a row are all
+         exactly as tall as the tallest card in that row, and their content
+         distributes across the shared height. overflow:hidden keeps the
+         header buttons and rounded corners inside the card at any width. */
+      .nb-card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:7px 9px 8px; min-width:0; box-sizing:border-box;
+                 display:flex; flex-direction:column; overflow:hidden; }
+      /* List widgets scroll INSIDE the card and flex to the row height:
+         a min-height keeps a list-only row sensible, and a full-width card
+         (which owns its row alone) is capped so one widget can never become
+         a page-length column. */
+      .rv-list, .rn-list, .cl-list { flex:1 1 auto; min-height:120px; max-height:none; overflow-y:auto; overscroll-behavior:contain; }
+      .nb-card.nb-full .rv-list, .nb-card.nb-full .rn-list, .nb-card.nb-full .cl-list { max-height:220px; flex:0 1 auto; }
+      .nb-card.nb-full #tiles { flex:0 1 auto; }
+      #tiles { flex:1 1 auto; }
       .rv-list::-webkit-scrollbar, .rn-list::-webkit-scrollbar, .cl-list::-webkit-scrollbar { width:8px; }
       .rv-list::-webkit-scrollbar-thumb, .rn-list::-webkit-scrollbar-thumb, .cl-list::-webkit-scrollbar-thumb {
         background:var(--border); border-radius:4px;
@@ -560,11 +581,15 @@ function newTabPage() {
       }
       .nb-addbtn:hover { color: var(--accent); border-color: var(--accent); }
       .nb-addbtn svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-      .nb-cardhead { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:5px; }
-      .nb-cardtitle { font-size:10px; color:var(--text-dim); text-transform:uppercase; letter-spacing:.06em; font-weight:600; }
+      /* The header never wraps and never overflows: the title shrinks with
+         an ellipsis while the button group keeps its size, so on a narrow
+         card the NAME clips before any button is pushed out of the card. */
+      .nb-cardhead { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:5px; flex-wrap:nowrap; flex-shrink:0; }
+      .nb-cardtitle { flex:1 1 auto; min-width:0; font-size:10px; color:var(--text-dim); text-transform:uppercase; letter-spacing:.06em; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .nb-cardhead > div { flex-shrink:0; display:flex; gap:2px; }
       .nb-iconbtn {
         display:inline-flex; align-items:center; justify-content:center; gap:5px;
-        height:22px; min-width:22px; padding:0 6px; border:none; border-radius:11px;
+        height:21px; min-width:21px; padding:0 5px; border:none; border-radius:11px;
         background:transparent; color:var(--text-dim); cursor:pointer; font-size:11px; flex-shrink:0;
         transition:background-color .1s ease,color .1s ease;
       }
@@ -701,21 +726,42 @@ function newTabPage() {
       #restoreRow { margin-top:8px; }
       /* ---- time widget (Vivaldi's clock card: analog face + digital readout,
          ticking only while the page is visible) ---- */
-      .tmw-face svg { width:56px; height:56px; display:block; }
+      .tmw-face svg { width:58px; height:58px; display:block; }
       .tmw-now { display:flex; align-items:center; gap:12px; }
       .tmw-digital { min-width:0; }
       .tmw-time { font-size:24px; font-weight:600; letter-spacing:-.01em; color:var(--text); line-height:1.1; font-variant-numeric:tabular-nums; }
       .tmw-time .tmw-sec { font-size:12px; font-weight:500; color:var(--text-dim); }
       .tmw-date { font-size:11px; color:var(--text-dim); margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .tmw-rows { margin-top:7px; }
+      .tmw-rows { margin-top:auto; padding-top:7px; }
       .tmw-zrow { display:flex; align-items:center; gap:8px; padding:3px 0; border-top:1px solid var(--border); font-size:11px; color:var(--text); }
       .tmw-zrow span:first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .tmw-zrow b { font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; }
       .tmw-zrow i { font-style:normal; font-size:9.5px; color:var(--text-dim); white-space:nowrap; }
       .tmw-empty { font-size:11.5px; color:var(--text-dim); line-height:1.5; padding:4px 2px 2px; }
       .tmw-empty a { color:var(--accent); text-decoration:none; }
+      .rn-foot { margin-top:auto; padding-top:6px; }
+      .cl-hint { margin-top:auto; }
       /* keep the hero markup honest on small windows */
       @media (max-width: 700px) { .nb-hero { padding-top:3vh; } }
+      /* Narrow-window polish: the hero and the card internals tighten
+         smoothly instead of colliding — smaller greeting and search type, a
+         smaller clock face, and tighter weather numbers. Combined with the
+         early column step-downs and the ellipsizing header, nothing overflows
+         or escapes its card at any width down to the window minimum. */
+      @media (max-width: 900px) {
+        #greeting { font-size:19px !important; }
+        #q { padding:12px 15px !important; font-size:13px !important; }
+        .tmw-face svg { width:48px; height:48px; }
+        .tmw-time { font-size:21px; }
+        .wx-temp { font-size:22px; }
+        .wx-icon svg { width:30px; height:30px; }
+      }
+      @media (max-width: 760px) {
+        .nb-dash { padding-bottom:14px; }
+        .wx-stats { gap:4px; }
+        .wx-strip { gap:4px; }
+        .tmw-now { gap:10px; }
+      }
     </style>
 
     <div class="nb-hero">
@@ -1665,35 +1711,72 @@ function newTabPage() {
       var NS = 'http://www.w3.org/2000/svg';
       var svg = document.createElementNS(NS, 'svg');
       svg.setAttribute('viewBox', '0 0 100 100');
-      var face = document.createElementNS(NS, 'circle');
-      face.setAttribute('cx', '50'); face.setAttribute('cy', '50'); face.setAttribute('r', '46');
-      face.setAttribute('fill', 'none'); face.setAttribute('stroke', 'var(--border)'); face.setAttribute('stroke-width', '4');
-      svg.appendChild(face);
-      [0, 90, 180, 270].forEach(function (deg) { // four main ticks only — a widget stays airy
+      // Soft outer ring plus a hairline inner ring — the same two-ring face
+      // the Time app's hero uses, scaled down to widget size.
+      var ring = document.createElementNS(NS, 'circle');
+      ring.setAttribute('cx', '50'); ring.setAttribute('cy', '50'); ring.setAttribute('r', '46');
+      ring.setAttribute('fill', 'var(--hover)'); ring.setAttribute('stroke', 'var(--border)'); ring.setAttribute('stroke-width', '2');
+      svg.appendChild(ring);
+      var inner = document.createElementNS(NS, 'circle');
+      inner.setAttribute('cx', '50'); inner.setAttribute('cy', '50'); inner.setAttribute('r', '37.5');
+      inner.setAttribute('fill', 'none'); inner.setAttribute('stroke', 'var(--border)'); inner.setAttribute('stroke-width', '0.8'); inner.setAttribute('opacity', '0.8');
+      svg.appendChild(inner);
+      // Twelve hour ticks — quarters heavy, the rest whisper-light — so the
+      // face reads as a real dial instead of a bare circle.
+      for (var i = 0; i < 12; i++) {
+        var deg = i * 30, a = deg * Math.PI / 180, major = i % 3 === 0;
         var t = document.createElementNS(NS, 'line');
-        var a = deg * Math.PI / 180;
-        t.setAttribute('x1', 50 + 36 * Math.sin(a)); t.setAttribute('y1', 50 - 36 * Math.cos(a));
-        t.setAttribute('x2', 50 + 43 * Math.sin(a)); t.setAttribute('y2', 50 - 43 * Math.cos(a));
-        t.setAttribute('stroke', 'var(--text-dim)'); t.setAttribute('stroke-width', '3.4'); t.setAttribute('stroke-linecap', 'round');
+        var r1 = major ? 32.5 : 35, r2 = major ? 40.5 : 40;
+        t.setAttribute('x1', 50 + r1 * Math.sin(a)); t.setAttribute('y1', 50 - r1 * Math.cos(a));
+        t.setAttribute('x2', 50 + r2 * Math.sin(a)); t.setAttribute('y2', 50 - r2 * Math.cos(a));
+        t.setAttribute('stroke', major ? 'var(--text-dim)' : 'var(--border)');
+        t.setAttribute('stroke-width', major ? '3' : '1.6'); t.setAttribute('stroke-linecap', 'round');
         svg.appendChild(t);
-      });
-      function hand(len, w, col) {
+      }
+      // Hands rotate as CSS transforms (transform-box: view-box) so a
+      // transition glides them between positions: hour and minute sweep
+      // continuously, the second hand lands with a springy mechanical tick.
+      function hand(len, tail, w, col) {
         var l = document.createElementNS(NS, 'line');
-        l.setAttribute('x1', '50'); l.setAttribute('y1', '50');
+        l.setAttribute('x1', '50'); l.setAttribute('y1', 50 + tail);
         l.setAttribute('x2', '50'); l.setAttribute('y2', 50 - len);
         l.setAttribute('stroke', col); l.setAttribute('stroke-width', w); l.setAttribute('stroke-linecap', 'round');
+        l.style.transformBox = 'view-box'; l.style.transformOrigin = '50px 50px';
         svg.appendChild(l);
         return l;
       }
-      tmwHour = hand(23, 7, 'var(--text)');
-      tmwMin = hand(33, 5, 'var(--text)');
-      tmwSec = hand(38, 2.4, 'var(--accent)');
+      tmwHour = hand(21, 4, 6.5, 'var(--text)');
+      tmwHour.style.transition = 'transform 1s linear';
+      tmwMin = hand(32, 5, 4.6, 'var(--text)');
+      tmwMin.style.transition = 'transform 1s linear';
+      tmwSec = hand(37, 8, 2.2, 'var(--accent)');
+      tmwSec.style.transition = 'transform .5s cubic-bezier(.3, 1.9, .5, .9)';
       var hub = document.createElementNS(NS, 'circle');
-      hub.setAttribute('cx', '50'); hub.setAttribute('cy', '50'); hub.setAttribute('r', '4.5');
+      hub.setAttribute('cx', '50'); hub.setAttribute('cy', '50'); hub.setAttribute('r', '4');
       hub.setAttribute('fill', 'var(--accent)');
       svg.appendChild(hub);
+      var hubDot = document.createElementNS(NS, 'circle');
+      hubDot.setAttribute('cx', '50'); hubDot.setAttribute('cy', '50'); hubDot.setAttribute('r', '1.6');
+      hubDot.setAttribute('fill', 'var(--panel)');
+      svg.appendChild(hubDot);
       document.getElementById('tmwFace').appendChild(svg);
     })();
+    // One hand-rotation helper for the widget clock: writes the CSS angle and
+    // returns whether the jump was too big to animate (a hidden page resuming
+    // must NOT sweep its second hand through every missed degree — it snaps).
+    function tmwTurnHand(el, deg) {
+      var prev = el._deg === undefined ? 0 : el._deg;
+      el._deg = deg;
+      var delta = Math.abs(deg - prev);
+      if (delta > 30) { // resync: cross the seam or come back from hidden
+        el.style.transition = 'none';
+        el.style.transform = 'rotate(' + deg + 'deg)';
+        void el.getBoundingClientRect(); // flush before transitions re-arm
+        el.style.transition = '';
+        return;
+      }
+      el.style.transform = 'rotate(' + deg + 'deg)';
+    }
     function tmwZoneList() {
       try { var v = JSON.parse(localStorage.getItem('tmWorldZones') || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
     }
@@ -1709,9 +1792,9 @@ function newTabPage() {
       var now = new Date();
       var h = now.getHours() % 12, m = now.getMinutes(), s = now.getSeconds();
       if (tmwHour) {
-        tmwHour.setAttribute('transform', 'rotate(' + ((h + m / 60) * 30) + ' 50 50)');
-        tmwMin.setAttribute('transform', 'rotate(' + ((m + s / 60) * 6) + ' 50 50)');
-        tmwSec.setAttribute('transform', 'rotate(' + (s * 6) + ' 50 50)');
+        tmwTurnHand(tmwHour, (h + m / 60) * 30);
+        tmwTurnHand(tmwMin, (m + s / 60) * 6);
+        tmwTurnHand(tmwSec, s * 6);
       }
       var tEl = document.getElementById('tmwTime');
       var hrs24 = now.getHours();
@@ -9537,16 +9620,39 @@ ${script}</script>
 // and resyncs from Date.now() on return, so no drift and no hidden CPU.
 function timePage() {
   const style = `
-    /* ---- hero clock ---- */
-    .tm-hero { display:flex; align-items:center; gap:26px; flex-wrap:wrap; padding:18px 20px; }
+    /* ---- hero clock ----
+       A glassy gradient panel, not a bare row: the analog face sits on a
+       soft radial wash with the digital readout beside it. The hands are
+       CSS-transformed SVG lines, so a transition glides them — the second
+       hand lands each second with a springy mechanical tick instead of
+       jumping (that was the whole "not smooth" complaint). */
+    .tm-hero {
+      display:flex; align-items:center; gap:30px; flex-wrap:wrap;
+      margin:0 20px 16px; padding:22px 26px; border-radius:14px;
+      border:1px solid var(--border);
+      background:
+        radial-gradient(120% 140% at 18% 8%, color-mix(in srgb, var(--accent) 9%, transparent), transparent 55%),
+        radial-gradient(110% 130% at 88% 92%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 50%),
+        var(--panel);
+    }
     .tm-face { flex-shrink:0; }
-    .tm-face svg { width:148px; height:148px; display:block; }
+    .tm-face svg { width:172px; height:172px; display:block; }
     .tm-digital { min-width:0; }
-    .tm-time { font-size:44px; font-weight:600; letter-spacing:-.02em; color:var(--text); line-height:1.05; font-variant-numeric:tabular-nums; }
-    .tm-time .tm-sec { font-size:20px; font-weight:500; color:var(--text-dim); }
-    .tm-time .tm-ampm { font-size:16px; font-weight:600; color:var(--text-dim); margin-left:6px; }
-    .tm-date { font-size:13.5px; color:var(--text); margin-top:6px; font-weight:600; }
-    .tm-zone { font-size:11px; color:var(--text-dim); margin-top:3px; }
+    .tm-time { font-size:54px; font-weight:250; letter-spacing:-.01em; color:var(--text); line-height:1.04; font-variant-numeric:tabular-nums; }
+    .tm-time .tm-sec { font-size:22px; font-weight:400; color:var(--text-dim); }
+    .tm-time .tm-ampm {
+      font-size:11px; font-weight:700; letter-spacing:.08em; color:var(--accent);
+      border:1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius:999px;
+      padding:2.5px 9px; margin-left:10px; vertical-align:6px; white-space:nowrap;
+    }
+    .tm-date { font-size:14px; color:var(--text); margin-top:10px; font-weight:600; }
+    .tm-zone {
+      display:inline-flex; align-items:center; gap:6px; margin-top:8px;
+      font-size:11px; color:var(--text-dim); background:var(--hover);
+      border-radius:999px; padding:4px 11px; max-width:100%;
+    }
+    .tm-zone svg { width:11px; height:11px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; flex-shrink:0; }
+    .tm-zone span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     /* ---- world clocks ---- */
     .tm-addrow { display:flex; gap:8px; padding:0 20px 14px; flex-wrap:wrap; }
     .tm-addrow select, .tm-form select, .tm-form input[type="datetime-local"] {
@@ -9554,14 +9660,16 @@ function timePage() {
       background:var(--bg); color:var(--text); font-size:12.5px; outline:none;
     }
     .tm-addrow select:focus, .tm-form input:focus, .tm-form select:focus { border-color:var(--accent); }
-    .tm-wrow { display:flex; align-items:center; gap:14px; padding:11px 20px; border-top:1px solid var(--border); }
+    .tm-wrow { display:flex; align-items:center; gap:16px; padding:12px 20px; border-top:1px solid var(--border); transition:background-color .12s ease; }
     .tm-wrow:hover { background:var(--hover); }
+    .tm-wdial { flex-shrink:0; width:34px; height:34px; }
+    .tm-wdial svg { width:34px; height:34px; display:block; }
     .tm-wcity { flex:1; min-width:0; }
-    .tm-wcity .tm-wname { font-size:13px; font-weight:600; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .tm-wcity .tm-wname { font-size:13.5px; font-weight:600; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .tm-wcity .tm-wsub { font-size:10.5px; color:var(--text-dim); margin-top:2px; }
-    .tm-wtime { font-size:19px; font-weight:600; color:var(--text); font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .tm-wtime { font-size:20px; font-weight:600; color:var(--text); font-variant-numeric:tabular-nums; white-space:nowrap; }
     .tm-wtime .tm-wsec { font-size:11.5px; color:var(--text-dim); font-weight:500; }
-    .tm-wdiff { font-size:10.5px; color:var(--text-dim); white-space:nowrap; width:64px; text-align:right; }
+    .tm-wdiff { font-size:10.5px; color:var(--text-dim); white-space:nowrap; min-width:72px; text-align:right; }
     /* ---- reminders ---- */
     .tm-form { display:flex; gap:8px; padding:0 20px 14px; flex-wrap:wrap; align-items:center; }
     .tm-form input[type="text"] { flex:1; min-width:180px; }
@@ -9576,6 +9684,11 @@ function timePage() {
       color:var(--text-dim); border:1px solid var(--border); border-radius:999px; padding:2px 8px; white-space:nowrap;
     }
     .tm-rbadge.due { color:var(--accent); border-color:var(--accent); }
+    @media (max-width: 700px) {
+      .tm-face svg { width:132px; height:132px; }
+      .tm-time { font-size:40px; }
+      .tm-hero { gap:20px; padding:18px; }
+    }
   `;
 
   const body = `
@@ -9588,7 +9701,7 @@ function timePage() {
         <div class="tm-digital">
           <div class="tm-time" id="tmTime">--:--</div>
           <div class="tm-date" id="tmDate">&mdash;</div>
-          <div class="tm-zone" id="tmZone"></div>
+          <div class="tm-zone"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></svg><span id="tmZone"></span></div>
         </div>
       </div>
     </section>
@@ -9639,43 +9752,100 @@ function timePage() {
     }
 
     // ---- hero clock (analog SVG built once, hands rotated per tick) ----
+    // The face is a real dial now: a soft filled ring, a hairline inner ring,
+    // sixty minute ticks with twelve heavier hour ticks over them, and the
+    // numerals 12 / 3 / 6 / 9. Hands rotate as CSS transforms (transform-box:
+    // view-box) so transitions glide them — the second hand lands each second
+    // with a springy mechanical tick, which is what makes the clock feel
+    // smooth instead of stepping.
     var SVG_NS = 'http://www.w3.org/2000/svg';
     var hourHand, minHand, secHand;
+    // One rotation helper for every dial on the page (hero + world-clock
+    // minis). Small deltas transition (the smooth sweep); a jump bigger than
+    // 30° means the clock resynced (hidden page returned, hand crossed the
+    // 360°→0° seam) and must snap instead of sweeping through every missed
+    // degree.
+    function turnHand(el, deg) {
+      var prev = el._deg === undefined ? 0 : el._deg;
+      el._deg = deg;
+      if (Math.abs(deg - prev) > 30) {
+        el.style.transition = 'none';
+        el.style.transform = 'rotate(' + deg + 'deg)';
+        void el.getBoundingClientRect(); // flush the snap before transitions re-arm
+        el.style.transition = '';
+        return;
+      }
+      el.style.transform = 'rotate(' + deg + 'deg)';
+    }
     (function buildFace() {
-      var NS = 'http://www.w3.org/2000/svg';
+      var NS = SVG_NS;
       var svg = document.createElementNS(NS, 'svg');
       svg.setAttribute('viewBox', '0 0 100 100');
       var face = document.createElementNS(NS, 'circle');
       face.setAttribute('cx', '50'); face.setAttribute('cy', '50'); face.setAttribute('r', '47');
-      face.setAttribute('fill', 'none'); face.setAttribute('stroke', 'var(--border)'); face.setAttribute('stroke-width', '2.5');
+      face.setAttribute('fill', 'var(--hover)'); face.setAttribute('stroke', 'var(--border)'); face.setAttribute('stroke-width', '1.6');
       svg.appendChild(face);
-      for (var i = 0; i < 12; i++) {
-        var tick = document.createElementNS(NS, 'line');
-        var a = i * 30 * Math.PI / 180;
-        var inner = i % 3 === 0 ? 38 : 41.5;
-        tick.setAttribute('x1', 50 + inner * Math.sin(a)); tick.setAttribute('y1', 50 - inner * Math.cos(a));
-        tick.setAttribute('x2', 50 + 44 * Math.sin(a)); tick.setAttribute('y2', 50 - 44 * Math.cos(a));
-        tick.setAttribute('stroke', i % 3 === 0 ? 'var(--text-dim)' : 'var(--border)');
-        tick.setAttribute('stroke-width', i % 3 === 0 ? '2.6' : '1.6');
-        tick.setAttribute('stroke-linecap', 'round');
-        svg.appendChild(tick);
+      var inner = document.createElementNS(NS, 'circle');
+      inner.setAttribute('cx', '50'); inner.setAttribute('cy', '50'); inner.setAttribute('r', '39.5');
+      inner.setAttribute('fill', 'none'); inner.setAttribute('stroke', 'var(--border)'); inner.setAttribute('stroke-width', '0.7'); inner.setAttribute('opacity', '0.85');
+      svg.appendChild(inner);
+      var i, a, t;
+      for (i = 0; i < 60; i++) { // sixty minute ticks, whisper-light
+        if (i % 5 === 0) continue; // hour ticks draw over them below
+        a = i * 6 * Math.PI / 180;
+        t = document.createElementNS(NS, 'line');
+        t.setAttribute('x1', 50 + 43 * Math.sin(a)); t.setAttribute('y1', 50 - 43 * Math.cos(a));
+        t.setAttribute('x2', 50 + 45.5 * Math.sin(a)); t.setAttribute('y2', 50 - 45.5 * Math.cos(a));
+        t.setAttribute('stroke', 'var(--text-dim)'); t.setAttribute('stroke-width', '0.7'); t.setAttribute('opacity', '0.55');
+        t.setAttribute('stroke-linecap', 'round');
+        svg.appendChild(t);
       }
-      function hand(len, w, col) {
+      for (i = 0; i < 12; i++) { // twelve hour ticks — quarters heaviest
+        var deg2 = i * 30, major = i % 3 === 0;
+        a = deg2 * Math.PI / 180;
+        var r1 = major ? 35.5 : 39.5;
+        t = document.createElementNS(NS, 'line');
+        t.setAttribute('x1', 50 + r1 * Math.sin(a)); t.setAttribute('y1', 50 - r1 * Math.cos(a));
+        t.setAttribute('x2', 50 + 45.5 * Math.sin(a)); t.setAttribute('y2', 50 - 45.5 * Math.cos(a));
+        t.setAttribute('stroke', major ? 'var(--text)' : 'var(--text-dim)');
+        t.setAttribute('stroke-width', major ? '2.6' : '1.8');
+        t.setAttribute('stroke-linecap', 'round');
+        svg.appendChild(t);
+      }
+      [12, 3, 6, 9].forEach(function (n, idx) { // numerals at the quarters
+        var ang = idx * 90 * Math.PI / 180;
+        var tx = document.createElementNS(NS, 'text');
+        tx.setAttribute('x', 50 + 29 * Math.sin(ang)); tx.setAttribute('y', 50 - 29 * Math.cos(ang));
+        tx.setAttribute('text-anchor', 'middle'); tx.setAttribute('dominant-baseline', 'central');
+        tx.setAttribute('font-size', '9.5'); tx.setAttribute('font-weight', '700');
+        tx.setAttribute('fill', 'var(--text)'); tx.setAttribute('opacity', '0.9');
+        tx.textContent = n;
+        svg.appendChild(tx);
+      });
+      function hand(len, tail, w, col) {
         var l = document.createElementNS(NS, 'line');
-        l.setAttribute('x1', '50'); l.setAttribute('y1', '50');
+        l.setAttribute('x1', '50'); l.setAttribute('y1', 50 + tail);
         l.setAttribute('x2', '50'); l.setAttribute('y2', 50 - len);
         l.setAttribute('stroke', col); l.setAttribute('stroke-width', w);
         l.setAttribute('stroke-linecap', 'round');
+        l.style.transformBox = 'view-box'; l.style.transformOrigin = '50px 50px';
         svg.appendChild(l);
         return l;
       }
-      hourHand = hand(24, 4.6, 'var(--text)');
-      minHand = hand(34, 3.2, 'var(--text)');
-      secHand = hand(39, 1.4, 'var(--accent)');
+      hourHand = hand(21, 4.5, 5, 'var(--text)');
+      hourHand.style.transition = 'transform 1s linear';
+      minHand = hand(32, 5.5, 3.4, 'var(--text)');
+      minHand.style.transition = 'transform 1s linear';
+      secHand = hand(35.5, 9, 1.5, 'var(--accent)');
+      secHand.style.transition = 'transform .5s cubic-bezier(.3, 1.9, .5, .9)';
       var hub = document.createElementNS(NS, 'circle');
-      hub.setAttribute('cx', '50'); hub.setAttribute('cy', '50'); hub.setAttribute('r', '3');
+      hub.setAttribute('cx', '50'); hub.setAttribute('cy', '50'); hub.setAttribute('r', '3.2');
       hub.setAttribute('fill', 'var(--accent)');
       svg.appendChild(hub);
+      var hubDot = document.createElementNS(NS, 'circle');
+      hubDot.setAttribute('cx', '50'); hubDot.setAttribute('cy', '50'); hubDot.setAttribute('r', '1.2');
+      hubDot.setAttribute('fill', 'var(--panel)');
+      svg.appendChild(hubDot);
       document.getElementById('tmFace').appendChild(svg);
     })();
 
@@ -9686,21 +9856,82 @@ function timePage() {
     }
     function zoneOffsetMinutes(d, tz) {
       try {
-        var dtf = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        var dtf = cachedZoneFormatter(tz, 'offset');
         var parts = {};
         dtf.formatToParts(d).forEach(function (p) { parts[p.type] = p.value; });
         var asUTC = Date.UTC(+parts.year, parts.month - 1, +parts.day, +parts.hour % 24, +parts.minute, +parts.second);
         return Math.round((asUTC - d.getTime()) / 60000);
       } catch (e) { return 0; }
     }
+    // Numeric H/M/S in a zone, for the mini dials. The Intl.DateTimeFormat
+    // objects are cached per zone ( constructing one per second per row was
+    // the only real cost this page's tick had).
+    function zoneHMSc(d, tz) {
+      try {
+        var parts = {};
+        cachedZoneFormatter(tz, 'hms').formatToParts(d).forEach(function (p) { parts[p.type] = p.value; });
+        return { h: (+parts.hour) % 24, m: +parts.minute, s: +parts.second };
+      } catch (e) { return { h: 0, m: 0, s: 0 }; }
+    }
+    function cachedZoneFormatter(tz, kind) {
+      var key = kind + '|' + tz;
+      var f = cachedZoneFormatter._c[key];
+      if (f) return f;
+      f = kind === 'offset'
+        ? new Intl.DateTimeFormat('en-US', { timeZone: tz, hour12: false, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        : new Intl.DateTimeFormat('en-US', { timeZone: tz, hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      cachedZoneFormatter._c[key] = f;
+      return f;
+    }
+    cachedZoneFormatter._c = {};
+    // A 34px dial: ring, four quarter ticks, and the same three smooth hands
+    // as the hero (hour/minute glide linearly, the second hand springs).
+    function buildMiniDial() {
+      var NS = SVG_NS;
+      var svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('viewBox', '0 0 100 100');
+      var ring = document.createElementNS(NS, 'circle');
+      ring.setAttribute('cx', '50'); ring.setAttribute('cy', '50'); ring.setAttribute('r', '46');
+      ring.setAttribute('fill', 'var(--hover)'); ring.setAttribute('stroke', 'var(--border)'); ring.setAttribute('stroke-width', '2.5');
+      svg.appendChild(ring);
+      [0, 90, 180, 270].forEach(function (deg) {
+        var a = deg * Math.PI / 180;
+        var t = document.createElementNS(NS, 'line');
+        t.setAttribute('x1', 50 + 37 * Math.sin(a)); t.setAttribute('y1', 50 - 37 * Math.cos(a));
+        t.setAttribute('x2', 50 + 44 * Math.sin(a)); t.setAttribute('y2', 50 - 44 * Math.cos(a));
+        t.setAttribute('stroke', 'var(--text-dim)'); t.setAttribute('stroke-width', '5'); t.setAttribute('stroke-linecap', 'round');
+        svg.appendChild(t);
+      });
+      function hand(len, tail, w, col) {
+        var l = document.createElementNS(NS, 'line');
+        l.setAttribute('x1', '50'); l.setAttribute('y1', 50 + tail);
+        l.setAttribute('x2', '50'); l.setAttribute('y2', 50 - len);
+        l.setAttribute('stroke', col); l.setAttribute('stroke-width', w); l.setAttribute('stroke-linecap', 'round');
+        l.style.transformBox = 'view-box'; l.style.transformOrigin = '50px 50px';
+        svg.appendChild(l);
+        return l;
+      }
+      var hh = hand(24, 0, 9, 'var(--text)');
+      hh.style.transition = 'transform 1s linear';
+      var mm = hand(36, 0, 6, 'var(--text)');
+      mm.style.transition = 'transform 1s linear';
+      var ss = hand(42, 0, 3.5, 'var(--accent)');
+      ss.style.transition = 'transform .5s cubic-bezier(.3, 1.9, .5, .9)';
+      var hub = document.createElementNS(NS, 'circle');
+      hub.setAttribute('cx', '50'); hub.setAttribute('cy', '50'); hub.setAttribute('r', '6');
+      hub.setAttribute('fill', 'var(--accent)');
+      svg.appendChild(hub);
+      svg._hh = hh; svg._mm = mm; svg._ss = ss;
+      return svg;
+    }
 
     function tick() {
       if (document.hidden) return; // background tab: no work, no wake-ups
       var now = new Date();
       var h = now.getHours() % 12, m = now.getMinutes(), s = now.getSeconds();
-      hourHand.setAttribute('transform', 'rotate(' + ((h + m / 60) * 30) + ' 50 50)');
-      minHand.setAttribute('transform', 'rotate(' + ((m + s / 60) * 6) + ' 50 50)');
-      secHand.setAttribute('transform', 'rotate(' + (s * 6) + ' 50 50)');
+      turnHand(hourHand, (h + m / 60) * 30);
+      turnHand(minHand, (m + s / 60) * 6);
+      turnHand(secHand, s * 6);
       var tEl = document.getElementById('tmTime');
       var hrs24 = now.getHours();
       var ampm = hrs24 < 12 ? 'AM' : 'PM';
@@ -9740,6 +9971,7 @@ function timePage() {
       if (!list.length) { el.innerHTML = '<div class="empty">No world clocks yet &mdash; add a city above.</div>'; return; }
       el.innerHTML = list.map(function (z) {
         return '<div class="tm-wrow" data-zone="' + escapeHtml(z) + '">' +
+          '<div class="tm-wdial" data-wdial></div>' +
           '<div class="tm-wcity"><div class="tm-wname">' + escapeHtml(zoneCity(z)) + '</div>' +
           '<div class="tm-wsub">' + escapeHtml([zoneRegion(z), z].filter(Boolean).join(' \u00b7 ')) + '</div></div>' +
           '<div class="tm-wtime" data-wtime>' + '</div>' +
@@ -9761,6 +9993,22 @@ function timePage() {
         var z = row.getAttribute('data-zone');
         var t = row.querySelector('[data-wtime]');
         var dEl = row.querySelector('[data-wdiff]');
+        // The mini dial: built once per row (the builder marks it), hands
+        // rotated per tick from the zone's real H/M/S — the same smooth
+        // sweep the hero uses, at 34px.
+        var dialCell = row.querySelector('[data-wdial]');
+        if (dialCell && !dialCell._built) {
+          dialCell._built = true;
+          var dsvg = buildMiniDial();
+          dialCell.appendChild(dsvg);
+          dialCell._hh = dsvg._hh; dialCell._mm = dsvg._mm; dialCell._ss = dsvg._ss;
+        }
+        if (dialCell && dialCell._hh) {
+          var hms = zoneHMSc(now, z);
+          turnHand(dialCell._hh, ((hms.h % 12) + hms.m / 60) * 30);
+          turnHand(dialCell._mm, (hms.m + hms.s / 60) * 6);
+          turnHand(dialCell._ss, hms.s * 6);
+        }
         if (t) t.innerHTML = escapeHtml(fmtZoneTime(now, z, false)) + '<span class="tm-wsec"> ' + escapeHtml(now.toLocaleTimeString('en-US', { timeZone: z, second: '2-digit', minute: '2-digit', hour: '2-digit', hour12: false }).slice(-2)) + '</span>';
         if (dEl) {
           var off = zoneOffsetMinutes(now, z) - zoneOffsetMinutes(now, localZone);
@@ -10623,10 +10871,12 @@ function errorPage(params) {
 // the toolbar strip (it cannot pass clicks through), while this strip is
 // deliberately the ONLY thing allowed to cover content — the 4px line the
 // user grabs to resize. Hovering it raises a small pill with the Chrome
-// split actions: Swap sides, reset to 50/50, exit. Drag reporting is
-// press/release only (window.api.splitDragStart / splitDragEnd) — the main
-// process tracks the OS cursor itself while a drag is live, so the strip
-// does not need to forward move events.
+// split actions: Swap sides, reset to 50/50, exit. During a drag the main
+// process stretches this view over the whole content area (transparent, so
+// the panes stay visible): pointer capture then keeps every pointermove
+// arriving, and each one is forwarded with its content x so the panes
+// resize at event rate. The strip line and the pill follow the cursor
+// directly (left = clientX) while the drag layer is expanded.
 function splitDividerPage(theme) {
   const dark = theme === 'dark';
   return `<!doctype html>
@@ -10643,8 +10893,9 @@ function splitDividerPage(theme) {
   #strip {
     position: absolute; top: 0; bottom: 0; left: 50%; width: 4px; transform: translateX(-2px);
     background: var(--line); border-radius: 2px; cursor: col-resize;
+    transition: background-color .12s ease, box-shadow .12s ease;
   }
-  body.dragging #strip { background: var(--accent, #6f9ee8); }
+  body.dragging #strip { background: var(--accent, #6f9ee8); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #6f9ee8) 35%, transparent); }
   #pill {
     position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
     display: none; flex-direction: column; gap: 5px; padding: 5px;
@@ -10676,7 +10927,21 @@ function splitDividerPage(theme) {
   <script>
     var body = document.body;
     var strip = document.getElementById('strip');
+    var pill = document.getElementById('pill');
     var dragging = false;
+    // The strip and the pill sit at left:50% while the view is its normal
+    // 16px self (so the line is the center of the grab area). When main
+    // expands this view over the whole content area for a drag, the page
+    // positions both at the cursor's content x — the line tracks the cursor
+    // exactly, the way Chrome's splitter does.
+    function followCursor(x) {
+      strip.style.left = x + 'px';
+      pill.style.left = x + 'px';
+    }
+    function resetToCenter() {
+      strip.style.left = '50%';
+      pill.style.left = '50%';
+    }
     function startDrag(e) {
       if (e.button !== 0 || dragging) return;
       e.preventDefault();
@@ -10685,16 +10950,32 @@ function splitDividerPage(theme) {
       try { strip.setPointerCapture(e.pointerId); } catch (err) { /* older engine */ }
       window.api.splitDragStart();
     }
+    function onMove(e) {
+      if (!dragging) return;
+      // Only meaningful once main has expanded the view (body.expanded):
+      // before that the view is the 16px strip and clientX says nothing
+      // about the window. The IPC carries the exact content x; main.js
+      // turns it into the pane ratio and coalesces the relayout per frame.
+      if (body.classList.contains('expanded')) {
+        followCursor(e.clientX);
+        window.api.splitDragMove(e.clientX);
+      }
+    }
     function endDrag(e) {
       if (!dragging) return;
       dragging = false;
       body.classList.remove('dragging');
+      body.classList.remove('expanded');
+      resetToCenter();
       try { strip.releasePointerCapture(e.pointerId); } catch (err) { /* was not captured */ }
       window.api.splitDragEnd();
     }
     strip.addEventListener('mousedown', startDrag);
+    strip.addEventListener('pointermove', onMove);
     window.addEventListener('mouseup', endDrag);
+    window.addEventListener('pointerup', endDrag);
     window.addEventListener('blur', function () { if (dragging) endDrag({ pointerId: 0 }); });
+    window.api.onSplitExpanded(function () { body.classList.add('expanded'); });
     strip.addEventListener('dblclick', function (e) { e.preventDefault(); window.api.splitReset(); });
     document.getElementById('btnSwap').addEventListener('click', function (e) { e.stopPropagation(); window.api.splitSwap(); });
     document.getElementById('btnReset').addEventListener('click', function (e) { e.stopPropagation(); window.api.splitReset(); });
