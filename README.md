@@ -16,7 +16,11 @@ about) served from a genuine registered `daybreak://` protocol, and private
   groups), layout, ad blocker, downloads, bookmarks/history/settings
   persistence, JSON export/import for bookmarks, history and passwords,
   the password manager, store-change broadcasts that keep the open
-  internal pages in sync, all IPC handlers
+  internal pages in sync, the shared page store (cross-page state —
+  the Tasks list, the clock style, the weather places, the world-clock
+  zones — held in one main-process file and pushed to every open page,
+  because `daybreak://` pages are separate origins and can never share
+  `localStorage`), all IPC handlers
 - `preload.js` — context-bridge API exposed to the overlay UI (`window.api`)
 - `tab-preload.js` — restricted context-bridge exposed only to internal
   `daybreak://` pages (`window.internalAPI`); regular websites never see it.
@@ -26,11 +30,13 @@ about) served from a genuine registered `daybreak://` protocol, and private
   manager's save bar, reports dragged-out links so they open in a new tab,
   carries the error-page actions (retry, accept certificate), the
   export/import actions, the New Tab tile preferences
-  (hide/restore/reorder) and the store-change notices that drive the
-  internal pages' auto-sync, back from and to the main process
-- `pages.js` — HTML generators for the internal pages and apps: new tab (the Vivaldi-style widget board — Weather, Recently visited, Recent notes, Clipboard history and Frequently visited widgets), bookmarks, history, downloads,
+  (hide/restore/reorder), the shared page store (get / set / push for the
+  cross-page state the main process holds) and the store-change notices
+  that drive the internal pages' auto-sync, back from and to the main
+  process
+- `pages.js` — HTML generators for the internal pages and apps: new tab (the Vivaldi-style widget board — Time, Weather, Recently visited, Recent notes, Tasks, Clipboard history and Frequently visited widgets), bookmarks, history, downloads,
   ad blocker, passwords, clipboard history, settings, about, apps, notes,
-  calendar, weather, performance, view source, error pages
+  calendar, weather, time, tasks, performance, view source, error pages
 - `index.html` — the overlay UI itself: tab strip (with tab groups),
   address bar (page-info button, downloads tray button, ad-block shield),
   bookmarks bar, menus, find bar
@@ -212,23 +218,41 @@ bookmark list on the right, like a desktop bookmark manager:
   bookmarked site renaming itself — re-renders the rail and the list
   without a manual reload.
 
-### New Tab widgets: Time, Weather, Recently visited, Recent notes, Clipboard history
+### New Tab widgets: Time, Weather, Recently visited, Recent notes, Tasks, Clipboard history
 
 Under the search bar, the New Tab page carries a dashboard of widget
-cards (arranged by the user — see the widget board section below):
+cards (arranged by the user — see the widget board section below). The
+page itself opens Vivaldi-style: a quiet hero with just the search field
+and an Apps pill — no greeting line, no emblem, nothing that takes up
+space without earning it — sitting DOWN the page the way the mainstream
+start pages (Vivaldi among them) place theirs (roughly the upper third,
+not hugging the window's
+top edge), above a compact, balanced card grid whose side margins never
+shrink below a real floor and whose cards are all one size class: small
+paddings, small headers, bounded bodies.
 
-**Time.** The board's first card is a compact desk clock in the Vivaldi
-shape: a small analog face (a soft ring with an inner hairline circle,
-twelve hour ticks, and hour, minute and accent second hands that rotate
-as CSS transforms — hour and minute glide continuously, the second hand
-lands each second with a springy mechanical tick) beside a digital
-`H:MM AM/PM` readout with the short date, and — when the Time app has
-world clocks saved — up to four of those cities with their live times
-underneath. It reads the same configuration the Time app edits, so a
-clock added in either place appears in both. The tick runs once a second
-but only does work while the page is visible and the card is on the
-board; a hidden New Tab costs nothing, and resuming never sweeps the
-hands through missed seconds — big jumps snap instead of animating.
+**Time.** A compact desk clock in the Vivaldi shape with TWO faces and
+one shared choice: the dial the card shows — **analog** (a layered
+bezel with an inner shadow ring and raised face plate, a glass glint,
+sixty minute ticks under heavier quarters, numerals at 12/3/6/9, and
+faceted hands — a thin bright facet rides each hand's rotation — plus a
+hairline accent second hand with a ringed counterweight that lands each
+second with a springy mechanical tick) or **flip** (a split-flap clock:
+each digit sits in a physical-looking card whose top half swings down
+on every change, seconds and AM/PM beside it as quiet text). The little
+switch button on the card header (and the same toggle in the Time app)
+flips between them; the choice persists and applies to BOTH the widget
+and the Time app — flipping it in either place re-styles the other
+instantly through the shared page store push (each page is its own
+origin, so a localStorage value could never carry between them). The
+analog mode also shows the
+digital `H:MM AM/PM` readout and the short date, and — when the Time
+app has world clocks saved — up to four of those cities with their live
+times underneath; both faces read the same configuration the Time app
+edits. The tick runs once a second but the page owns NO timer while
+hidden (the interval is cancelled, not merely short-circuited), and
+resuming never sweeps the hands through missed seconds — big jumps snap
+instead of animating.
 
 **Weather.** The card detects the user's location automatically on first
 open — IP geolocation (city precision, no permission prompt) feeds the
@@ -237,9 +261,11 @@ and renders current conditions with a live icon, feels-like, humidity and
 wind, the next five hours and a three-day outlook, in °C or °F (the toggle
 is remembered). The pin button opens a location picker: a worldwide city
 search (the same geocoder, debounced), a saved-places list with one-click
-switching, removable entries, and a "Use my location" re-detect. Places
-and the unit persist in `localStorage`; a private New Tab keeps its picks
-for the session only. All weather network traffic runs in the main process
+switching, removable entries, and a "Use my location" re-detect. Places,
+the picked city and the unit live in the shared page store as one atomic
+object — a city added in the Weather app is already on the widget's list
+and vice versa, and a change made in either view re-renders the other
+live. All weather network traffic runs in the main process
 behind a shared cache, so a burst of new tabs costs one upstream request —
 and an unreachable network degrades to a clean "not available — Retry"
 with a "Choose a city" shortcut instead of a dead widget.
@@ -269,13 +295,25 @@ in the widget live through the store broadcast. Nothing is polled by the
 widget itself — the one always-running clipboard watcher is the main
 process's, shared with the app page.
 
+**Tasks.** The open items of the Tasks app (`daybreak://tasks`) — a
+title per row with a small checkbox that marks it done, a colored
+"Overdue"/"Today"/"Tomorrow" chip when a due date is set, and a × on
+hover to delete. A quick-add field sits at the top of the card: type and
+press Enter. The list lives in the main process's shared page store (one
+authoritative copy — the pages are separate origins, so a localStorage
+list could never carry between them), so a task added or checked on the
+home screen appears in the app (and the other way around) the moment it
+happens — the store push carries the new value to every open page live.
+Open tasks only; finished work stays in the
+app until "Clear completed".
+
 ### Frequently visited tiles
 
 The New Tab page is a widget board in the Vivaldi shape: the search bar on
-top, and below it a grid of widget cards — **Weather**, **Recently
-visited**, **Recent notes**, **Clipboard history** and **Frequently
-visited** (see the section above and below) — that the user arranges.
-Every card is a first-class widget:
+top, and below it a grid of widget cards — **Time**, **Weather**,
+**Recently visited**, **Recent notes**, **Tasks**, **Clipboard history**
+and **Frequently visited** (see the section above and below) — that the
+user arranges. Every card is a first-class widget:
 
 - **Drag to rearrange** — grab a card's header (the dotted handle in front
   of the title) and the whole card reorders live among the others; the
@@ -286,15 +324,16 @@ Every card is a first-class widget:
   read by the pointer's side of the hovered card (left/right within the
   same row, above/below across rows), which is what makes same-row
   insertion exact. The column count steps down EARLY as the window narrows
-  (two columns below 1140px, one below 760px), so cards are dropped while
+  (two columns below 1080px, one below 720px), so cards are dropped while
   they are still comfortable instead of being squeezed into cramped strips.
 - **Equal heights, per row** — the Vivaldi rule the board is built
   around: every card in a row stretches to exactly the row's height (the
   tallest card's), and each card is a flex column whose body — the list,
   the clock rows, the tiles grid — grows to absorb the difference, so
-  nothing sits too big or too low. List widgets scroll inside that shared
-  height; a full-width card is the one exception (it owns its row alone)
-  and is capped so it can never become a page-length column.
+  nothing sits too big or too low. Every list body is CAPPED (about six
+  rows on a half card, more on a full-width one) and scrolls the rest —
+  one long list can never stretch its whole row to page length, which is
+  what keeps the board compact at any fill level.
 - **Narrow-window hardening** — the board's side margins are a clamp that
   scales with the window (never disappearing), card headers never wrap or
   overflow: the title ellipsizes while the button group keeps its size, so
@@ -449,10 +488,18 @@ Reload — toolbar button, `Ctrl+R`, right-click menu, or the page's own
 Reload button — retries the URL that failed, not the error page. Enter
 retries and Escape goes back. Error pages work identically in private
 windows (they are ordinary `daybreak://` pages, so the private session
-serves them too). Like the other internal pages they render inside the
-shared sidebar structure (without the search box, since there is nothing
-on an error page to filter), so a failed load always leaves every internal
-page one sidebar click away.
+serves them too).
+
+Error pages follow the mainstream browser's error-page design, deliberately: a plain full-window
+background with ONE centered, left-aligned content column — the gray
+outline icon, the heading in regular weight, the plain-language
+description, the `net::ERR_*` code in small monospace, and a row of pill
+buttons (a filled blue Reload, an outlined Go back). They do NOT render
+the shared settings sidebar: a dead page surrounded by live navigation
+looked like a working page and offered nothing to act on, so the error
+shell carries only the theme (light/dark/private) and the retry script.
+When Daybreak is working again, every internal page is one address-bar
+entry away as usual.
 
 "Go back" on an error page — the page's own button, the toolbar Back
 button, `Alt+Left`, or the right-click menu — returns to the last page
@@ -813,8 +860,9 @@ the way a desktop browser manages them:
 
 ### Apps
 
-`daybreak://apps` is a small hub for self-contained bundled tools — Notes,
-Calendar, Weather, the Authenticator and Clipboard history today — listed
+`daybreak://apps` is a small hub for self-contained bundled tools — Tasks,
+Notes, Calendar, Weather, Time, the Authenticator and Clipboard history
+today — listed
 in `pages.js`'s `APPS` array — adding a new one later is just adding an
 entry there plus its route in `protocol.handle`. Unlike the generated
 pages, an app is typically its own complete static HTML file (like
@@ -822,9 +870,27 @@ pages, an app is typically its own complete static HTML file (like
 persistence, served as-is rather than templated through `shell()`. The
 hub is reachable from the new tab page and from the main menu.
 
+### Tasks
+
+The first app in the hub (`daybreak://tasks`, "Tasks") is a local to-do
+list in the Reminders page's visual language. A toolbar row adds a task —
+a title and an optional due date — and every row carries a checkbox that
+marks it done (strike-through, dimmed, reopen on another click), an Edit
+button that loads it back into the toolbar as a save, a Remove button,
+and a colored due chip: red **Overdue** when the date passed, plain
+**Due today / Due tomorrow / Due <weekday>** otherwise. A meta line shows
+"N open · M done" with a slim progress bar, and four filter pills —
+**All / Today / Upcoming / Done** — slice the list. "Clear completed"
+wipes finished work in one click. Tasks are open tasks first (soonest
+due, newest last), done tasks below (most recently finished first), and
+the shared `localStorage` store (`dbTasks`) is the same list the New
+Tab's Tasks widget renders — adding or checking a task in either place
+updates the other instantly through the storage event. Everything stays
+on this device.
+
 ### Notes
 
-The first app in the hub (`daybreak://notes`) is a full writing app shaped
+The writing app in the hub (`daybreak://notes`) is a full writing app shaped
 like a desktop word processor. The left rail lists every document (title
 and last-edited time, searchable, delete on row hover — right-click a row
 for "New document" / "Delete this document"); the top bar holds the
@@ -1017,21 +1083,31 @@ The page reads like a dedicated weather app:
 
 ### Time
 
-The third stop in the hub (`daybreak://time`, "Time") is a desk clock and
+A stop in the hub (`daybreak://time`, "Time") is a desk clock and
 reminder tool, three panels deep:
 
-- **A hero clock**: a glassy gradient panel holding a 172px analog face —
-  a soft filled ring with a hairline inner circle, sixty whisper-light
-  minute ticks under twelve heavier hour ticks, the numerals 12/3/6/9 at
-  the quarters, and hour, minute and accent second hands that rotate as
-  CSS transforms, so the hands GLIDE: hour and minute sweep continuously
-  and the second hand lands each second with a springy mechanical tick
-  instead of jumping (big resync jumps snap rather than spin). Beside it,
-  a large light-weight digital readout with running seconds and an AM/PM
-  chip, the full weekday/date line, and the local IANA time zone as a
-  pill. The tick updates the hands and the world clocks once a second,
-  but skips all work while the tab is hidden — a backgrounded Time page
-  costs nothing and resyncs from the clock on return.
+- **A hero clock with two faces**: a glassy gradient panel holding either
+  the analog dial or the flip board, chosen by a compact **Analog / Flip**
+  segmented switch in the panel's corner. The **analog** face is a real
+  instrument: a layered bezel (outer ring, subtle inner shadow ring, raised
+  face plate), a glass glint arc, sixty whisper-light minute ticks under
+  twelve heavier hour ticks, the numerals 12/3/6/9 at the quarters, and
+  hour, minute and accent second hands built as groups with a thin bright
+  facet riding each rotation — so the hands read as machined metal and
+  GLIDE: hour and minute sweep continuously and the second hand lands each
+  second with a springy mechanical tick instead of jumping (big resync
+  jumps snap rather than spin). The **flip** face is a split-flap clock —
+  six cards (HH:MM:SS), each a physical-looking tile with a gradient face,
+  a hairline seam and a soft shadow, whose top half swings down when its
+  digit changes; the AM/PM chip and the full weekday/date line sit under
+  the board. The choice persists in the same `localStorage` key the New
+  Tab's Time widget reads, so switching here re-styles the home-screen
+  widget instantly (and the other way around). Beside the clock, the full
+  weekday/date line and the local IANA time zone as a pill. The tick
+  updates the clock and the world clocks once a second, but the page owns
+  NO timer while hidden — the interval is cancelled on hide and rebuilt on
+  show, so a backgrounded Time page never wakes at all and resyncs from
+  the clock on return.
 - **World clocks**: the user adds any city from the real IANA time-zone
   database — a curated common-cities list first, the complete
   `Intl.supportedValuesOf('timeZone')` catalogue behind it — and every
@@ -1077,7 +1153,7 @@ renderer is configured exactly like a brand-new one.
 
 ### Clipboard history
 
-The second app in the hub (`daybreak://clipboard`, also "Clipboard
+Another app in the hub (`daybreak://clipboard`, also "Clipboard
 history" in the main menu) keeps the last 1,000 copies made anywhere on
 the computer while Daybreak runs: the main process reads the SYSTEM
 clipboard directly, and each new text lands in a searchable list, newest
@@ -1089,9 +1165,13 @@ serves the same history with a fraction of the wake-ups: while copies are
 actually arriving it samples every 500 ms (that burst window is what
 keeps two quick copies from collapsing into one), once the clipboard has
 been quiet for 12 s the cadence relaxes to 1.6 s (a fresh change snaps
-it straight back), and with every window closed the poll pauses
-entirely. Clicking a row (or its Copy button) writes that entry back to
-the clipboard behind a confirmation toast; Remove drops one row; Clear
+it straight back), after five quiet minutes it drops to 4 s, after half
+an hour of quiet it hibernates at 10 s (an overnight session wakes the
+process roughly twenty times less often than a fixed twice-a-second poll
+would, with the burst tier still snapping back on the first detected
+change), and with every window closed the poll pauses entirely. Clicking
+a row (or its Copy button) writes that entry back to the clipboard
+behind a confirmation toast; Remove drops one row; Clear
 all asks first and then empties the recorded history, leaving the
 clipboard's current content alone. The store persists in
 `clipboard.json`, capped at 1,000 entries with the last 100,000
@@ -1102,6 +1182,21 @@ Two things are deliberately never recorded: re-copying an entry from the
 history page itself, and every password copied from the Passwords page
 (a short suppression window around the app's own secret writes keeps the
 store free of them).
+
+The history moves between machines with its own export/import pair, the
+same document pattern the bookmarks, history and calendar exports use.
+**Export** writes a readable JSON file (`daybreak-clipboard-DATE.json`,
+`{ app, kind: "clipboard", version, exportedAt, count, items }`, each
+item `{ text, timestamp }`) through a native save dialog — behind a
+warning, because copied text can be sensitive and the file carries every
+recorded copy as plain text. The export is a copy: the history itself
+stays untouched. **Import** opens a file through a native dialog and
+MERGES it: rows dedupe by text + timestamp (re-importing the same file
+adds nothing), valid rows keep their original capture times so the
+merged list reads in true chronological order, text is re-clamped to the
+per-entry cap and the merged store back to the 1,000-entry ceiling, and
+the toast reports how many rows landed and how many were already
+present. Ids never leave the device — import regenerates them.
 
 ### Address bar
 
@@ -1434,8 +1529,13 @@ hidden page's timers to one wake per minute after five minutes hidden, so
 an unprotected idle background tab spends essentially no CPU. The
 always-on timers the app itself runs are shaped too: the clipboard
 watcher samples fast only while copies are actually arriving (500 ms
-burst, 1.6 s relaxed after 12 s of quiet, paused entirely with no window
-open — see Clipboard history), and under real RAM pressure the spare
+burst, 1.6 s relaxed after 12 s of quiet, 4 s after five minutes,
+10 s after half an hour — paused entirely with no window open — see
+Clipboard history), the internal pages that own recurring timers run them
+ONLY while the page is visible (a hidden Performance tab polls no
+metrics, a hidden Calendar redraws no now-line, a hidden Passwords tab
+makes no 2FA code round trips, a hidden New Tab runs no clock tick), and
+under real RAM pressure the spare
 renderer pool is dropped before any parked tab is touched — each spare is
 a full Chromium renderer, and under pressure it is the cheapest RAM in
 the app to give back. No benchmark
@@ -1716,6 +1816,8 @@ targets a specific layer, so a failure narrows down where to look.
 | 111 | Copy text in another app, then open the New Tab's Clipboard history widget; click an entry | Clipboard history widget | The newest copies appear with their text and age; clicking one puts it back on the clipboard ("Copied — paste it anywhere"); new copies land in the widget live. |
 | 112 | Open a Notes document, click the split-panes toolbar button, type `# Title`, `- [x] task`, `**bold**` | GitHub Markdown mode | The paper swaps to Write/Preview tabs; the Preview renders with GitHub's own stylesheet — README typography, task-list checkboxes, a 980px column; in a dark window the preview renders GitHub's dark styling; the mode is remembered per document. |
 | 113 | In GitHub Markdown mode, toggle the button off, edit the rich text, toggle it on again | Both modes coexist | The rich edits are intact on the paper; the Markdown source (seeded from the rich text on first switch) keeps its own edits; autosave reports Saved in both modes. |
+| 114 | Open `daybreak://clipboard` with some copies recorded; click Export and confirm | Clipboard history export | A native save dialog offers `daybreak-clipboard-DATE.json`; saving writes a readable JSON file with every recorded copy as plain text (`items`, each `{ text, timestamp }`) and the toast reports the count; the history itself is unchanged afterwards. |
+| 115 | Click Import, pick the file just exported (and a file exported from another machine) | Clipboard history import | The file merges: genuinely new rows appear in their original chronological spots, rows already in the store (and a second import of the same file) add nothing, the toast reports how many landed and how many were skipped, and the list refreshes live; a file that is not valid JSON shows an honest error toast. |
 
 ---
 

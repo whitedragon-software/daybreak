@@ -642,6 +642,12 @@ if (window.location.protocol === 'daybreak:') {
     copyClipboardItem: (id) => ipcRenderer.invoke('clipboard:copy', id),
     removeClipboardItem: (id) => ipcRenderer.invoke('clipboard:remove', id),
     clearClipboard: () => ipcRenderer.invoke('clipboard:clear'),
+    // The export/import pair: a native save / open dialog in the main
+    // process, then the file is written or parsed THERE (the renderer never
+    // touches a path). Export returns {ok, path, count}; import returns
+    // {ok, imported, skipped, total} — the page reports both counts.
+    exportClipboard: () => ipcRenderer.invoke('clipboard:export'),
+    importClipboard: () => ipcRenderer.invoke('clipboard:import'),
 
     // Time app reminders (daybreak://time). The list lives in the main
     // process so a due reminder fires a system notification even when no
@@ -765,6 +771,25 @@ if (window.location.protocol === 'daybreak:') {
     // tab id, and both sends are validated there before anything happens.
     errorRetry: (url) => ipcRenderer.send('error:retry', url),
     errorAcceptCert: (url) => ipcRenderer.send('error:accept-cert', url),
+
+    // The shared page store (see main.js): daybreak:// pages are separate
+    // origins — each owns an isolated localStorage and the storage event
+    // never crosses between them — so the state two internal pages both
+    // need (the Tasks list, the clock style, the weather places, the
+    // world-clock zones) lives in the main process. These two mirror
+    // localStorage's get/set contract, and the push below arrives with the
+    // new VALUE attached so a page re-renders without re-reading. Regular
+    // websites never see this bridge, so they can neither read a key nor
+    // subscribe to its changes.
+    sharedStoreGet: (key) => ipcRenderer.invoke('sharedstore:get', key),
+    sharedStoreSet: (key, value) => ipcRenderer.invoke('sharedstore:set', key, value),
+    onSharedStore: (callback) => {
+      const listener = (_event, payload) => {
+        try { callback(payload); } catch (err) { /* a broken page must not kill the push */ }
+      };
+      ipcRenderer.on('dbstore:changed', listener);
+      return () => ipcRenderer.removeListener('dbstore:changed', listener);
+    },
 
     // Store-change push from main.js: every persistence funnel announces
     // the changed data kind ('bookmarks', 'passwords', 'history',

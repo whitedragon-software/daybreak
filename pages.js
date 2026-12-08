@@ -135,6 +135,31 @@ const BASE_STYLE = `
     transition: opacity .18s ease, transform .18s ease; word-break: break-all;
   }
   #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  /* ---- motion ----
+     One short entrance for a page's own sections: a transform-only rise
+     (GPU-composited, zero layout cost) that runs ONCE per load, with a
+     light stagger so the content settles in instead of popping. Menus pop
+     from their anchor corner; buttons get a matched press feel. Everything
+     collapses to instant under prefers-reduced-motion. */
+  @keyframes dbRise { from { opacity: 0; transform: translateY(9px); } to { opacity: 1; transform: none; } }
+  .wrap > *, .pn-col > * { animation: dbRise .3s cubic-bezier(.2, .7, .3, 1) backwards; }
+  .wrap > *:nth-child(2), .pn-col > *:nth-child(2) { animation-delay: .04s; }
+  .wrap > *:nth-child(3), .pn-col > *:nth-child(3) { animation-delay: .08s; }
+  .wrap > *:nth-child(4), .pn-col > *:nth-child(4) { animation-delay: .12s; }
+  .wrap > *:nth-child(n+5), .pn-col > *:nth-child(n+5) { animation-delay: .16s; }
+  @keyframes dbPop { from { opacity: 0; transform: scale(.97) translateY(-3px); } to { opacity: 1; transform: none; } }
+  .ctx-menu { animation: dbPop .13s cubic-bezier(.2, .7, .3, 1); transform-origin: top left; }
+  button.action, button.secondary, button.icon-btn {
+    transition: filter .12s ease, background-color .12s ease, border-color .12s ease,
+                color .12s ease, transform .08s ease;
+  }
+  button.action:active, button.secondary:active, button.icon-btn:active { transform: translateY(0.5px); }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: .01ms !important; animation-delay: 0ms !important;
+      transition-duration: .01ms !important;
+    }
+  }
 `;
 
 // Shared helper injected into EVERY internal page's <script> block, ahead
@@ -192,6 +217,78 @@ const SCRIPT_COMMON = `
     window.internalAPI.onStoreChanged(function (kind) {
       var fn = _storeSync[kind];
       if (fn) { try { fn(); } catch (err) { /* a failed refresh must not break anything else */ } }
+    });
+  }
+  // ---- the shared page store ----
+  // daybreak:// pages are separate origins — this page's localStorage is
+  // its own, and the storage event never carries between two daybreak://
+  // documents — so the state two pages share (the Tasks list, the clock
+  // style, the weather places, the world-clock zones) is held by the main
+  // process and pushed here. dbStoreGet caches the last value per key, so
+  // the per-second tickers call it for free instead of re-reading and
+  // re-parsing localStorage every tick; dbStoreSet updates the cache and
+  // hands the value to main.js, which echoes the authoritative copy back
+  // to EVERY open internal page as a 'dbstore' DOM event. A page listens
+  // exactly where it used to listen for the storage event:
+  //   document.addEventListener('dbstore', function (e) {
+  //     if (e.detail.key === 'dbTasks') { ... e.detail.value ... }
+  //   });
+  var dbStoreCache = {};
+  var dbStoreWaiters = {};
+  var dbStorePending = {}; // stringified own writes awaiting their echo, per key
+  function dbStoreGet(key, cb) {
+    if (Object.prototype.hasOwnProperty.call(dbStoreCache, key)) { cb(dbStoreCache[key]); return; }
+    if (!window.internalAPI || typeof window.internalAPI.sharedStoreGet !== 'function') {
+      // No bridge (a page rendered outside the app): answer asynchronously —
+      // a synchronous cb here could run page callbacks while the page's own
+      // script is still midway through its declarations.
+      setTimeout(function () { cb(null); }, 0);
+      return;
+    }
+    (dbStoreWaiters[key] = dbStoreWaiters[key] || []).push(cb);
+    if (dbStoreWaiters[key].length > 1) return; // a read for this key is already in flight
+    window.internalAPI.sharedStoreGet(key).then(function (v) {
+      dbStoreCache[key] = v === undefined ? null : v;
+      var ws = dbStoreWaiters[key] || []; delete dbStoreWaiters[key];
+      for (var i = 0; i < ws.length; i++) { try { ws[i](dbStoreCache[key]); } catch (err) { /* cosmetic */ } }
+    }).catch(function () {
+      dbStoreCache[key] = null;
+      var ws = dbStoreWaiters[key] || []; delete dbStoreWaiters[key];
+      for (var i = 0; i < ws.length; i++) { try { ws[i](null); } catch (err) { /* cosmetic */ } }
+    });
+  }
+  function dbStoreSet(key, value) {
+    dbStoreCache[key] = value;
+    (dbStorePending[key] = dbStorePending[key] || []).push(JSON.stringify(value));
+    if (window.internalAPI && typeof window.internalAPI.sharedStoreSet === 'function') {
+      window.internalAPI.sharedStoreSet(key, value).catch(function () {
+        (dbStorePending[key] = dbStorePending[key] || []).pop(); // the write never happened
+      });
+    }
+  }
+  if (window.internalAPI && typeof window.internalAPI.onSharedStore === 'function') {
+    window.internalAPI.onSharedStore(function (payload) {
+      if (!payload || typeof payload.key !== 'string') return;
+      // Own-write echo? The storage event never fired in the WRITING
+      // document, and this must behave the same: the local state is already
+      // this value or something newer, so re-applying the echo could only
+      // regress a fast second save (write an item, write another, the first
+      // echo lands late — it must not wipe the second). Match the echo
+      // against the oldest pending write and swallow it; only REMOTE
+      // changes (another document's write, or a write this page has not
+      // made) reach the page as a 'dbstore' event.
+      var q = dbStorePending[payload.key];
+      if (q && q.length) {
+        try {
+          if (JSON.stringify(payload.value) === q[0]) { q.shift(); return; }
+          var at = q.indexOf(JSON.stringify(payload.value));
+          if (at !== -1) { q.splice(at, 1); return; }
+        } catch (err) { /* fall through and apply */ }
+      }
+      dbStoreCache[payload.key] = payload.value === undefined ? null : payload.value;
+      try {
+        document.dispatchEvent(new CustomEvent('dbstore', { detail: { key: payload.key, value: payload.value } }));
+      } catch (err) { /* the page simply skips this notice */ }
     });
   }
 `;
@@ -499,8 +596,31 @@ function newTabPage() {
          move the Performance page makes) hands the width back to the hero and
          the widget board below. */
       .wrap { max-width: none; margin: 0; padding: 0; }
-      /* ---- hero ---- */
-      .nb-hero { display:flex; flex-direction:column; align-items:center; padding-top:3vh; }
+      /* ---- hero ----
+         Vivaldi's start page opens with just a search field on a quiet
+         page — no greeting line, no emblem taking vertical space. The
+         hero is a compact centered column: one quiet brand block (the
+         Daybreak ring above the lowercase name) and the search box with
+         one Apps pill. The search sits DOWN the page the way Chrome and
+         Vivaldi place theirs — roughly the upper third — not hugging the
+         window's top edge: the top padding is a clamp, so a tall window
+         gets the classic breathing room while a short one never pushes
+         the widgets off screen. The clamp is LOWER than it was (the
+         dead space above the search used to be empty padding; the brand
+         block now fills it, so the padding itself can shrink and the
+         search box lands where it always did). */
+      .nb-hero { display:flex; flex-direction:column; align-items:center; padding-top:clamp(34px, 9vh, 120px); }
+      /* ---- brand block ----
+         The old empty gap between the window's top edge and the search
+         box now carries a quiet brand: the Daybreak ring — the same mark
+         the toolbar and the About page wear (an accent ring, open at the
+         bottom, tilted so the opening reads as a sun clearing the
+         horizon) — above the lowercase name in a light weight. Both are
+         deliberately understated so the page keeps its calm, and
+         unselectable so a drag across the hero doesn't grab the name. */
+      .nb-brand { display:flex; flex-direction:column; align-items:center; margin-bottom:16px; user-select:none; -webkit-user-select:none; }
+      .nb-brandmark { width:40px; height:40px; border-radius:50%; border:3px solid var(--accent); border-bottom-color:transparent; transform:rotate(-45deg); margin-bottom:13px; }
+      .nb-wordmark { font-size:27px; font-weight:300; letter-spacing:.015em; color:var(--text); line-height:1; }
       /* ---- widget dashboard ----
          A Vivaldi-shaped board: three equal columns on wide windows (Vivaldi's
          start page packs its cards as thirds — Weather / Privacy / Date and
@@ -517,20 +637,30 @@ function newTabPage() {
          board keeps generous margins, and as the window narrows the margins
          scale down WITH it but never below a floor — the old fixed 22px read
          as "the margins shrink away" once cards got tight. */
-      .nb-dash { width:100%; max-width:1240px; margin:10px auto 0; padding:0 clamp(14px, 3vw, 44px) 18px; box-sizing:border-box; }
-      /* The column count steps down EARLY — 3-up only above 1140px, 2-up
-         above 760px — so a narrowing window drops a column while the cards
+      /* The board is narrower than before (1000px) so cards read compact
+         on huge displays too, and the side padding floor is RAISED again
+         (28px, was 22px): the margin is what stops the board reading as
+         "stuck to the glass", so the floor is generous and the clamp only
+         then scales it down with the window — the margins shrink WITH the
+         window but the 28px floor is guaranteed at any width. */
+      .nb-dash { width:100%; max-width:1000px; margin:24px auto 0; padding:0 clamp(28px, 7vw, 88px) 26px; box-sizing:border-box; }
+      /* The column count steps down EARLY — 3-up only above 1080px, 2-up
+         above 720px — so a narrowing window drops a column while the cards
          are still comfortable instead of squeezing three into cramped
-         strips. */
-      .nb-grid { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:8px; }
+         strips. The 18px gutter (was 12) is the space BETWEEN the cards:
+         the last round left neighbors nearly touching, which read as one
+         crowded slab — a full gutter-plus keeps every card clearly its own
+         object at every width, and since the gap feeds the row height too,
+         rows breathe just as well. */
+      .nb-grid { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:18px; }
       .nb-card.nb-half { grid-column:span 1; }
       .nb-card.nb-full { grid-column:1 / -1; }
-      @media (max-width: 1140px) {
+      @media (max-width: 1080px) {
         .nb-grid { grid-template-columns:repeat(2, minmax(0,1fr)); }
         .nb-card.nb-half { grid-column:span 1; }
         .nb-card.nb-full { grid-column:1 / -1; }
       }
-      @media (max-width: 760px) {
+      @media (max-width: 720px) {
         .nb-grid { grid-template-columns:1fr; }
         .nb-card.nb-half, .nb-card.nb-full { grid-column:1 / -1; }
       }
@@ -543,21 +673,27 @@ function newTabPage() {
          exactly as tall as the tallest card in that row, and their content
          distributes across the shared height. overflow:hidden keeps the
          header buttons and rounded corners inside the card at any width. */
-      .nb-card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:7px 9px 8px; min-width:0; box-sizing:border-box;
-                 display:flex; flex-direction:column; overflow:hidden; }
-      /* List widgets scroll INSIDE the card and flex to the row height:
-         a min-height keeps a list-only row sensible, and a full-width card
-         (which owns its row alone) is capped so one widget can never become
-         a page-length column. */
-      .rv-list, .rn-list, .cl-list { flex:1 1 auto; min-height:120px; max-height:none; overflow-y:auto; overscroll-behavior:contain; }
-      .nb-card.nb-full .rv-list, .nb-card.nb-full .rn-list, .nb-card.nb-full .cl-list { max-height:220px; flex:0 1 auto; }
+      .nb-card { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:7px 10px 9px; min-width:0; box-sizing:border-box;
+                 display:flex; flex-direction:column; overflow:hidden;
+                 transition:border-color .15s ease; }
+      .nb-card:hover { border-color:color-mix(in srgb, var(--accent) 28%, var(--border)); }
+      /* List widgets scroll INSIDE the card, and every list body is CAPPED:
+         the old uncapped flex let one listy widget (a long recent history,
+         a busy task list) stretch its whole row to page length — the single
+         biggest reason the board read as "widgets too big". A half card's
+         list now tops out at 168px (about six rows) and scrolls the rest;
+         a full-width card gets 190px. The equal-height row stretch still
+         applies, but the tallest card in a row is now bounded, so every
+         row reads compact. */
+      .rv-list, .rn-list, .cl-list, .tk-list { flex:1 1 auto; min-height:56px; max-height:168px; overflow-y:auto; overscroll-behavior:contain; }
+      .nb-card.nb-full .rv-list, .nb-card.nb-full .rn-list, .nb-card.nb-full .cl-list, .nb-card.nb-full .tk-list { max-height:190px; flex:0 1 auto; }
       .nb-card.nb-full #tiles { flex:0 1 auto; }
-      #tiles { flex:1 1 auto; }
-      .rv-list::-webkit-scrollbar, .rn-list::-webkit-scrollbar, .cl-list::-webkit-scrollbar { width:8px; }
-      .rv-list::-webkit-scrollbar-thumb, .rn-list::-webkit-scrollbar-thumb, .cl-list::-webkit-scrollbar-thumb {
+      #tiles { flex:1 1 auto; max-height:168px; overflow-y:auto; overscroll-behavior:contain; }
+      .rv-list::-webkit-scrollbar, .rn-list::-webkit-scrollbar, .cl-list::-webkit-scrollbar, .tk-list::-webkit-scrollbar { width:8px; }
+      .rv-list::-webkit-scrollbar-thumb, .rn-list::-webkit-scrollbar-thumb, .cl-list::-webkit-scrollbar-thumb, .tk-list::-webkit-scrollbar-thumb {
         background:var(--border); border-radius:4px;
       }
-      .rv-list::-webkit-scrollbar-track, .rn-list::-webkit-scrollbar-track, .cl-list::-webkit-scrollbar-track { background:transparent; }
+      .rv-list::-webkit-scrollbar-track, .rn-list::-webkit-scrollbar-track, .cl-list::-webkit-scrollbar-track, .tk-list::-webkit-scrollbar-track { background:transparent; }
       /* ---- Vivaldi-style widget management ----
          Every card is a widget: its header is the drag handle (the whole
          card reorders live while dragging, DOM order IS the saved order),
@@ -572,7 +708,7 @@ function newTabPage() {
         content: ''; display: inline-block; width: 8px; margin-left: -14px; margin-right: 6px;
         border-top: 2px dotted var(--text-dim); opacity: .55; transform: translateY(-3px);
       }
-      .nb-addrow { margin-top:8px; display: flex; }
+      .nb-addrow { margin-top:12px; display: flex; }
       .nb-addbtn {
         display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 12px;
         border: 1px dashed var(--border); border-radius: 999px; background: transparent;
@@ -603,16 +739,19 @@ function newTabPage() {
       /* ---- weather widget ---- */
       .wx-place { font-size:11.5px; color:var(--text); font-weight:600; margin-bottom:5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .wx-now { display:flex; align-items:center; gap:10px; }
-      .wx-icon svg { width:34px; height:34px; fill:none; stroke:var(--text); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; display:block; }
-      .wx-temp { font-size:25px; font-weight:600; letter-spacing:-.02em; color:var(--text); line-height:1; }
-      .wx-temp sup { font-size:12px; font-weight:500; color:var(--text-dim); }
+      .wx-icon svg { width:30px; height:30px; fill:none; stroke:var(--text); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; display:block; }
+      .wx-temp { font-size:22px; font-weight:600; letter-spacing:-.02em; color:var(--text); line-height:1; }
+      .wx-temp sup { font-size:11px; font-weight:500; color:var(--text-dim); }
       .wx-condbox { min-width:0; margin-left:2px; }
-      .wx-cond { font-size:11.5px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .wx-hl { font-size:10px; color:var(--text-dim); margin-top:2px; white-space:nowrap; }
-      .wx-stats { display:grid; grid-template-columns:repeat(3,1fr); gap:5px; margin-top:8px; }
-      .wx-stat { background:var(--hover); border-radius:7px; padding:5px 7px; min-width:0; }
-      .wx-stat b { display:block; font-size:11px; color:var(--text); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .wx-stat span { display:block; font-size:8.5px; color:var(--text-dim); margin-top:1px; text-transform:uppercase; letter-spacing:.05em; }
+      .wx-cond { font-size:11px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .wx-hl { font-size:9.5px; color:var(--text-dim); margin-top:2px; white-space:nowrap; }
+      /* The three little stat boxes became ONE quiet line — the boxes
+         made this card the tallest thing in its row, which set the whole
+         row's height and read as "the weather widget is huge". A single
+         hover-tinted line keeps the data, costs one text row. */
+      .wx-meta { display:flex; align-items:center; flex-wrap:wrap; gap:1px 10px; margin-top:7px; padding:5px 8px;
+                 background:var(--hover); border-radius:7px; font-size:10.5px; color:var(--text-dim); min-width:0; }
+      .wx-meta b { color:var(--text); font-weight:600; font-variant-numeric:tabular-nums; }
       .wx-strip { display:grid; grid-template-columns:repeat(5,1fr); gap:5px; margin-top:8px; }
       .wx-h { text-align:center; padding:5px 2px 4px; border-radius:7px; background:var(--hover); min-width:0; }
       .wx-h b { display:block; font-size:9.5px; color:var(--text-dim); font-weight:500; }
@@ -724,14 +863,38 @@ function newTabPage() {
       /* ---- tiles card ---- */
       #tiles { margin-top:2px; }
       #restoreRow { margin-top:8px; }
-      /* ---- time widget (Vivaldi's clock card: analog face + digital readout,
-         ticking only while the page is visible) ---- */
-      .tmw-face svg { width:58px; height:58px; display:block; }
+      /* ---- time widget (Vivaldi's clock card: a refined face + digital
+         readout, or the flip clock — the style choice lives in the Time
+         app and applies here too; ticking only while the page shows) ---- */
+      .tmw-face svg { width:60px; height:60px; display:block; }
       .tmw-now { display:flex; align-items:center; gap:12px; }
       .tmw-digital { min-width:0; }
-      .tmw-time { font-size:24px; font-weight:600; letter-spacing:-.01em; color:var(--text); line-height:1.1; font-variant-numeric:tabular-nums; }
+      .tmw-time { font-size:21px; font-weight:600; letter-spacing:-.01em; color:var(--text); line-height:1.1; font-variant-numeric:tabular-nums; }
       .tmw-time .tmw-sec { font-size:12px; font-weight:500; color:var(--text-dim); }
       .tmw-date { font-size:11px; color:var(--text-dim); margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      /* flip mode, widget size: four cards + a small seconds/date column */
+      .tmw-fliprow { display:flex; align-items:center; gap:12px; }
+      .tmw-side { min-width:0; }
+      .tmw-secline { font-size:12px; color:var(--text-dim); font-weight:600; font-variant-numeric:tabular-nums; line-height:1.2; }
+      .tmw-ampmline { font-size:9px; font-weight:700; letter-spacing:.07em; color:var(--accent); margin-top:3px; }
+      /* shared flip-card mechanics (same look as the Time app, scaled) */
+      .fk { display:flex; align-items:center; gap:4px; flex-shrink:0; }
+      .fk-card { position:relative; width:24px; height:34px; border-radius:5px; perspective:130px;
+                 background:linear-gradient(180deg, color-mix(in srgb, var(--text) 8%, var(--panel)), color-mix(in srgb, var(--text) 2%, var(--panel)));
+                 border:1px solid var(--border); box-shadow:0 1px 2px rgba(0,0,0,.10); font-size:19px; }
+      .fk-half { position:absolute; left:0; right:0; height:50%; overflow:hidden; }
+      .fk-half span { position:absolute; left:0; right:0; height:200%; display:flex; align-items:center; justify-content:center;
+                      font-weight:650; color:var(--text); font-variant-numeric:tabular-nums;
+                      font-family:system-ui, -apple-system, 'Segoe UI', sans-serif; }
+      .fk-top { top:0; border-radius:4px 4px 0 0; } .fk-top span { top:0; }
+      .fk-bot { bottom:0; border-radius:0 0 4px 4px; } .fk-bot span { bottom:0; }
+      .fk-top::after { content:''; position:absolute; left:0; right:0; bottom:0; height:1px; background:rgba(0,0,0,.28); }
+      body.dark .fk-top::after { background:rgba(0,0,0,.45); }
+      .fk-ftop, .fk-fbot { backface-visibility:hidden; }
+      .fk-ftop { z-index:2; transform-origin:50% 100%; }
+      .fk-fbot { z-index:2; transform-origin:50% 0%; }
+      .fk-colon { font-size:19px; font-weight:650; color:var(--text-dim); padding-bottom:2px; font-variant-numeric:tabular-nums; }
+      .fk-card, .fk-half span { line-height:1; }
       .tmw-rows { margin-top:auto; padding-top:7px; }
       .tmw-zrow { display:flex; align-items:center; gap:8px; padding:3px 0; border-top:1px solid var(--border); font-size:11px; color:var(--text); }
       .tmw-zrow span:first-child { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -741,41 +904,70 @@ function newTabPage() {
       .tmw-empty a { color:var(--accent); text-decoration:none; }
       .rn-foot { margin-top:auto; padding-top:6px; }
       .cl-hint { margin-top:auto; }
-      /* keep the hero markup honest on small windows */
-      @media (max-width: 700px) { .nb-hero { padding-top:3vh; } }
-      /* Narrow-window polish: the hero and the card internals tighten
-         smoothly instead of colliding — smaller greeting and search type, a
-         smaller clock face, and tighter weather numbers. Combined with the
-         early column step-downs and the ellipsizing header, nothing overflows
-         or escapes its card at any width down to the window minimum. */
+      /* ---- tasks widget ---- */
+      .tk-quick { display:flex; align-items:center; gap:2px; margin-bottom:5px; border:1px solid var(--border); border-radius:8px;
+                  padding:1px 3px 1px 9px; background:var(--bg); flex-shrink:0; }
+      .tk-quick:focus-within { border-color:var(--accent); }
+      .tk-quick input { flex:1; min-width:0; border:none; outline:none; background:transparent; color:var(--text); font-size:11.5px; padding:5px 0; }
+      .tk-quick input::placeholder { color:var(--text-dim); }
+      .tk-quick .nb-iconbtn { height:22px; }
+      .tk-row { display:flex; align-items:flex-start; gap:8px; padding:4px 4px 4px 2px; border-radius:8px; min-width:0; }
+      .tk-row:hover { background:var(--hover); }
+      .tk-chk { width:15px; height:15px; border-radius:5px; border:1.5px solid var(--text-dim); flex-shrink:0; margin-top:1px;
+                cursor:pointer; display:flex; align-items:center; justify-content:center; padding:0;
+                background:transparent; transition:background-color .12s ease, border-color .12s ease; }
+      .tk-row.done .tk-chk { background:var(--accent); border-color:var(--accent); }
+      .tk-chk svg { width:9px; height:9px; fill:none; stroke:#fff; stroke-width:2.6; stroke-linecap:round; stroke-linejoin:round; opacity:0; }
+      .tk-row.done .tk-chk svg { opacity:1; }
+      .tk-main { flex:1; min-width:0; }
+      .tk-title { display:block; font-size:11.5px; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .tk-row.done .tk-title { text-decoration:line-through; color:var(--text-dim); }
+      .tk-due { display:block; font-size:9.5px; color:var(--text-dim); margin-top:1px; }
+      .tk-due.over { color:var(--danger); }
+      .tk-del { border:none; background:transparent; color:var(--text-dim); cursor:pointer; font-size:13px; padding:1px 6px;
+                border-radius:5px; flex-shrink:0; visibility:hidden; line-height:1.4; }
+      .tk-row:hover .tk-del { visibility:visible; }
+      .tk-del:hover { background:color-mix(in srgb, var(--danger) 12%, transparent); color:var(--danger); }
+      .tk-empty { font-size:12px; color:var(--text-dim); line-height:1.6; padding:4px 2px 2px; }
+      /* Narrow-window polish: the card internals tighten smoothly instead of
+         colliding — a smaller clock face and tighter weather numbers.
+         Combined with the early column step-downs and the ellipsizing
+         header, nothing overflows or escapes its card at any width down to
+         the window minimum. */
       @media (max-width: 900px) {
-        #greeting { font-size:19px !important; }
         #q { padding:12px 15px !important; font-size:13px !important; }
-        .tmw-face svg { width:48px; height:48px; }
-        .tmw-time { font-size:21px; }
-        .wx-temp { font-size:22px; }
-        .wx-icon svg { width:30px; height:30px; }
+        .tmw-face svg { width:50px; height:50px; }
+        .tmw-time { font-size:19px; }
+        .wx-temp { font-size:20px; }
+        .wx-icon svg { width:26px; height:26px; }
+        .fk-card { width:20px; height:29px; font-size:16px; }
+        .fk-card .fk-half span { font-size:16px; }
+        .fk-colon { font-size:16px; }
       }
       @media (max-width: 760px) {
-        .nb-dash { padding-bottom:14px; }
-        .wx-stats { gap:4px; }
+        .nb-dash { padding-bottom:16px; }
+        /* the brand shrinks with the window: on a short/narrow viewport the
+           hero must not eat the widget board's room */
+        .nb-hero { padding-top:24px; }
+        .nb-brandmark { width:30px; height:30px; border-width:2.5px; margin-bottom:9px; }
+        .nb-wordmark { font-size:21px; }
         .wx-strip { gap:4px; }
-        .tmw-now { gap:10px; }
+        .tmw-now, .tmw-fliprow { gap:10px; }
       }
     </style>
 
     <div class="nb-hero">
-      <div style="width:34px;height:34px;border-radius:50%;border:2px solid var(--accent);
-                  border-bottom-color:transparent;transform:rotate(-45deg);margin-bottom:12px"></div>
-      <div id="greeting" style="font-size:22px;font-weight:600;letter-spacing:-.02em;margin-bottom:14px;color:var(--text)"></div>
-
-      <div style="width:100%;max-width:540px;position:relative">
+      <div class="nb-brand">
+        <span class="nb-brandmark" aria-hidden="true"></span>
+        <div class="nb-wordmark">daybreak</div>
+      </div>
+      <div style="width:100%;max-width:500px;position:relative">
         <input type="search" id="q" placeholder="Search or enter address" autofocus
-          style="width:100%;box-sizing:border-box;padding:14px 18px;border:1px solid var(--border);border-radius:999px;
+          style="width:100%;box-sizing:border-box;padding:13px 18px;border:1px solid var(--border);border-radius:999px;
                  font-size:14px;outline:none;color:var(--text);background:var(--panel);transition:border-color .12s ease,box-shadow .12s ease">
       </div>
 
-      <div style="display:flex;gap:8px;margin-top:16px">
+      <div style="display:flex;gap:8px;margin-top:14px">
         <a href="daybreak://apps" style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-dim);text-decoration:none;
            border:1px solid var(--border);border-radius:999px;padding:6px 14px 6px 12px;transition:border-color .12s ease,color .12s ease"
            onmouseover="this.style.borderColor='var(--accent)';this.style.color='var(--text)'"
@@ -795,17 +987,27 @@ function newTabPage() {
           <div class="nb-cardhead" data-drag draggable="true" title="Drag to move this widget">
             <div class="nb-cardtitle">Time</div>
             <div style="display:flex;gap:2px">
+              <button class="nb-iconbtn" id="tmwStyleBtn" title="Switch between the analog and the flip clock">
+                <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M11 7.5h.01M15 7.5h.01M7 16.5h.01M11 16.5h.01M15 16.5h.01"/></svg>
+              </button>
               <button class="nb-iconbtn nb-wsize" data-size="time" title="Switch between half and full width">
                 <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
               </button>
               <button class="nb-iconbtn nb-wremove" data-remove="time" title="Remove widget">&times;</button>
             </div>
           </div>
-          <div class="tmw-now">
+          <div class="tmw-now" id="tmwAnalog">
             <div class="tmw-face" id="tmwFace" aria-hidden="true"></div>
             <div class="tmw-digital">
               <div class="tmw-time" id="tmwTime">--:--</div>
               <div class="tmw-date" id="tmwDate">&mdash;</div>
+            </div>
+          </div>
+          <div class="tmw-fliprow" id="tmwFlip" style="display:none">
+            <div id="tmwFlipClock" aria-hidden="true"></div>
+            <div class="tmw-side">
+              <div class="tmw-secline" id="tmwSec">&mdash;</div>
+              <div class="tmw-ampmline" id="tmwAmpm">&mdash;</div>
             </div>
           </div>
           <div class="tmw-rows" id="tmwRows"></div>
@@ -860,6 +1062,28 @@ function newTabPage() {
               Open Notes
             </a>
           </div>
+        </section>
+
+        <section class="nb-card nb-w nb-half" id="tasksCard" data-widget="tasks" aria-label="Tasks">
+          <div class="nb-cardhead" data-drag draggable="true" title="Drag to move this widget">
+            <div class="nb-cardtitle">Tasks</div>
+            <div style="display:flex;gap:2px">
+              <a class="nb-iconbtn" href="daybreak://tasks" title="Open the Tasks app" style="text-decoration:none">
+                <svg viewBox="0 0 24 24"><path d="M7 12.5l3.5 3.5L17 9.5"/></svg>
+              </a>
+              <button class="nb-iconbtn nb-wsize" data-size="tasks" title="Switch between half and full width">
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
+              </button>
+              <button class="nb-iconbtn nb-wremove" data-remove="tasks" title="Remove widget">&times;</button>
+            </div>
+          </div>
+          <div class="tk-quick">
+            <input type="text" id="tasksQuick" placeholder="Add a task&hellip;" aria-label="Add a task">
+            <button class="nb-iconbtn" id="tasksQuickAdd" title="Add the task">
+              <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+          </div>
+          <div class="tk-list" id="tasksWList"><div class="tk-empty">Nothing to do &mdash; add your first task above.</div></div>
         </section>
 
         <section class="nb-card nb-w nb-half" id="clipCard" data-widget="clip" aria-label="Clipboard history">
@@ -940,12 +1164,6 @@ function newTabPage() {
           : (engines[settings.searchEngine] || engines.google) + encodeURIComponent(val);
       });
     });
-
-    (function () {
-      var h = new Date().getHours();
-      var greeting = h < 5 ? 'Good night' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
-      document.getElementById('greeting').textContent = greeting;
-    })();
 
     function hueFor(str) {
       var h = 0;
@@ -1338,6 +1556,112 @@ function newTabPage() {
       }).catch(function () { /* the empty state stays */ });
     }
 
+    // ---- Tasks widget ----
+    // The open items of the Tasks app (daybreak://tasks). The list lives in
+    // the MAIN process's shared store — daybreak:// pages are separate
+    // origins, so this page's localStorage could never carry it between the
+    // two (the old storage-event wiring silently showed each page only its
+    // own writes) — and every change, made here or in the app, is pushed
+    // back with the new value attached. Open tasks only — finished work
+    // stays in the app until "Clear completed".
+    var taskList = [];
+    function taskId() { return 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+    function fmtTaskDue(ts) {
+      var d = new Date(ts);
+      var today = new Date();
+      var dayMs = 24 * 60 * 60 * 1000;
+      var midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+      if (ts < midnight) return { label: 'Overdue \u00b7 ' + d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), over: true };
+      if (ts < midnight + dayMs) return { label: 'Today', over: false };
+      if (ts < midnight + 2 * dayMs) return { label: 'Tomorrow', over: false };
+      return { label: d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), over: false };
+    }
+    function renderTasksWidget() {
+      var el = document.getElementById('tasksWList');
+      if (!el) return;
+      var open = taskList.filter(function (t) { return !t.done; });
+      open.sort(function (a, b) {
+        var da = a.due || Infinity, db = b.due || Infinity;
+        if (da !== db) return da - db;
+        return (b.createdAt || 0) - (a.createdAt || 0);
+      });
+      if (!open.length) {
+        el.innerHTML = '<div class="tk-empty">Nothing to do &mdash; add your first task above.</div>';
+        return;
+      }
+      el.innerHTML = open.slice(0, 8).map(function (t) {
+        var due = t.due ? fmtTaskDue(t.due) : null;
+        return '<div class="tk-row" data-id="' + escapeHtml(t.id) + '">' +
+          '<button class="tk-chk" data-chk="' + escapeHtml(t.id) + '" title="Mark done">' +
+            '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>' +
+          '<span class="tk-main"><span class="tk-title">' + escapeHtml(t.title || 'Untitled task') + '</span>' +
+          (due ? '<span class="tk-due' + (due.over ? ' over' : '') + '">' + escapeHtml(due.label) + '</span>' : '') +
+          '</span>' +
+          '<button class="tk-del" data-del="' + escapeHtml(t.id) + '" title="Delete task">&times;</button>' +
+          '</div>';
+      }).join('');
+      el.querySelectorAll('button[data-chk]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var t = taskList.find(function (x) { return x.id === btn.getAttribute('data-chk'); });
+          if (!t) return;
+          t.done = true;
+          t.doneAt = Date.now();
+          saveTasks(taskList);
+        });
+      });
+      el.querySelectorAll('button[data-del]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          saveTasks(taskList.filter(function (x) { return x.id !== btn.getAttribute('data-del'); }));
+        });
+      });
+    }
+    function saveTasks(list) {
+      taskList = Array.isArray(list) ? list : [];
+      dbStoreSet('dbTasks', taskList);
+      renderTasksWidget();
+    }
+    function quickAddTask() {
+      var input = document.getElementById('tasksQuick');
+      var title = (input.value || '').trim();
+      if (!title) return;
+      taskList.unshift({ id: taskId(), title: title.slice(0, 300), done: false, createdAt: Date.now(), due: 0 });
+      saveTasks(taskList);
+      input.value = '';
+      input.focus();
+    }
+    document.getElementById('tasksQuickAdd').addEventListener('click', quickAddTask);
+    document.getElementById('tasksQuick').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); quickAddTask(); }
+    });
+    // The Tasks app (another document) changed the shared list — the main
+    // process pushes the new value here the moment it happens.
+    document.addEventListener('dbstore', function (e) {
+      if (e.detail && e.detail.key === 'dbTasks') {
+        taskList = Array.isArray(e.detail.value) ? e.detail.value : [];
+        renderTasksWidget();
+      }
+    });
+    dbStoreGet('dbTasks', function (v) {
+      taskList = Array.isArray(v) ? v : [];
+      // One-time upgrade: tasks saved under THIS page's own localStorage by
+      // an older build move into the shared store (deduped by id — the Tasks
+      // app runs the same migration on its side) and the legacy key drops.
+      if (!taskList.length) {
+        try {
+          var legacy = JSON.parse(localStorage.getItem('dbTasks') || '[]');
+          if (Array.isArray(legacy) && legacy.length) {
+            var seen = {};
+            taskList.forEach(function (t) { if (t && t.id) seen[t.id] = 1; });
+            legacy.forEach(function (t) { if (t && t.id && !seen[t.id]) { taskList.push(t); seen[t.id] = 1; } });
+            dbStoreSet('dbTasks', taskList);
+          }
+        } catch (e2) { /* nothing to migrate */ }
+      }
+      try { localStorage.removeItem('dbTasks'); } catch (e3) { /* cosmetic */ }
+      renderTasksWidget();
+    });
+    renderTasksWidget();
+
     function persistRecentOrder() {
       var el = document.getElementById('recentList');
       dragEl = null;
@@ -1381,23 +1705,30 @@ function newTabPage() {
     // place search, IP geolocation for the automatic first location), so
     // the widget itself only renders: one location picked from the saved
     // list, current conditions, the next five hours and a three-day
-    // outlook. The saved list, the chosen unit and the manual order all
-    // live in localStorage; a private New Tab keeps its picks for the
-    // session only.
+    // outlook. The saved list, the picked place and the unit live in the
+    // MAIN process's shared store ('dbWeather', one atomic object) —
+    // daybreak:// pages are separate origins, so the old per-page
+    // localStorage keys could never carry a place added in the Weather app
+    // over to this widget. The store push re-renders the widget from either
+    // side, deduped by a signature of the loaded config so this page's own
+    // save echo never triggers a second fetch.
     var wx = { locs: [], cur: 0, unit: 'c' };
-    try {
-      wx.locs = JSON.parse(localStorage.getItem('nbWxLocs') || '[]');
-      wx.cur = parseInt(localStorage.getItem('nbWxCur') || '0', 10) || 0;
-      wx.unit = localStorage.getItem('nbWxUnit') === 'f' ? 'f' : 'c';
-      if (!Array.isArray(wx.locs)) wx.locs = [];
-    } catch (e) { wx.locs = []; }
-
+    var wxLoadedSig = '';
+    function wxApplyConf(c) {
+      if (!c || typeof c !== 'object') return;
+      wx.locs = Array.isArray(c.locs) ? c.locs : [];
+      wx.cur = parseInt(c.cur, 10) || 0;
+      if (wx.cur >= wx.locs.length) wx.cur = Math.max(0, wx.locs.length - 1);
+      wx.unit = c.unit === 'f' ? 'f' : 'c';
+      var ub = document.getElementById('wxUnitBtn');
+      if (ub) ub.textContent = wx.unit === 'c' ? '\u00b0C' : '\u00b0F';
+    }
+    function wxSig() {
+      var p = wxCur();
+      return wx.unit + '|' + wx.cur + '|' + (p ? p.name + ',' + (Math.round(p.lat * 1000) / 1000) + ',' + (Math.round(p.lon * 1000) / 1000) : '-');
+    }
     function wxSave() {
-      try {
-        localStorage.setItem('nbWxLocs', JSON.stringify(wx.locs));
-        localStorage.setItem('nbWxCur', String(wx.cur));
-        localStorage.setItem('nbWxUnit', wx.unit);
-      } catch (e) { /* session-only then */ }
+      dbStoreSet('dbWeather', { locs: wx.locs, cur: wx.cur, unit: wx.unit });
     }
     function wxCur() { return wx.locs[wx.cur] || wx.locs[0] || null; }
 
@@ -1505,10 +1836,10 @@ function newTabPage() {
           '<span class="wx-condbox"><span class="wx-cond">' + escapeHtml(wxLabel(c.weather_code)) + '</span>' +
           '<span class="wx-hl">H ' + Math.round(data.daily && data.daily.temperature_2m_max ? data.daily.temperature_2m_max[0] : c.temperature_2m) + '&deg; &middot; L ' + Math.round(data.daily && data.daily.temperature_2m_min ? data.daily.temperature_2m_min[0] : c.temperature_2m) + '&deg;</span></span>' +
         '</div>' +
-        '<div class="wx-stats">' +
-          '<div class="wx-stat"><b>' + Math.round(c.apparent_temperature) + '&deg;</b><span>Feels like</span></div>' +
-          '<div class="wx-stat"><b>' + Math.round(c.relative_humidity_2m) + '%</b><span>Humidity</span></div>' +
-          '<div class="wx-stat"><b>' + Math.round(c.wind_speed_10m) + ' ' + windUnit + '</b><span>Wind</span></div>' +
+        '<div class="wx-meta">' +
+          '<span>Feels <b>' + Math.round(c.apparent_temperature) + '&deg;</b></span>' +
+          '<span>Humidity <b>' + Math.round(c.relative_humidity_2m) + '%</b></span>' +
+          '<span>Wind <b>' + Math.round(c.wind_speed_10m) + ' ' + windUnit + '</b></span>' +
         '</div>' +
         hourly + days;
     }
@@ -1516,6 +1847,7 @@ function newTabPage() {
     function wxLoad() {
       var loc = wxCur();
       if (!loc) { wxDetect(true); return; }
+      wxLoadedSig = wxSig(); // dedupes the store echo against this very fetch
       wxLoading();
       window.internalAPI.weatherCurrent(loc.lat, loc.lon, wx.unit).then(function (res) {
         if (res && res.ok) renderWeather(res.data);
@@ -1676,8 +2008,40 @@ function newTabPage() {
       wxLoad();
     }, 10 * 60 * 1000);
 
-    if (!wxCur()) { if (wxCardShown()) wxDetect(false); }
-    else if (wxCardShown()) wxLoad();
+    // The Weather app (another document) changed the shared config — a place
+    // added there, a unit flip, a re-pick — lands here with the new value and
+    // the widget re-fetches (skipped when the echo merely repeats what this
+    // page just loaded).
+    document.addEventListener('dbstore', function (e) {
+      if (!e.detail || e.detail.key !== 'dbWeather') return;
+      wxApplyConf(e.detail.value);
+      if (wxCardShown() && wxSig() !== wxLoadedSig) wxLoad();
+    });
+    dbStoreGet('dbWeather', function (v) {
+      if (v) wxApplyConf(v);
+      else {
+        // One-time upgrade: the per-page localStorage keys an older build
+        // used move into the shared store, so the Weather app sees them.
+        try {
+          var legacy = {
+            locs: JSON.parse(localStorage.getItem('nbWxLocs') || '[]'),
+            cur: parseInt(localStorage.getItem('nbWxCur') || '0', 10) || 0,
+            unit: localStorage.getItem('nbWxUnit') === 'f' ? 'f' : 'c'
+          };
+          if (Array.isArray(legacy.locs) && legacy.locs.length) { wxApplyConf(legacy); dbStoreSet('dbWeather', legacy); }
+        } catch (e2) { /* nothing to migrate */ }
+      }
+      try {
+        localStorage.removeItem('nbWxLocs');
+        localStorage.removeItem('nbWxCur');
+        localStorage.removeItem('nbWxUnit');
+      } catch (e3) { /* cosmetic */ }
+      // The initial fetch waits for the config on purpose: a first-run
+      // detection must never race the saved place list another page holds —
+      // otherwise detection could overwrite it before it was even applied.
+      if (!wxCur()) { if (wxCardShown()) wxDetect(false); }
+      else if (wxCardShown() && wxSig() !== wxLoadedSig) wxLoad();
+    });
 
     // Auto-sync: the tiles are a view of the visit history (the frequency
     // model), the bookmarks tree (the boost + entry points), the tile
@@ -1699,68 +2063,186 @@ function newTabPage() {
     refreshClipWidget();
 
     // ---- Time widget ----
-    // Vivaldi's clock card: a small analog face beside a digital readout,
-    // the date underneath, and the world clocks the Time app keeps (the
-    // same localStorage list — one configuration, two views). The tick runs
-    // once a second but ONLY does work while the page is visible AND the
-    // card is on the board: a hidden New Tab costs nothing and resyncs from
-    // Date.now() the moment it returns, so there is no drift and no hidden
-    // CPU.
+    // The home-screen clock. Two interchangeable faces sharing ONE choice
+    // with the Time app (the choice lives in the main process's shared
+    // store — daybreak:// pages are separate origins, so the storage event
+    // could never carry it between the two documents; the store push does):
+    //   analog — a refined dial (layered bezel, face plate, glass glint,
+    //     60 minute ticks, faceted hands, springy second hand) beside the
+    //     digital readout;
+    //   flip   — a split-flap clock: each digit sits in a card whose top
+    //     half swings down on every change, the way a station board turns.
+    // The tick runs once a second and ONLY while the page is visible AND
+    // the card is on the board — a hidden New Tab owns NO timer at all
+    // (the interval is cancelled, not merely short-circuited), which is a
+    // strictly cheaper idle contract than waking to return early.
     var tmwHour, tmwMin, tmwSec;
+    // The clock style, cached: the tick reads it EVERY second, so it must
+    // never touch storage (localStorage or IPC) on the hot path — the cache
+    // is filled once here and updated by the store push.
+    var clockStyleCache = 'analog';
+    document.addEventListener('dbstore', function (e) {
+      if (e.detail && e.detail.key === 'dbClockStyle') {
+        clockStyleCache = e.detail.value === 'flip' ? 'flip' : 'analog';
+        tmwApplyStyle(clockStyleCache);
+        tmwTick();
+      }
+    });
+    dbStoreGet('dbClockStyle', function (v) {
+      if (v) clockStyleCache = v === 'flip' ? 'flip' : 'analog';
+      else {
+        // One-time upgrade from this page's own localStorage key.
+        try { var lv = localStorage.getItem('tmClockStyle'); if (lv === 'flip' || lv === 'analog') { clockStyleCache = lv; dbStoreSet('dbClockStyle', lv); } } catch (e) { /* cosmetic */ }
+      }
+      try { localStorage.removeItem('tmClockStyle'); } catch (e2) { /* cosmetic */ }
+      tmwApplyStyle(clockStyleCache);
+      tmwTick();
+    });
+    // ---- the analog face (shared proportions with the Time app hero) ----
     (function () {
       var NS = 'http://www.w3.org/2000/svg';
       var svg = document.createElementNS(NS, 'svg');
       svg.setAttribute('viewBox', '0 0 100 100');
-      // Soft outer ring plus a hairline inner ring — the same two-ring face
-      // the Time app's hero uses, scaled down to widget size.
-      var ring = document.createElementNS(NS, 'circle');
-      ring.setAttribute('cx', '50'); ring.setAttribute('cy', '50'); ring.setAttribute('r', '46');
-      ring.setAttribute('fill', 'var(--hover)'); ring.setAttribute('stroke', 'var(--border)'); ring.setAttribute('stroke-width', '2');
-      svg.appendChild(ring);
-      var inner = document.createElementNS(NS, 'circle');
-      inner.setAttribute('cx', '50'); inner.setAttribute('cy', '50'); inner.setAttribute('r', '37.5');
-      inner.setAttribute('fill', 'none'); inner.setAttribute('stroke', 'var(--border)'); inner.setAttribute('stroke-width', '0.8'); inner.setAttribute('opacity', '0.8');
-      svg.appendChild(inner);
-      // Twelve hour ticks — quarters heavy, the rest whisper-light — so the
-      // face reads as a real dial instead of a bare circle.
-      for (var i = 0; i < 12; i++) {
-        var deg = i * 30, a = deg * Math.PI / 180, major = i % 3 === 0;
-        var t = document.createElementNS(NS, 'line');
-        var r1 = major ? 32.5 : 35, r2 = major ? 40.5 : 40;
-        t.setAttribute('x1', 50 + r1 * Math.sin(a)); t.setAttribute('y1', 50 - r1 * Math.cos(a));
-        t.setAttribute('x2', 50 + r2 * Math.sin(a)); t.setAttribute('y2', 50 - r2 * Math.cos(a));
-        t.setAttribute('stroke', major ? 'var(--text-dim)' : 'var(--border)');
-        t.setAttribute('stroke-width', major ? '3' : '1.6'); t.setAttribute('stroke-linecap', 'round');
-        svg.appendChild(t);
+      function el(name, attrs, parent) {
+        var n = document.createElementNS(NS, name);
+        for (var k in attrs) n.setAttribute(k, attrs[k]);
+        (parent || svg).appendChild(n);
+        return n;
       }
-      // Hands rotate as CSS transforms (transform-box: view-box) so a
-      // transition glides them between positions: hour and minute sweep
-      // continuously, the second hand lands with a springy mechanical tick.
-      function hand(len, tail, w, col) {
-        var l = document.createElementNS(NS, 'line');
-        l.setAttribute('x1', '50'); l.setAttribute('y1', 50 + tail);
-        l.setAttribute('x2', '50'); l.setAttribute('y2', 50 - len);
-        l.setAttribute('stroke', col); l.setAttribute('stroke-width', w); l.setAttribute('stroke-linecap', 'round');
-        l.style.transformBox = 'view-box'; l.style.transformOrigin = '50px 50px';
-        svg.appendChild(l);
-        return l;
+      // Layered bezel: outer ring, a subtle inner-shadow ring, and a raised
+      // face plate — the depth that separates "a circle with lines" from a
+      // real instrument.
+      el('circle', { cx: 50, cy: 50, r: 48, fill: 'var(--hover)', stroke: 'var(--border)', 'stroke-width': 1.6 });
+      el('circle', { cx: 50, cy: 50, r: 44.8, fill: 'none', stroke: 'color-mix(in srgb, var(--text) 11%, transparent)', 'stroke-width': 1 });
+      el('circle', { cx: 50, cy: 50, r: 43, fill: 'var(--panel)' });
+      // A soft glint across the top-left — the glass reflection cue.
+      el('path', { d: 'M16.5 32 A 40.5 40.5 0 0 1 50 9.5', fill: 'none', stroke: 'rgba(255,255,255,.5)', 'stroke-width': 2.6, 'stroke-linecap': 'round', opacity: 0.35 });
+      // Sixty minute ticks with heavier quarters over them.
+      var i, a, r1;
+      for (i = 0; i < 60; i++) {
+        if (i % 5 === 0) continue;
+        a = i * 6 * Math.PI / 180;
+        el('line', { x1: 50 + 39.5 * Math.sin(a), y1: 50 - 39.5 * Math.cos(a), x2: 50 + 42 * Math.sin(a), y2: 50 - 42 * Math.cos(a), stroke: 'var(--text-dim)', 'stroke-width': 0.7, opacity: 0.55, 'stroke-linecap': 'round' });
       }
-      tmwHour = hand(21, 4, 6.5, 'var(--text)');
+      for (i = 0; i < 12; i++) {
+        var major = i % 3 === 0;
+        a = i * 30 * Math.PI / 180;
+        r1 = major ? 34.5 : 38.5;
+        el('line', { x1: 50 + r1 * Math.sin(a), y1: 50 - r1 * Math.cos(a), x2: 50 + 42 * Math.sin(a), y2: 50 - 42 * Math.cos(a), stroke: major ? 'var(--text)' : 'var(--text-dim)', 'stroke-width': major ? 2.6 : 1.7, 'stroke-linecap': 'round' });
+      }
+      // Numerals at the quarters only — the card is 60px, all twelve would
+      // smear into dots at this scale.
+      [12, 3, 6, 9].forEach(function (n, idx) {
+        var ang = idx * 90 * Math.PI / 180;
+        var tx = el('text', { x: 50 + 28.5 * Math.sin(ang), y: 50 - 28.5 * Math.cos(ang), 'text-anchor': 'middle', 'dominant-baseline': 'central', 'font-size': 9.5, 'font-weight': 700, fill: 'var(--text)', opacity: 0.92 });
+        tx.textContent = n;
+      });
+      // Hands: each is a GROUP so a thin bright facet rides the same
+      // rotation — the facet is what reads as machined metal instead of a
+      // flat painted stick.
+      function gHand(len, tail, wMain, wFacet) {
+        var g = document.createElementNS(NS, 'g');
+        g.style.transformBox = 'view-box';
+        g.style.transformOrigin = '50px 50px';
+        el('line', { x1: 50, y1: 50 + tail, x2: 50, y2: 50 - len, stroke: 'var(--text)', 'stroke-width': wMain, 'stroke-linecap': 'round' }, g);
+        el('line', { x1: 50 - wMain / 5, y1: 50 + tail * 0.4, x2: 50 - wMain / 5, y2: 50 - len + 3, stroke: 'var(--panel)', 'stroke-width': wFacet, 'stroke-linecap': 'round', opacity: 0.5 }, g);
+        svg.appendChild(g);
+        return g;
+      }
+      tmwHour = gHand(23, 4.5, 5.4, 1.8);
       tmwHour.style.transition = 'transform 1s linear';
-      tmwMin = hand(32, 5, 4.6, 'var(--text)');
+      tmwMin = gHand(34.5, 5.5, 3.6, 1.4);
       tmwMin.style.transition = 'transform 1s linear';
-      tmwSec = hand(37, 8, 2.2, 'var(--accent)');
-      tmwSec.style.transition = 'transform .5s cubic-bezier(.3, 1.9, .5, .9)';
-      var hub = document.createElementNS(NS, 'circle');
-      hub.setAttribute('cx', '50'); hub.setAttribute('cy', '50'); hub.setAttribute('r', '4');
-      hub.setAttribute('fill', 'var(--accent)');
-      svg.appendChild(hub);
-      var hubDot = document.createElementNS(NS, 'circle');
-      hubDot.setAttribute('cx', '50'); hubDot.setAttribute('cy', '50'); hubDot.setAttribute('r', '1.6');
-      hubDot.setAttribute('fill', 'var(--panel)');
-      svg.appendChild(hubDot);
+      // Second hand: hairline accent with a ringed counterweight tail.
+      var gsec = document.createElementNS(NS, 'g');
+      gsec.style.transformBox = 'view-box';
+      gsec.style.transformOrigin = '50px 50px';
+      el('line', { x1: 50, y1: 50 + 10, x2: 50, y2: 50 - 37.5, stroke: 'var(--accent)', 'stroke-width': 1.5, 'stroke-linecap': 'round' }, gsec);
+      el('circle', { cx: 50, cy: 50 + 10, r: 2.6, fill: 'var(--panel)', stroke: 'var(--accent)', 'stroke-width': 1.5 }, gsec);
+      gsec.style.transition = 'transform .5s cubic-bezier(.3, 1.9, .5, .9)';
+      svg.appendChild(gsec);
+      tmwSec = gsec;
+      el('circle', { cx: 50, cy: 50, r: 3.1, fill: 'var(--accent)' });
+      el('circle', { cx: 50, cy: 50, r: 1.2, fill: 'var(--panel)' });
       document.getElementById('tmwFace').appendChild(svg);
     })();
+    // ---- the flip clock (widget scale) ----
+    // Four cards + colons; seconds and AM/PM sit beside as quiet text so the
+    // card stays compact. setFlipCard drives the half-flap animation.
+    var tmwFlipCards = null; // [hh, hh, mm, mm]
+    (function () {
+      var host = document.getElementById('tmwFlipClock');
+      var wrap = document.createElement('div');
+      wrap.className = 'fk';
+      function card() {
+        var c = document.createElement('div');
+        c.className = 'fk-card';
+        c.innerHTML = '<div class="fk-half fk-top"><span></span></div>' +
+          '<div class="fk-half fk-bot"><span></span></div>' +
+          '<div class="fk-half fk-top fk-ftop"><span></span></div>' +
+          '<div class="fk-half fk-bot fk-fbot"><span></span></div>';
+        c._cur = null;
+        wrap.appendChild(c);
+        return c;
+      }
+      var c1 = card(), c2 = card();
+      var colon = document.createElement('div');
+      colon.className = 'fk-colon';
+      colon.textContent = ':';
+      wrap.appendChild(colon);
+      var c3 = card(), c4 = card();
+      tmwFlipCards = [c1, c2, c3, c4];
+      host.appendChild(wrap);
+    })();
+    function setFlipCard(card, v) {
+      if (card._cur === v) return;
+      var old = card._cur;
+      card._cur = v;
+      var staticTop = card.children[0], staticBot = card.children[1];
+      var flipTop = card.children[2], flipBot = card.children[3];
+      if (old === null) { // first paint: no animation
+        staticTop.firstChild.textContent = v;
+        staticBot.firstChild.textContent = v;
+        flipTop.firstChild.textContent = v;
+        flipBot.firstChild.textContent = v;
+        return;
+      }
+      staticBot.firstChild.textContent = v;
+      flipTop.firstChild.textContent = old;
+      flipBot.firstChild.textContent = v;
+      flipTop.style.transition = 'none';
+      flipTop.style.transform = 'rotateX(0deg)';
+      flipBot.style.transition = 'none';
+      flipBot.style.transform = 'rotateX(90deg)';
+      void card.offsetWidth; // flush before the flip transition arms
+      flipTop.style.transition = 'transform .26s cubic-bezier(.37,.01,.94,.35)';
+      flipBot.style.transition = 'transform .26s cubic-bezier(.15,.55,.6,1) .26s';
+      flipTop.style.transform = 'rotateX(-90deg)';
+      flipBot.style.transform = 'rotateX(0deg)';
+      clearTimeout(card._t1);
+      clearTimeout(card._t2);
+      card._t1 = setTimeout(function () { staticTop.firstChild.textContent = v; }, 265);
+      card._t2 = setTimeout(function () {
+        flipTop.style.transition = 'none';
+        flipTop.style.transform = 'rotateX(0deg)';
+        flipBot.style.transition = 'none';
+        flipBot.style.transform = 'rotateX(90deg)';
+      }, 540);
+    }
+    function tmwApplyStyle(style) {
+      var isFlip = style === 'flip';
+      document.getElementById('tmwAnalog').style.display = isFlip ? 'none' : '';
+      document.getElementById('tmwFlip').style.display = isFlip ? '' : 'none';
+      var btn = document.getElementById('tmwStyleBtn');
+      if (btn) btn.title = isFlip ? 'Switch to the analog clock' : 'Switch to the flip clock';
+    }
+    document.getElementById('tmwStyleBtn').addEventListener('click', function () {
+      var next = clockStyleCache === 'flip' ? 'analog' : 'flip';
+      clockStyleCache = next;
+      dbStoreSet('dbClockStyle', next); // the echo re-applies it everywhere
+      tmwApplyStyle(next);
+      tmwTick();
+    });
     // One hand-rotation helper for the widget clock: writes the CSS angle and
     // returns whether the jump was too big to animate (a hidden page resuming
     // must NOT sweep its second hand through every missed degree — it snaps).
@@ -1777,33 +2259,70 @@ function newTabPage() {
       }
       el.style.transform = 'rotate(' + deg + 'deg)';
     }
-    function tmwZoneList() {
-      try { var v = JSON.parse(localStorage.getItem('tmWorldZones') || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
-    }
+    // The world-clock list, cached the same way: the tick reads it every
+    // second and the old code re-parsed localStorage on EVERY tick.
+    var tmwZones = [];
+    document.addEventListener('dbstore', function (e) {
+      if (e.detail && e.detail.key === 'dbWorldZones') {
+        tmwZones = Array.isArray(e.detail.value) ? e.detail.value.filter(function (z) { return typeof z === 'string' && z; }) : [];
+      }
+    });
+    dbStoreGet('dbWorldZones', function (v) {
+      tmwZones = Array.isArray(v) ? v.filter(function (z) { return typeof z === 'string' && z; }) : [];
+      if (!v) {
+        // One-time upgrade from this page's own localStorage key.
+        try {
+          var legacy = JSON.parse(localStorage.getItem('tmWorldZones') || '[]');
+          if (Array.isArray(legacy) && legacy.length) {
+            tmwZones = legacy.filter(function (z) { return typeof z === 'string' && z; });
+            dbStoreSet('dbWorldZones', tmwZones);
+          }
+        } catch (e2) { /* nothing to migrate */ }
+      }
+      try { localStorage.removeItem('tmWorldZones'); } catch (e3) { /* cosmetic */ }
+    });
     function tmwZoneLabel(z) { return String(z).split('/').pop().replace(/_/g, ' '); }
     function tmwZoneTime(now, z) {
       try { return now.toLocaleTimeString('en-US', { timeZone: z, hour: 'numeric', minute: '2-digit' }); }
       catch (e) { return '--:--'; }
+    }
+    var tmwTimer = null;
+    function tmwStop() {
+      if (tmwTimer) { clearInterval(tmwTimer); tmwTimer = null; }
+    }
+    function tmwStart() {
+      tmwStop();
+      tmwTick();
+      tmwTimer = setInterval(tmwTick, 1000);
     }
     function tmwTick() {
       if (document.hidden) return;
       var card = document.getElementById('timeCard');
       if (!card || card.style.display === 'none') return; // removed from the board: no work
       var now = new Date();
-      var h = now.getHours() % 12, m = now.getMinutes(), s = now.getSeconds();
-      if (tmwHour) {
-        tmwTurnHand(tmwHour, (h + m / 60) * 30);
-        tmwTurnHand(tmwMin, (m + s / 60) * 6);
-        tmwTurnHand(tmwSec, s * 6);
+      var h12 = now.getHours() % 12 === 0 ? 12 : now.getHours() % 12;
+      var m = now.getMinutes(), s = now.getSeconds();
+      var ampm = now.getHours() < 12 ? 'AM' : 'PM';
+      if (clockStyleCache === 'analog') {
+        var h = now.getHours() % 12;
+        if (tmwHour) {
+          tmwTurnHand(tmwHour, (h + m / 60) * 30);
+          tmwTurnHand(tmwMin, (m + s / 60) * 6);
+          tmwTurnHand(tmwSec, s * 6);
+        }
+        document.getElementById('tmwTime').textContent = h12 + ':' + String(m).padStart(2, '0') + ' ' + ampm;
+      } else if (tmwFlipCards) {
+        var hh = String(h12).padStart(2, '0'), mm = String(m).padStart(2, '0');
+        setFlipCard(tmwFlipCards[0], hh[0]);
+        setFlipCard(tmwFlipCards[1], hh[1]);
+        setFlipCard(tmwFlipCards[2], mm[0]);
+        setFlipCard(tmwFlipCards[3], mm[1]);
+        document.getElementById('tmwSec').textContent = ':' + String(s).padStart(2, '0');
+        document.getElementById('tmwAmpm').textContent = ampm;
       }
-      var tEl = document.getElementById('tmwTime');
-      var hrs24 = now.getHours();
-      var hr12 = hrs24 % 12 === 0 ? 12 : hrs24 % 12;
-      var ampm = hrs24 < 12 ? 'AM' : 'PM';
-      tEl.textContent = hr12 + ':' + String(m).padStart(2, '0') + ' ' + ampm;
       document.getElementById('tmwDate').textContent = now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
       var rows = document.getElementById('tmwRows');
-      var zones = tmwZoneList();
+      var zones = tmwZones;
       if (!zones.length) {
         rows.innerHTML = '<div class="tmw-empty">World clocks you add in the <a href="daybreak://time">Time app</a> show up here.</div>';
         return;
@@ -1812,9 +2331,11 @@ function newTabPage() {
         return '<div class="tmw-zrow"><span>' + escapeHtml(tmwZoneLabel(z)) + '</span><b>' + escapeHtml(tmwZoneTime(now, z)) + '</b></div>';
       }).join('');
     }
-    setInterval(tmwTick, 1000);
-    document.addEventListener('visibilitychange', function () { if (!document.hidden) tmwTick(); });
-    tmwTick();
+    tmwApplyStyle(clockStyleCache);
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) tmwStop(); else tmwStart();
+    });
+    tmwStart();
 
     // ---- Vivaldi-style widget management ----
     // The dashboard is a widget board now. Each card is a widget the user
@@ -1825,8 +2346,8 @@ function newTabPage() {
     // localStorage as one ordered id list — hidden widgets keep their DOM
     // and state (display:none, never destroyed), so restoring one costs no
     // re-fetch of weather data or history and all the wiring survives.
-    var WIDGET_LABELS = { time: 'Time', weather: 'Weather', recent: 'Recently visited', notes: 'Recent notes', clip: 'Clipboard history', tiles: 'Frequently visited' };
-    var WIDGET_IDS = ['time', 'weather', 'recent', 'notes', 'clip', 'tiles'];
+    var WIDGET_LABELS = { time: 'Time', weather: 'Weather', recent: 'Recently visited', notes: 'Recent notes', tasks: 'Tasks', clip: 'Clipboard history', tiles: 'Frequently visited' };
+    var WIDGET_IDS = ['time', 'weather', 'recent', 'notes', 'tasks', 'clip', 'tiles'];
     var nbGrid = document.getElementById('nbGrid');
     var nbWidgetOrder = [];
     try {
@@ -4855,11 +5376,21 @@ function passwordsPage() {
     }
 
     // ---- live 2FA code (polls once a second while the detail shows the item) ----
+    // The tick also pauses while the page is HIDDEN: each poll is an IPC
+    // round trip into the main process, and a background Passwords tab used
+    // to keep that cadence up for a code nobody could read. Hiding stops
+    // the timer; coming back restarts it against the same item (totpItemId
+    // remembers what was showing), so the code is current again the moment
+    // the tab is on screen. The code element disappearing (navigating to
+    // another item) still stops the tick for good, exactly as before.
+    var totpItemId = null;
     function stopTotp() {
+      totpItemId = null;
       if (totpTimer) { clearInterval(totpTimer); totpTimer = null; }
     }
     function startTotp(id) {
       stopTotp();
+      totpItemId = id;
       var tick = function () {
         api.totpCode(id).then(function (res) {
           var codeEl = document.getElementById('totpValue');
@@ -4874,6 +5405,13 @@ function passwordsPage() {
       tick();
       totpTimer = setInterval(tick, 1000);
     }
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        if (totpTimer) { clearInterval(totpTimer); totpTimer = null; }
+      } else if (totpItemId !== null && !totpTimer) {
+        startTotp(totpItemId);
+      }
+    });
 
     // ---- generator ----
     function generatorControlsHtml() {
@@ -8780,7 +9318,22 @@ function calendarPage() {
       line.style.left = (colRect.left - scRect.left) + 'px';
       line.style.right = Math.max(0, scRect.right - colRect.right) + 'px';
     }
-    setInterval(function () { updateNowLine(); }, 60 * 1000);
+    // The now-line repaint owns a timer only while the page is visible —
+    // hidden, it stops entirely (a background Calendar tab used to wake
+    // every minute to redraw a line nobody could see).
+    var nowLineTimer = null;
+    function nowLineStart() {
+      if (nowLineTimer) return;
+      updateNowLine();
+      nowLineTimer = setInterval(updateNowLine, 60 * 1000);
+    }
+    function nowLineStop() {
+      if (nowLineTimer) { clearInterval(nowLineTimer); nowLineTimer = null; }
+    }
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) nowLineStop(); else nowLineStart();
+    });
+    nowLineStart();
 
     // ---- chip wiring (edit + month drag + right-click menu) ----
     var draggingEvent = null;
@@ -9190,24 +9743,29 @@ function weatherPage() {
   `;
 
   const script = `
-    // One configuration shared with the New Tab widget: the same localStorage
-    // keys hold the saved places, the picked one and the unit, so a city
-    // added here is already on the widget's list and vice versa.
+    // One configuration shared with the New Tab widget: the saved places, the
+    // picked one and the unit live in the MAIN process's shared store
+    // ('dbWeather', one atomic object) — daybreak:// pages are separate
+    // origins, so the old per-page localStorage keys could never carry a
+    // city added HERE over to the widget. Both views re-render from the
+    // store push, deduped by a signature of the loaded config so this
+    // page's own save echo never triggers a second fetch.
     var wx = { locs: [], cur: 0, unit: 'c' };
-    try {
-      wx.locs = JSON.parse(localStorage.getItem('nbWxLocs') || '[]');
-      wx.cur = parseInt(localStorage.getItem('nbWxCur') || '0', 10) || 0;
-      wx.unit = localStorage.getItem('nbWxUnit') === 'f' ? 'f' : 'c';
-      if (!Array.isArray(wx.locs)) wx.locs = [];
-    } catch (e) { wx.locs = []; }
-    if (wx.cur >= wx.locs.length) wx.cur = Math.max(0, wx.locs.length - 1);
+    var wxLoadedSig = '';
+    function wxApplyConf(c) {
+      if (!c || typeof c !== 'object') return;
+      wx.locs = Array.isArray(c.locs) ? c.locs : [];
+      wx.cur = parseInt(c.cur, 10) || 0;
+      if (wx.cur >= wx.locs.length) wx.cur = Math.max(0, wx.locs.length - 1);
+      wx.unit = c.unit === 'f' ? 'f' : 'c';
+    }
+    function wxSig() {
+      var p = wxCur();
+      return wx.unit + '|' + wx.cur + '|' + (p ? p.name + ',' + (Math.round(p.lat * 1000) / 1000) + ',' + (Math.round(p.lon * 1000) / 1000) : '-');
+    }
 
     function wxSave() {
-      try {
-        localStorage.setItem('nbWxLocs', JSON.stringify(wx.locs));
-        localStorage.setItem('nbWxCur', String(wx.cur));
-        localStorage.setItem('nbWxUnit', wx.unit);
-      } catch (e) { /* session-only then */ }
+      dbStoreSet('dbWeather', { locs: wx.locs, cur: wx.cur, unit: wx.unit });
     }
     function wxCur() { return wx.locs[wx.cur] || wx.locs[0] || null; }
 
@@ -9424,6 +9982,7 @@ function weatherPage() {
     function wxLoad() {
       var loc = wxCur();
       if (!loc) { wxDetect(false); return; }
+      wxLoadedSig = wxSig(); // dedupes the store echo against this very fetch
       wxClear();
       wxSkeleton();
       window.internalAPI.weatherCurrent(loc.lat, loc.lon, wx.unit).then(function (res) {
@@ -9585,8 +10144,41 @@ function weatherPage() {
       wxLoad();
     }, 10 * 60 * 1000);
 
-    if (!wxCur()) wxDetect(true);
-    else wxLoad();
+    // The New Tab widget (another document) changed the shared config — a
+    // place added there, a unit flip, a re-pick — lands here with the new
+    // value; the page re-renders its place list and re-fetches (skipped
+    // when the echo merely repeats what this page just loaded).
+    document.addEventListener('dbstore', function (e) {
+      if (!e.detail || e.detail.key !== 'dbWeather') return;
+      wxApplyConf(e.detail.value);
+      renderPlaces();
+      if (wxSig() !== wxLoadedSig) wxLoad();
+    });
+    dbStoreGet('dbWeather', function (v) {
+      if (v) wxApplyConf(v);
+      else {
+        // One-time upgrade: the per-page localStorage keys an older build
+        // used move into the shared store, so the New Tab widget sees them.
+        try {
+          var legacy = {
+            locs: JSON.parse(localStorage.getItem('nbWxLocs') || '[]'),
+            cur: parseInt(localStorage.getItem('nbWxCur') || '0', 10) || 0,
+            unit: localStorage.getItem('nbWxUnit') === 'f' ? 'f' : 'c'
+          };
+          if (Array.isArray(legacy.locs) && legacy.locs.length) { wxApplyConf(legacy); dbStoreSet('dbWeather', legacy); }
+        } catch (e2) { /* nothing to migrate */ }
+      }
+      try {
+        localStorage.removeItem('nbWxLocs');
+        localStorage.removeItem('nbWxCur');
+        localStorage.removeItem('nbWxUnit');
+      } catch (e3) { /* cosmetic */ }
+      // The initial fetch waits for the config on purpose: a first-run
+      // detection must never race the saved place list another page holds.
+      if (!wxCur()) wxDetect(true);
+      else if (wxSig() !== wxLoadedSig) wxLoad();
+      renderPlaces();
+    });
     renderPlaces();
   `;
 
@@ -9621,13 +10213,14 @@ ${script}</script>
 function timePage() {
   const style = `
     /* ---- hero clock ----
-       A glassy gradient panel, not a bare row: the analog face sits on a
-       soft radial wash with the digital readout beside it. The hands are
-       CSS-transformed SVG lines, so a transition glides them — the second
-       hand lands each second with a springy mechanical tick instead of
-       jumping (that was the whole "not smooth" complaint). */
+       A glassy gradient panel, not a bare row: the clock (analog dial or
+       flip board — the user picks, and the choice is shared with the New
+       Tab's Time widget) sits on a soft radial wash with the date and the
+       time-zone chip beside it. The analog hands are CSS-transformed SVG
+       groups, so a transition glides them — the second hand lands each
+       second with a springy mechanical tick instead of jumping. */
     .tm-hero {
-      display:flex; align-items:center; gap:30px; flex-wrap:wrap;
+      position:relative; display:flex; align-items:center; gap:30px; flex-wrap:wrap;
       margin:0 20px 16px; padding:22px 26px; border-radius:14px;
       border:1px solid var(--border);
       background:
@@ -9636,23 +10229,69 @@ function timePage() {
         var(--panel);
     }
     .tm-face { flex-shrink:0; }
-    .tm-face svg { width:172px; height:172px; display:block; }
+    .tm-face svg { width:184px; height:184px; display:block; }
     .tm-digital { min-width:0; }
-    .tm-time { font-size:54px; font-weight:250; letter-spacing:-.01em; color:var(--text); line-height:1.04; font-variant-numeric:tabular-nums; }
-    .tm-time .tm-sec { font-size:22px; font-weight:400; color:var(--text-dim); }
-    .tm-time .tm-ampm {
-      font-size:11px; font-weight:700; letter-spacing:.08em; color:var(--accent);
-      border:1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius:999px;
-      padding:2.5px 9px; margin-left:10px; vertical-align:6px; white-space:nowrap;
-    }
-    .tm-date { font-size:14px; color:var(--text); margin-top:10px; font-weight:600; }
+    .tm-date { font-size:14px; color:var(--text); margin-top:2px; font-weight:600; }
     .tm-zone {
-      display:inline-flex; align-items:center; gap:6px; margin-top:8px;
+      display:inline-flex; align-items:center; gap:6px; margin-top:10px;
       font-size:11px; color:var(--text-dim); background:var(--hover);
       border-radius:999px; padding:4px 11px; max-width:100%;
     }
     .tm-zone svg { width:11px; height:11px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; flex-shrink:0; }
     .tm-zone span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    /* ---- style switch (Analog / Flip) ----
+       A compact segmented pill in the hero's top-right corner. The choice
+       persists in localStorage and both the app and the home widget react
+       to it — here immediately, there through the storage event. */
+    .tm-styleseg {
+      position:absolute; top:14px; right:14px; display:flex; padding:2px; gap:2px;
+      background:var(--bg); border:1px solid var(--border); border-radius:999px;
+    }
+    .tm-segbtn {
+      border:none; background:transparent; color:var(--text-dim); cursor:pointer;
+      font-size:11.5px; font-weight:600; padding:4px 13px; border-radius:999px;
+      display:inline-flex; align-items:center; gap:5px;
+      transition:background-color .12s ease, color .12s ease;
+    }
+    .tm-segbtn svg { width:11px; height:11px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+    .tm-segbtn.active { background:var(--accent); color:#fff; }
+    .tm-segbtn:not(.active):hover { color:var(--text); background:var(--hover); }
+    /* ---- the flip clock (app scale) ----
+       Six cards — HH:MM:SS — split-flap style: each card's top half swings
+       down when its digit changes, over a card that reads as a physical
+       tile (gradient face, hairline seam, soft drop shadow). Seconds flip
+       every second; hour and minute flip when they change. */
+    .tm-flipwrap { display:flex; flex-direction:column; gap:10px; min-width:0; }
+    .tm-flipclock { display:flex; align-items:center; gap:7px; }
+    .fk { display:flex; align-items:center; gap:5px; flex-shrink:0; }
+    .fk-card {
+      position:relative; width:56px; height:80px; border-radius:9px; perspective:340px;
+      background:linear-gradient(180deg, color-mix(in srgb, var(--text) 9%, var(--panel)), color-mix(in srgb, var(--text) 3%, var(--panel)));
+      border:1px solid var(--border); box-shadow:0 2px 6px rgba(0,0,0,.14);
+      font-size:44px;
+    }
+    .fk-half { position:absolute; left:0; right:0; height:50%; overflow:hidden; }
+    .fk-half span {
+      position:absolute; left:0; right:0; height:200%; display:flex; align-items:center; justify-content:center;
+      font-weight:650; color:var(--text); font-variant-numeric:tabular-nums; letter-spacing:-.02em;
+      font-family:system-ui, -apple-system, 'Segoe UI', sans-serif;
+    }
+    .fk-top { top:0; border-radius:8px 8px 0 0; } .fk-top span { top:0; }
+    .fk-bot { bottom:0; border-radius:0 0 8px 8px; } .fk-bot span { bottom:0; }
+    .fk-top::after { content:''; position:absolute; left:0; right:0; bottom:0; height:1px; background:rgba(0,0,0,.30); }
+    body.dark .fk-top::after { background:rgba(0,0,0,.5); }
+    .fk-ftop, .fk-fbot { backface-visibility:hidden; }
+    .fk-ftop { z-index:2; transform-origin:50% 100%; }
+    .fk-fbot { z-index:2; transform-origin:50% 0%; }
+    .fk-colon { font-size:40px; font-weight:650; color:var(--text-dim); padding-bottom:4px; font-variant-numeric:tabular-nums; }
+    .fk-card, .fk-half span { line-height:1; }
+    .tm-flipmeta { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+    .tm-ampmchip {
+      font-size:10.5px; font-weight:700; letter-spacing:.08em; color:var(--accent);
+      border:1px solid color-mix(in srgb, var(--accent) 45%, transparent); border-radius:999px;
+      padding:2.5px 9px; white-space:nowrap;
+    }
+    .tm-flipdate { font-size:13px; color:var(--text); font-weight:600; }
     /* ---- world clocks ---- */
     .tm-addrow { display:flex; gap:8px; padding:0 20px 14px; flex-wrap:wrap; }
     .tm-addrow select, .tm-form select, .tm-form input[type="datetime-local"] {
@@ -9685,9 +10324,11 @@ function timePage() {
     }
     .tm-rbadge.due { color:var(--accent); border-color:var(--accent); }
     @media (max-width: 700px) {
-      .tm-face svg { width:132px; height:132px; }
-      .tm-time { font-size:40px; }
+      .tm-face svg { width:126px; height:126px; }
       .tm-hero { gap:20px; padding:18px; }
+      .fk-card { width:40px; height:58px; font-size:31px; }
+      .fk-card .fk-half span { font-size:31px; }
+      .fk-colon { font-size:28px; }
     }
   `;
 
@@ -9697,9 +10338,25 @@ function timePage() {
       <div class="p-head"><h2>Time</h2></div>
       <div class="p-lede">A clock for the desk and reminders that fire real system notifications &mdash; even when no Time page is open. Everything stays on this device.</div>
       <div class="tm-hero" id="tmHero">
+        <div class="tm-styleseg" role="group" aria-label="Clock style">
+          <button class="tm-segbtn active" id="tmSegAnalog" title="Use the analog dial">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></svg>
+            Analog
+          </button>
+          <button class="tm-segbtn" id="tmSegFlip" title="Use the flip clock">
+            <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M11 7.5h.01M7 16.5h.01M11 16.5h.01"/></svg>
+            Flip
+          </button>
+        </div>
         <div class="tm-face" id="tmFace" aria-hidden="true"></div>
+        <div class="tm-flipwrap" id="tmFlipWrap" style="display:none" aria-hidden="true">
+          <div class="tm-flipclock" id="tmFlipClock"></div>
+          <div class="tm-flipmeta">
+            <span class="tm-ampmchip" id="tmFlipAmpm">&mdash;</span>
+            <span class="tm-flipdate" id="tmFlipDate">&mdash;</span>
+          </div>
+        </div>
         <div class="tm-digital">
-          <div class="tm-time" id="tmTime">--:--</div>
           <div class="tm-date" id="tmDate">&mdash;</div>
           <div class="tm-zone"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/></svg><span id="tmZone"></span></div>
         </div>
@@ -9737,29 +10394,62 @@ function timePage() {
   `;
 
   const script = `
-    var ZONE_KEY = 'tmWorldZones';
     var editingId = null;
     var localZone;
     try { localZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch (e) { localZone = 'UTC'; }
 
     function zoneCity(z) { return String(z).split('/').pop().replace(/_/g, ' '); }
     function zoneRegion(z) { var p = String(z).split('/'); return p.length > 1 ? p[0].replace(/_/g, ' ') : ''; }
-    function loadZones() {
-      try { var v = JSON.parse(localStorage.getItem(ZONE_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch (e) { return []; }
-    }
+    // The world-clock list lives in the MAIN process's shared store —
+    // daybreak:// pages are separate origins, so this page's localStorage
+    // could never share it with the New Tab's Time widget (each kept its
+    // own copy — the sync bug). The store push re-renders both views no
+    // matter which side added or removed a city.
+    var zones = [];
+    document.addEventListener('dbstore', function (e) {
+      if (e.detail && e.detail.key === 'dbWorldZones') {
+        zones = Array.isArray(e.detail.value) ? e.detail.value.filter(function (z) { return typeof z === 'string' && z; }) : [];
+        renderWorld();
+      }
+    });
+    dbStoreGet('dbWorldZones', function (v) {
+      zones = Array.isArray(v) ? v.filter(function (z) { return typeof z === 'string' && z; }) : [];
+      if (!v) {
+        // One-time upgrade from this page's own localStorage key.
+        try {
+          var legacy = JSON.parse(localStorage.getItem('tmWorldZones') || '[]');
+          if (Array.isArray(legacy) && legacy.length) {
+            zones = legacy.filter(function (z) { return typeof z === 'string' && z; });
+            dbStoreSet('dbWorldZones', zones);
+          }
+        } catch (e2) { /* nothing to migrate */ }
+      }
+      try { localStorage.removeItem('tmWorldZones'); } catch (e3) { /* cosmetic */ }
+      renderWorld();
+    });
+    function loadZones() { return zones; }
     function saveZones(list) {
-      try { localStorage.setItem(ZONE_KEY, JSON.stringify(list)); } catch (e) { /* session-only then */ }
+      zones = Array.isArray(list) ? list : [];
+      dbStoreSet('dbWorldZones', zones);
     }
 
     // ---- hero clock (analog SVG built once, hands rotated per tick) ----
-    // The face is a real dial now: a soft filled ring, a hairline inner ring,
-    // sixty minute ticks with twelve heavier hour ticks over them, and the
-    // numerals 12 / 3 / 6 / 9. Hands rotate as CSS transforms (transform-box:
-    // view-box) so transitions glide them — the second hand lands each second
-    // with a springy mechanical tick, which is what makes the clock feel
-    // smooth instead of stepping.
+    // The face is a real instrument: a layered bezel (outer ring, inner
+    // shadow ring, raised face plate), a glass glint arc, sixty minute
+    // ticks with heavier hour ticks over them, numerals at the quarters,
+    // and hands built as GROUPS — a thin bright facet rides each hand's
+    // rotation, which is what reads as machined metal instead of a painted
+    // stick. Hands rotate as CSS transforms (transform-box: view-box) so
+    // transitions glide them — the second hand lands each second with a
+    // springy mechanical tick.
     var SVG_NS = 'http://www.w3.org/2000/svg';
     var hourHand, minHand, secHand;
+    // The clock style, cached: the tick reads it EVERY second, so the hot
+    // path must never touch storage — the value comes from the main
+    // process's shared store once and is then maintained by the push (the
+    // same channel the New Tab's Time widget listens on, which is what
+    // makes the switch apply to both views instantly).
+    var clockStyleCache = 'analog';
     // One rotation helper for every dial on the page (hero + world-clock
     // minis). Small deltas transition (the smooth sweep); a jump bigger than
     // 30° means the clock resynced (hidden page returned, hand crossed the
@@ -9781,73 +10471,170 @@ function timePage() {
       var NS = SVG_NS;
       var svg = document.createElementNS(NS, 'svg');
       svg.setAttribute('viewBox', '0 0 100 100');
-      var face = document.createElementNS(NS, 'circle');
-      face.setAttribute('cx', '50'); face.setAttribute('cy', '50'); face.setAttribute('r', '47');
-      face.setAttribute('fill', 'var(--hover)'); face.setAttribute('stroke', 'var(--border)'); face.setAttribute('stroke-width', '1.6');
-      svg.appendChild(face);
-      var inner = document.createElementNS(NS, 'circle');
-      inner.setAttribute('cx', '50'); inner.setAttribute('cy', '50'); inner.setAttribute('r', '39.5');
-      inner.setAttribute('fill', 'none'); inner.setAttribute('stroke', 'var(--border)'); inner.setAttribute('stroke-width', '0.7'); inner.setAttribute('opacity', '0.85');
-      svg.appendChild(inner);
-      var i, a, t;
+      function el(name, attrs, parent) {
+        var n = document.createElementNS(NS, name);
+        for (var k in attrs) n.setAttribute(k, attrs[k]);
+        (parent || svg).appendChild(n);
+        return n;
+      }
+      // Layered bezel for instrument depth: outer ring, a subtle inner
+      // shadow, and the raised face plate the ticks sit on.
+      el('circle', { cx: 50, cy: 50, r: 48, fill: 'var(--hover)', stroke: 'var(--border)', 'stroke-width': 1.5 });
+      el('circle', { cx: 50, cy: 50, r: 44.6, fill: 'none', stroke: 'color-mix(in srgb, var(--text) 12%, transparent)', 'stroke-width': 0.9 });
+      el('circle', { cx: 50, cy: 50, r: 43, fill: 'var(--panel)' });
+      // Glass glint across the top-left.
+      el('path', { d: 'M15.5 31 A 41 41 0 0 1 50 9', fill: 'none', stroke: 'rgba(255,255,255,.5)', 'stroke-width': 2.8, 'stroke-linecap': 'round', opacity: 0.4 });
+      var i, a, r1;
       for (i = 0; i < 60; i++) { // sixty minute ticks, whisper-light
         if (i % 5 === 0) continue; // hour ticks draw over them below
         a = i * 6 * Math.PI / 180;
-        t = document.createElementNS(NS, 'line');
-        t.setAttribute('x1', 50 + 43 * Math.sin(a)); t.setAttribute('y1', 50 - 43 * Math.cos(a));
-        t.setAttribute('x2', 50 + 45.5 * Math.sin(a)); t.setAttribute('y2', 50 - 45.5 * Math.cos(a));
-        t.setAttribute('stroke', 'var(--text-dim)'); t.setAttribute('stroke-width', '0.7'); t.setAttribute('opacity', '0.55');
-        t.setAttribute('stroke-linecap', 'round');
-        svg.appendChild(t);
+        el('line', { x1: 50 + 39.5 * Math.sin(a), y1: 50 - 39.5 * Math.cos(a), x2: 50 + 41.8 * Math.sin(a), y2: 50 - 41.8 * Math.cos(a), stroke: 'var(--text-dim)', 'stroke-width': 0.65, opacity: 0.5, 'stroke-linecap': 'round' });
       }
       for (i = 0; i < 12; i++) { // twelve hour ticks — quarters heaviest
-        var deg2 = i * 30, major = i % 3 === 0;
-        a = deg2 * Math.PI / 180;
-        var r1 = major ? 35.5 : 39.5;
-        t = document.createElementNS(NS, 'line');
-        t.setAttribute('x1', 50 + r1 * Math.sin(a)); t.setAttribute('y1', 50 - r1 * Math.cos(a));
-        t.setAttribute('x2', 50 + 45.5 * Math.sin(a)); t.setAttribute('y2', 50 - 45.5 * Math.cos(a));
-        t.setAttribute('stroke', major ? 'var(--text)' : 'var(--text-dim)');
-        t.setAttribute('stroke-width', major ? '2.6' : '1.8');
-        t.setAttribute('stroke-linecap', 'round');
-        svg.appendChild(t);
+        var major = i % 3 === 0;
+        a = i * 30 * Math.PI / 180;
+        r1 = major ? 33.5 : 37.8;
+        el('line', { x1: 50 + r1 * Math.sin(a), y1: 50 - r1 * Math.cos(a), x2: 50 + 41.8 * Math.sin(a), y2: 50 - 41.8 * Math.cos(a), stroke: major ? 'var(--text)' : 'var(--text-dim)', 'stroke-width': major ? 2.7 : 1.7, 'stroke-linecap': 'round' });
       }
-      [12, 3, 6, 9].forEach(function (n, idx) { // numerals at the quarters
+      // Numerals at the quarters (12 / 3 / 6 / 9) — the elegant shorthand
+      // real dress watches use instead of crowding all twelve.
+      [12, 3, 6, 9].forEach(function (n, idx) {
         var ang = idx * 90 * Math.PI / 180;
-        var tx = document.createElementNS(NS, 'text');
-        tx.setAttribute('x', 50 + 29 * Math.sin(ang)); tx.setAttribute('y', 50 - 29 * Math.cos(ang));
-        tx.setAttribute('text-anchor', 'middle'); tx.setAttribute('dominant-baseline', 'central');
-        tx.setAttribute('font-size', '9.5'); tx.setAttribute('font-weight', '700');
-        tx.setAttribute('fill', 'var(--text)'); tx.setAttribute('opacity', '0.9');
+        var tx = el('text', { x: 50 + 27.5 * Math.sin(ang), y: 50 - 27.5 * Math.cos(ang), 'text-anchor': 'middle', 'dominant-baseline': 'central', 'font-size': 9.5, 'font-weight': 700, fill: 'var(--text)', opacity: 0.92 });
         tx.textContent = n;
-        svg.appendChild(tx);
       });
-      function hand(len, tail, w, col) {
-        var l = document.createElementNS(NS, 'line');
-        l.setAttribute('x1', '50'); l.setAttribute('y1', 50 + tail);
-        l.setAttribute('x2', '50'); l.setAttribute('y2', 50 - len);
-        l.setAttribute('stroke', col); l.setAttribute('stroke-width', w);
-        l.setAttribute('stroke-linecap', 'round');
-        l.style.transformBox = 'view-box'; l.style.transformOrigin = '50px 50px';
-        svg.appendChild(l);
-        return l;
+      // Faceted hands: a group so the facet line shares the rotation.
+      function gHand(len, tail, wMain, wFacet) {
+        var g = document.createElementNS(NS, 'g');
+        g.style.transformBox = 'view-box';
+        g.style.transformOrigin = '50px 50px';
+        el('line', { x1: 50, y1: 50 + tail, x2: 50, y2: 50 - len, stroke: 'var(--text)', 'stroke-width': wMain, 'stroke-linecap': 'round' }, g);
+        el('line', { x1: 50 - wMain / 5, y1: 50 + tail * 0.4, x2: 50 - wMain / 5, y2: 50 - len + 2.5, stroke: 'var(--panel)', 'stroke-width': wFacet, 'stroke-linecap': 'round', opacity: 0.5 }, g);
+        svg.appendChild(g);
+        return g;
       }
-      hourHand = hand(21, 4.5, 5, 'var(--text)');
+      hourHand = gHand(24, 4.5, 5.6, 1.9);
       hourHand.style.transition = 'transform 1s linear';
-      minHand = hand(32, 5.5, 3.4, 'var(--text)');
+      minHand = gHand(36, 5.5, 3.7, 1.4);
       minHand.style.transition = 'transform 1s linear';
-      secHand = hand(35.5, 9, 1.5, 'var(--accent)');
-      secHand.style.transition = 'transform .5s cubic-bezier(.3, 1.9, .5, .9)';
-      var hub = document.createElementNS(NS, 'circle');
-      hub.setAttribute('cx', '50'); hub.setAttribute('cy', '50'); hub.setAttribute('r', '3.2');
-      hub.setAttribute('fill', 'var(--accent)');
-      svg.appendChild(hub);
-      var hubDot = document.createElementNS(NS, 'circle');
-      hubDot.setAttribute('cx', '50'); hubDot.setAttribute('cy', '50'); hubDot.setAttribute('r', '1.2');
-      hubDot.setAttribute('fill', 'var(--panel)');
-      svg.appendChild(hubDot);
+      // Second hand: hairline accent with a ringed counterweight tail.
+      var gsec = document.createElementNS(NS, 'g');
+      gsec.style.transformBox = 'view-box';
+      gsec.style.transformOrigin = '50px 50px';
+      el('line', { x1: 50, y1: 50 + 11, x2: 50, y2: 50 - 38.5, stroke: 'var(--accent)', 'stroke-width': 1.5, 'stroke-linecap': 'round' }, gsec);
+      el('circle', { cx: 50, cy: 50 + 11, r: 2.7, fill: 'var(--panel)', stroke: 'var(--accent)', 'stroke-width': 1.5 }, gsec);
+      gsec.style.transition = 'transform .5s cubic-bezier(.3, 1.9, .5, .9)';
+      svg.appendChild(gsec);
+      secHand = gsec;
+      el('circle', { cx: 50, cy: 50, r: 3.2, fill: 'var(--accent)' });
+      el('circle', { cx: 50, cy: 50, r: 1.2, fill: 'var(--panel)' });
       document.getElementById('tmFace').appendChild(svg);
     })();
+
+    // ---- the flip clock (app scale) ----
+    // Six split-flap cards — HH:MM:SS — each a physical-looking tile whose
+    // top half swings down when the digit changes. Same mechanics as the
+    // home widget's flip clock, sized up.
+    var flipCards = null; // [hh, hh, mm, mm, ss, ss]
+    (function buildFlipClock() {
+      var host = document.getElementById('tmFlipClock');
+      var wrap = document.createElement('div');
+      wrap.className = 'fk';
+      function card() {
+        var c = document.createElement('div');
+        c.className = 'fk-card';
+        c.innerHTML = '<div class="fk-half fk-top"><span></span></div>' +
+          '<div class="fk-half fk-bot"><span></span></div>' +
+          '<div class="fk-half fk-top fk-ftop"><span></span></div>' +
+          '<div class="fk-half fk-bot fk-fbot"><span></span></div>';
+        c._cur = null;
+        wrap.appendChild(c);
+        return c;
+      }
+      var c1 = card(), c2 = card();
+      var col1 = document.createElement('div');
+      col1.className = 'fk-colon'; col1.textContent = ':';
+      wrap.appendChild(col1);
+      var c3 = card(), c4 = card();
+      var col2 = document.createElement('div');
+      col2.className = 'fk-colon'; col2.textContent = ':';
+      wrap.appendChild(col2);
+      var c5 = card(), c6 = card();
+      flipCards = [c1, c2, c3, c4, c5, c6];
+      host.appendChild(wrap);
+    })();
+    function setFlipCard(card, v) {
+      if (card._cur === v) return;
+      var old = card._cur;
+      card._cur = v;
+      var staticTop = card.children[0], staticBot = card.children[1];
+      var flipTop = card.children[2], flipBot = card.children[3];
+      if (old === null) { // first paint: no animation
+        staticTop.firstChild.textContent = v;
+        staticBot.firstChild.textContent = v;
+        flipTop.firstChild.textContent = v;
+        flipBot.firstChild.textContent = v;
+        return;
+      }
+      staticBot.firstChild.textContent = v;
+      flipTop.firstChild.textContent = old;
+      flipBot.firstChild.textContent = v;
+      flipTop.style.transition = 'none';
+      flipTop.style.transform = 'rotateX(0deg)';
+      flipBot.style.transition = 'none';
+      flipBot.style.transform = 'rotateX(90deg)';
+      void card.offsetWidth; // flush before the flip transition arms
+      flipTop.style.transition = 'transform .26s cubic-bezier(.37,.01,.94,.35)';
+      flipBot.style.transition = 'transform .26s cubic-bezier(.15,.55,.6,1) .26s';
+      flipTop.style.transform = 'rotateX(-90deg)';
+      flipBot.style.transform = 'rotateX(0deg)';
+      clearTimeout(card._t1);
+      clearTimeout(card._t2);
+      card._t1 = setTimeout(function () { staticTop.firstChild.textContent = v; }, 265);
+      card._t2 = setTimeout(function () {
+        flipTop.style.transition = 'none';
+        flipTop.style.transform = 'rotateX(0deg)';
+        flipBot.style.transition = 'none';
+        flipBot.style.transform = 'rotateX(90deg)';
+      }, 540);
+    }
+    function applyHeroStyle(style) {
+      var isFlip = style === 'flip';
+      document.getElementById('tmFace').style.display = isFlip ? 'none' : '';
+      document.getElementById('tmFlipWrap').style.display = isFlip ? '' : 'none';
+      document.getElementById('tmSegAnalog').classList.toggle('active', !isFlip);
+      document.getElementById('tmSegFlip').classList.toggle('active', isFlip);
+    }
+    document.getElementById('tmSegAnalog').addEventListener('click', function () {
+      clockStyleCache = 'analog';
+      dbStoreSet('dbClockStyle', 'analog'); // the echo re-applies it everywhere
+      applyHeroStyle('analog');
+      tick();
+    });
+    document.getElementById('tmSegFlip').addEventListener('click', function () {
+      clockStyleCache = 'flip';
+      dbStoreSet('dbClockStyle', 'flip');
+      applyHeroStyle('flip');
+      tick();
+    });
+    // The home widget (another document) flipped the style — the main
+    // process pushes the new value here without a reload.
+    document.addEventListener('dbstore', function (e) {
+      if (e.detail && e.detail.key === 'dbClockStyle') {
+        clockStyleCache = e.detail.value === 'flip' ? 'flip' : 'analog';
+        applyHeroStyle(clockStyleCache);
+        tick();
+      }
+    });
+    dbStoreGet('dbClockStyle', function (v) {
+      if (v) clockStyleCache = v === 'flip' ? 'flip' : 'analog';
+      else {
+        // One-time upgrade from this page's own localStorage key.
+        try { var lv = localStorage.getItem('tmClockStyle'); if (lv === 'flip' || lv === 'analog') { clockStyleCache = lv; dbStoreSet('dbClockStyle', lv); } } catch (e) { /* cosmetic */ }
+      }
+      try { localStorage.removeItem('tmClockStyle'); } catch (e2) { /* cosmetic */ }
+      applyHeroStyle(clockStyleCache);
+    });
 
     function fmtZoneTime(d, tz, withSec) {
       try {
@@ -9928,25 +10715,48 @@ function timePage() {
     function tick() {
       if (document.hidden) return; // background tab: no work, no wake-ups
       var now = new Date();
-      var h = now.getHours() % 12, m = now.getMinutes(), s = now.getSeconds();
-      turnHand(hourHand, (h + m / 60) * 30);
-      turnHand(minHand, (m + s / 60) * 6);
-      turnHand(secHand, s * 6);
-      var tEl = document.getElementById('tmTime');
       var hrs24 = now.getHours();
       var ampm = hrs24 < 12 ? 'AM' : 'PM';
       var hr12 = hrs24 % 12 === 0 ? 12 : hrs24 % 12;
-      tEl.innerHTML = String(hr12).padStart(2, '0') + ':' + String(m).padStart(2, '0') +
-        '<span class="tm-sec">:' + String(s).padStart(2, '0') + '</span><span class="tm-ampm">' + ampm + '</span>';
+      var m = now.getMinutes(), s = now.getSeconds();
+      if (clockStyleCache === 'analog') {
+        var h = hrs24 % 12;
+        turnHand(hourHand, (h + m / 60) * 30);
+        turnHand(minHand, (m + s / 60) * 6);
+        turnHand(secHand, s * 6);
+      } else if (flipCards) {
+        var hh = String(hr12).padStart(2, '0'), mm = String(m).padStart(2, '0'), ss = String(s).padStart(2, '0');
+        setFlipCard(flipCards[0], hh[0]);
+        setFlipCard(flipCards[1], hh[1]);
+        setFlipCard(flipCards[2], mm[0]);
+        setFlipCard(flipCards[3], mm[1]);
+        setFlipCard(flipCards[4], ss[0]);
+        setFlipCard(flipCards[5], ss[1]);
+        document.getElementById('tmFlipAmpm').textContent = ampm;
+        document.getElementById('tmFlipDate').textContent = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+      }
       document.getElementById('tmDate').textContent = now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
       document.getElementById('tmZone').textContent = 'Your time zone: ' + localZone;
       renderWorldTimes(now);
     }
     // One cadence for everything visible: the hero, the world clocks and
-    // the reminder's relative labels all read off the same tick.
-    setInterval(tick, 1000);
-    document.addEventListener('visibilitychange', function () { if (!document.hidden) tick(); });
-    tick();
+    // the reminder's relative labels all read off the same tick. A hidden
+    // tab owns NO timer at all — the interval is cancelled on hide and
+    // rebuilt on show, so the page never wakes to no-op.
+    var tickTimer = null;
+    function tickStart() {
+      if (tickTimer) return;
+      tick();
+      tickTimer = setInterval(tick, 1000);
+    }
+    function tickStop() {
+      if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+    }
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) tickStop(); else tickStart();
+    });
+    applyHeroStyle(clockStyleCache);
+    tickStart();
 
     // ---- world clocks ----
     var COMMON_ZONES = [
@@ -10142,10 +10952,290 @@ function timePage() {
   return panelShell({ title: 'Time', active: 'apps', search: 'Search reminders', body: body, script: script });
 }
 
+// ---------------- tasks (daybreak://tasks, the Apps hub's planner) ----------------
+//
+// A local to-do list with the same care the Calendar and Reminders pages
+// get: quick add (with an optional due date), inline edit, complete /
+// reopen, filters for All / Today / Upcoming / Done, an open-vs-done
+// progress line, and Clear completed. The store is the shared localStorage
+// list the New Tab's Tasks widget renders too — a task added or checked on
+// the home screen appears here instantly through the storage event, and
+// the other way around. Everything stays on this device.
+function tasksPage() {
+  const style = `
+    .tk-toolbar { display:flex; gap:8px; padding:0 20px 14px; flex-wrap:wrap; align-items:center; }
+    .tk-toolbar input[type="text"] { flex:1; min-width:200px; }
+    .tk-toolbar input[type="date"] {
+      height:32px; padding:0 10px; border:1px solid var(--border); border-radius:8px;
+      background:var(--bg); color:var(--text); font-size:12.5px; outline:none;
+    }
+    .tk-toolbar input[type="date"]:focus { border-color:var(--accent); }
+    .tk-meta { display:flex; align-items:center; gap:10px; padding:0 20px 12px; flex-wrap:wrap; }
+    .tk-count { font-size:12px; color:var(--text-dim); }
+    .tk-count b { color:var(--text); font-weight:600; }
+    .tk-filters { display:flex; padding:2px; gap:2px; background:var(--hover); border-radius:999px; }
+    .tk-fbtn {
+      border:none; background:transparent; color:var(--text-dim); cursor:pointer;
+      font-size:11.5px; font-weight:600; padding:4px 12px; border-radius:999px;
+      transition:background-color .12s ease, color .12s ease;
+    }
+    .tk-fbtn.active { background:var(--accent); color:#fff; }
+    .tk-fbtn:not(.active):hover { color:var(--text); }
+    .tk-progress { flex:1; min-width:80px; max-width:220px; height:4px; border-radius:2px; background:var(--border); overflow:hidden; }
+    .tk-progress i { display:block; height:100%; background:var(--accent); border-radius:2px; transition:width .25s ease; }
+    .tk-list .p-row { align-items:center; }
+    .tk-row { transition:background-color .12s ease; }
+    .tk-row:hover { background:var(--hover); }
+    .tk-ttl { flex:1; min-width:0; }
+    .tk-name { font-size:13px; color:var(--text); font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .tk-row.done .tk-name { text-decoration:line-through; color:var(--text-dim); }
+    .tk-when { font-size:11px; color:var(--text-dim); margin-top:2px; }
+    .tk-when.over { color:var(--danger); font-weight:600; }
+    .tk-check {
+      width:17px; height:17px; border-radius:6px; border:1.5px solid var(--text-dim); flex-shrink:0;
+      cursor:pointer; display:flex; align-items:center; justify-content:center; padding:0;
+      background:transparent; transition:background-color .12s ease, border-color .12s ease;
+    }
+    .tk-row.done .tk-check { background:var(--accent); border-color:var(--accent); }
+    .tk-check svg { width:10px; height:10px; fill:none; stroke:#fff; stroke-width:2.6; stroke-linecap:round; stroke-linejoin:round; opacity:0; }
+    .tk-row.done .tk-check svg { opacity:1; }
+  `;
+  const body = `
+    <style>${style}</style>
+    <section class="p-card" data-filtergroup>
+      <div class="p-head">
+        <h2>Tasks</h2>
+        <div class="p-actions">
+          <button class="secondary danger-text" id="tkClearDone">Clear completed</button>
+        </div>
+      </div>
+      <div class="p-lede">A local to-do list. Open tasks show on the New Tab's Tasks widget too &mdash; add or check one in either place and the other keeps up. Everything stays on this device.</div>
+      <div class="tk-toolbar">
+        <input type="text" id="tkTitle" placeholder="Add a task&hellip;" aria-label="Task title">
+        <input type="date" id="tkDue" aria-label="Due date (optional)">
+        <button class="action" id="tkAdd">Add</button>
+        <button class="secondary" id="tkCancel" style="display:none">Cancel edit</button>
+      </div>
+      <div class="tk-meta">
+        <span class="tk-count" id="tkCount"></span>
+        <span class="tk-progress" id="tkProgWrap" style="display:none"><i id="tkProg"></i></span>
+        <span class="tk-filters" id="tkFilters">
+          <button class="tk-fbtn active" data-f="all">All</button>
+          <button class="tk-fbtn" data-f="today">Today</button>
+          <button class="tk-fbtn" data-f="upcoming">Upcoming</button>
+          <button class="tk-fbtn" data-f="done">Done</button>
+        </span>
+      </div>
+      <div class="tk-list" id="tkList"><div class="empty">Loading&hellip;</div></div>
+    </section>
+    <div class="empty pn-hide" id="pnNoResults">No matching tasks</div>
+  `;
+
+  const script = `
+    var tasks = [];
+    var filter = 'all';
+    var editingId = null;
+
+    // Writes go to the MAIN process's shared store: daybreak:// pages are
+    // separate origins, so this page's localStorage could never carry the
+    // list to the New Tab's Tasks widget (each page silently kept its own
+    // copy — the sync bug). Every save is echoed back to every open
+    // internal page with the new value attached, so both views render from
+    // one authoritative list.
+    function persist() {
+      dbStoreSet('dbTasks', tasks);
+      render();
+    }
+    function tid() { return 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+    function midnight(d) {
+      if (typeof d === 'number') d = new Date(d);
+      return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    }
+    function fmtDue(ts) {
+      var d = new Date(ts);
+      var mid = midnight(new Date());
+      if (ts < mid) return { label: 'Overdue \\u00b7 ' + d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }), over: true };
+      if (ts < mid + 86400000) return { label: 'Due today', over: false };
+      if (ts < mid + 2 * 86400000) return { label: 'Due tomorrow', over: false };
+      return { label: 'Due ' + d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }), over: false };
+    }
+    // Sort: open first (soonest due, newest created last), done below
+    // (most recently finished first).
+    function sortList(list) {
+      return list.slice().sort(function (a, b) {
+        if (!a.done !== !b.done) return a.done ? 1 : -1;
+        if (a.done) return (b.doneAt || 0) - (a.doneAt || 0);
+        var da = a.due || Infinity, db = b.due || Infinity;
+        if (da !== db) return da - db;
+        return (b.createdAt || 0) - (a.createdAt || 0);
+      });
+    }
+    function inFilter(t) {
+      if (filter === 'all') return true;
+      if (filter === 'done') return !!t.done;
+      if (t.done) return false;
+      if (filter === 'today') return !!t.due && t.due < midnight(new Date()) + 86400000;
+      if (filter === 'upcoming') return !!t.due && t.due >= midnight(new Date()) + 86400000;
+      return true;
+    }
+    function render() {
+      var el = document.getElementById('tkList');
+      var open = tasks.filter(function (t) { return !t.done; }).length;
+      var done = tasks.length - open;
+      var donePct = tasks.length ? Math.round(done * 100 / tasks.length) : 0;
+      document.getElementById('tkCount').innerHTML = '<b>' + open + '</b> open \\u00b7 ' + done + ' done';
+      document.getElementById('tkProgWrap').style.display = tasks.length ? '' : 'none';
+      document.getElementById('tkProg').style.width = donePct + '%';
+      var list = sortList(tasks.filter(inFilter));
+      if (!list.length) {
+        el.innerHTML = '<div class="empty">' +
+          (filter === 'done' ? 'No completed tasks yet.' : filter === 'today' ? 'Nothing due today.' : filter === 'upcoming' ? 'Nothing scheduled ahead.' : 'No tasks yet \\u2014 add one above.') +
+          '</div>';
+        panelFilter();
+        return;
+      }
+      el.innerHTML = list.map(function (t) {
+        var due = t.due ? fmtDue(t.due) : null;
+        return '<div class="p-row tk-row' + (t.done ? ' done' : '') + '" data-filter data-id="' + escapeHtml(t.id) + '">' +
+          '<button class="tk-check" data-chk="' + escapeHtml(t.id) + '" title="' + (t.done ? 'Reopen' : 'Mark done') + '">' +
+            '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>' +
+          '<div class="tk-ttl">' +
+            '<div class="tk-name">' + escapeHtml(t.title || 'Untitled task') + '</div>' +
+            (due ? '<div class="tk-when' + (due.over && !t.done ? ' over' : '') + '">' + escapeHtml(due.label) + '</div>' : '') +
+          '</div>' +
+          '<button class="icon-btn" data-edit="' + escapeHtml(t.id) + '">Edit</button>' +
+          '<button class="icon-btn" data-del="' + escapeHtml(t.id) + '">Remove</button>' +
+        '</div>';
+      }).join('');
+      el.querySelectorAll('button[data-chk]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var t = tasks.find(function (x) { return x.id === btn.getAttribute('data-chk'); });
+          if (!t) return;
+          t.done = !t.done;
+          if (t.done) t.doneAt = Date.now(); else delete t.doneAt;
+          persist();
+        });
+      });
+      el.querySelectorAll('button[data-del]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          tasks = tasks.filter(function (x) { return x.id !== btn.getAttribute('data-del'); });
+          if (editingId === btn.getAttribute('data-del')) stopEdit();
+          persist();
+        });
+      });
+      el.querySelectorAll('button[data-edit]').forEach(function (btn) {
+        btn.addEventListener('click', function () { startEdit(btn.getAttribute('data-edit')); });
+      });
+      panelFilter();
+    }
+    function stopEdit() {
+      editingId = null;
+      document.getElementById('tkAdd').textContent = 'Add';
+      document.getElementById('tkCancel').style.display = 'none';
+      document.getElementById('tkTitle').value = '';
+      document.getElementById('tkDue').value = '';
+    }
+    function startEdit(id) {
+      var t = tasks.find(function (x) { return x.id === id; });
+      if (!t) return;
+      editingId = id;
+      document.getElementById('tkTitle').value = t.title || '';
+      var pad = function (n) { return String(n).padStart(2, '0'); };
+      if (t.due) {
+        var d = new Date(t.due);
+        document.getElementById('tkDue').value = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+      } else {
+        document.getElementById('tkDue').value = '';
+      }
+      document.getElementById('tkAdd').textContent = 'Save';
+      document.getElementById('tkCancel').style.display = '';
+      document.getElementById('tkTitle').focus();
+    }
+    function addOrUpdate() {
+      var title = document.getElementById('tkTitle').value.trim();
+      if (!title) { showToast('Give the task a title first'); return; }
+      var dueVal = document.getElementById('tkDue').value;
+      // A due date without a time is read as local midnight of that day.
+      var due = dueVal ? new Date(dueVal + 'T00:00:00').getTime() : 0;
+      if (isNaN(due)) due = 0;
+      if (editingId) {
+        var t = tasks.find(function (x) { return x.id === editingId; });
+        if (t) { t.title = title.slice(0, 300); t.due = due; }
+        stopEdit();
+        persist();
+        showToast('Task updated');
+      } else {
+        tasks.unshift({ id: tid(), title: title.slice(0, 300), done: false, createdAt: Date.now(), due: due });
+        document.getElementById('tkTitle').value = '';
+        document.getElementById('tkDue').value = '';
+        persist();
+      }
+    }
+    document.getElementById('tkAdd').addEventListener('click', addOrUpdate);
+    document.getElementById('tkCancel').addEventListener('click', stopEdit);
+    document.getElementById('tkTitle').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); addOrUpdate(); }
+    });
+    document.getElementById('tkClearDone').addEventListener('click', function () {
+      var n = tasks.filter(function (t) { return t.done; }).length;
+      if (!n) { showToast('No completed tasks to clear'); return; }
+      tasks = tasks.filter(function (t) { return !t.done; });
+      persist();
+      showToast('Cleared ' + n + ' completed task' + (n === 1 ? '' : 's'));
+    });
+    document.querySelectorAll('.tk-fbtn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        filter = btn.getAttribute('data-f');
+        document.querySelectorAll('.tk-fbtn').forEach(function (b) { b.classList.toggle('active', b === btn); });
+        render();
+      });
+    });
+    // The New Tab widget (another document) changed the shared list — the
+    // main process pushes the new value here the moment it happens, and
+    // this page re-renders in place.
+    document.addEventListener('dbstore', function (e) {
+      if (e.detail && e.detail.key === 'dbTasks') {
+        tasks = Array.isArray(e.detail.value) ? e.detail.value : [];
+        render();
+      }
+    });
+    dbStoreGet('dbTasks', function (v) {
+      tasks = Array.isArray(v) ? v : [];
+      // One-time upgrade: tasks saved under THIS page's own localStorage by
+      // an older build move into the shared store (deduped by id — the New
+      // Tab widget runs the same migration on its side) and the legacy key
+      // drops.
+      if (!tasks.length) {
+        try {
+          var legacy = JSON.parse(localStorage.getItem('dbTasks') || '[]');
+          if (Array.isArray(legacy) && legacy.length) {
+            var seen = {};
+            tasks.forEach(function (t) { if (t && t.id) seen[t.id] = 1; });
+            legacy.forEach(function (t) { if (t && t.id && !seen[t.id]) { tasks.push(t); seen[t.id] = 1; } });
+            dbStoreSet('dbTasks', tasks);
+          }
+        } catch (e2) { /* nothing to migrate */ }
+      }
+      try { localStorage.removeItem('dbTasks'); } catch (e3) { /* cosmetic */ }
+      render();
+    });
+    render();
+  `;
+
+  return panelShell({ title: 'Tasks', active: 'apps', search: 'Search tasks', body: body, script: script });
+}
+
 // Small self-contained tools bundled into Daybreak, reachable from the new
 // tab page and the Apps hub. Add an entry here (and its route in main.js's
 // protocol.handle) for anything added later — nothing else needs to change.
 const APPS = [
+  {
+    id: 'tasks',
+    name: 'Tasks',
+    mark: '\u2713',
+    description: 'A local to-do list with due dates, filters and a progress line. Open tasks also show on the New Tab\u2019s Tasks widget. Everything stays on this device.',
+    url: 'daybreak://tasks'
+  },
   {
     id: 'notes',
     name: 'Notes',
@@ -10231,10 +11321,12 @@ function clipboardPage() {
       <div class="p-head">
         <h2>Clipboard history</h2>
         <div class="p-actions">
+          <button class="secondary" id="importBtn">Import</button>
+          <button class="secondary" id="exportBtn">Export</button>
           <button class="secondary danger-text" id="clearBtn">Clear all</button>
         </div>
       </div>
-      <div class="p-lede">Daybreak keeps the last 1,000 things you copy anywhere on this computer, from any app, for the whole time Daybreak is running. Click a row to copy it again. Copies made from the Passwords page are never recorded.</div>
+      <div class="p-lede">Daybreak keeps the last 1,000 things you copy anywhere on this computer, from any app, for the whole time Daybreak is running. Click a row to copy it again. Copies made from the Passwords page are never recorded. Export writes the history to a readable JSON file (a copy of it &mdash; the history itself stays), and Import merges a previously exported file back in, skipping copies already present.</div>
       <div id="list"><div class="empty">Loading&#8230;</div></div>
     </section>
     <div class="empty pn-hide" id="pnNoResults">No matching copies</div>
@@ -10292,6 +11384,33 @@ function clipboardPage() {
     document.getElementById('clearBtn').addEventListener('click', function () {
       if (all.length && !window.confirm('Clear the whole clipboard history? The clipboard itself keeps its current content.')) return;
       window.internalAPI.clearClipboard().then(function () { all = []; render(all); });
+    });
+    // ---- export / import ----
+    // Export saves the history as a readable JSON file (a COPY of it — the
+    // history stays). Because copied text can be sensitive (it can include
+    // anything copied anywhere on the computer), the page warns and asks
+    // before every export, the same courtesy the Passwords export shows.
+    // Import merges a file back in; the main process does the dedupe and
+    // reports what it added and skipped, and the page re-reads the list.
+    document.getElementById('exportBtn').addEventListener('click', function () {
+      if (all.length && !window.confirm('Export the clipboard history as a readable JSON file? The file will contain every recorded copy as plain text \u2014 anyone with the file can read them.')) return;
+      window.internalAPI.exportClipboard().then(function (res) {
+        if (!res) return;
+        if (res.ok) showToast('Exported ' + res.count + (res.count === 1 ? ' copy' : ' copies'));
+        else if (!res.canceled) showToast(res.error || 'The export could not be written');
+      });
+    });
+    document.getElementById('importBtn').addEventListener('click', function () {
+      window.internalAPI.importClipboard().then(function (res) {
+        if (!res) return;
+        if (res.ok) {
+          showToast('Imported ' + res.imported + (res.imported === 1 ? ' copy' : ' copies') +
+            (res.skipped ? ' \u00b7 ' + res.skipped + ' already present' : ''));
+          window.internalAPI.getClipboard().then(function (list) { all = list; render(all); });
+        } else if (!res.canceled) {
+          showToast(res.error || 'That file could not be imported');
+        }
+      });
     });
     onStoreSync('clipboard', function () {
       window.internalAPI.getClipboard().then(function (list) { all = list; render(all); });
@@ -10631,11 +11750,23 @@ function performancePage() {
         showToast("Could not save the setting");
       });
     });
-    refresh();
-    // A hidden Performance tab skips its tick entirely — the 2 s poll walks
-    // every renderer's CPU deltas in the main process, so an unnoticed
-    // Performance tab in the background was paying that cost forever.
-    setInterval(function () { if (document.hidden) return; refresh(); }, 2000);
+    // A hidden Performance tab owns NO timer at all — the 2 s poll walks
+    // every renderer's CPU deltas in the main process, so the interval is
+    // cancelled on hide and rebuilt on show (the same contract the clocks
+    // keep), not merely short-circuited: the page never wakes to no-op.
+    var metricsTimer = null;
+    function metricsStart() {
+      if (metricsTimer) return;
+      refresh();
+      metricsTimer = setInterval(refresh, 2000);
+    }
+    function metricsStop() {
+      if (metricsTimer) { clearInterval(metricsTimer); metricsTimer = null; }
+    }
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) metricsStop(); else metricsStart();
+    });
+    metricsStart();
   `;
   return `<!doctype html>
 <html>
@@ -10790,7 +11921,7 @@ function errorPage(params) {
   else if (rawCode && NET_ERROR_NAMES[rawCode]) codeLabel = 'net::' + NET_ERROR_NAMES[rawCode];
   else if (rawCode) codeLabel = 'net::ERR_UNKNOWN (' + rawCode + ')';
 
-  const secondaryBtn = 'padding:8px 16px;border:1px solid var(--border);border-radius:6px;background:transparent;color:var(--text);font-size:13px;cursor:pointer';
+  const secondaryBtn = 'display:inline-flex;align-items:center;height:34px;padding:0 18px;border:1px solid var(--border);border-radius:999px;background:transparent;color:var(--text);font-size:13px;font-weight:500;cursor:pointer';
 
   // "Go back" only renders when there is a real page to go back TO (it is
   // hidden on a first-load failure too). Certificate pages always keep
@@ -10803,28 +11934,45 @@ function errorPage(params) {
 
   const advHtml = isCert
     ? '<button id="advBtn" style="' + secondaryBtn + '">Details</button>' +
-      '<div id="advBox" hidden style="margin-top:24px;max-width:560px;text-align:left;border:1px solid var(--danger);border-radius:10px;padding:14px 16px;background:var(--panel)">' +
-        '<div style="font-size:12.5px;font-weight:600;margin-bottom:6px">This server could not prove it is ' + hostText + '.</div>' +
-        '<div style="font-size:11.5px;color:var(--text-dim);line-height:1.6">Its security certificate is not trusted. Proceeding exposes information you send to ' + hostText + ' to whoever controls the connection instead of the real site. The exception is kept in memory only and expires when Daybreak closes.</div>' +
-        '<button id="proceedBtn" class="action danger" style="margin-top:12px">Proceed to ' + hostText + ' (unsafe)</button>' +
+      '<div id="advBox" hidden style="margin-top:26px;max-width:640px;text-align:left;border:1px solid var(--danger);border-radius:10px;padding:16px 18px;background:var(--panel)">' +
+        '<div style="font-size:13px;font-weight:600;margin-bottom:8px">This server could not prove it is ' + hostText + '.</div>' +
+        '<div style="font-size:12px;color:var(--text-dim);line-height:1.7">Its security certificate is not trusted. Proceeding exposes information you send to ' + hostText + ' to whoever controls the connection instead of the real site. The exception is kept in memory only and expires when Daybreak closes.</div>' +
+        '<button id="proceedBtn" class="action danger" style="margin-top:14px">Proceed to ' + hostText + ' (unsafe)</button>' +
       '</div>'
     : '';
 
   const body = `
-    <section class="p-card" style="padding:0">
-      <div style="display:flex;flex-direction:column;align-items:center;text-align:center;padding:40px 24px 44px">
+    <div class="er-wrap">
+      <div class="er-col">
         ${errorIcon(kind)}
-        <h1 style="font-size:22px;font-weight:600;letter-spacing:-.01em;margin:22px 0 12px">${heading}</h1>
-        <p style="max-width:560px;font-size:13.5px;color:var(--text-dim);line-height:1.7;margin:0 0 10px">${desc}</p>
-        ${codeLabel ? '<div style="font-size:11px;color:var(--text-dim);font-family:ui-monospace,Consolas,Menlo,monospace">' + codeLabel + '</div>' : ''}
-        ${url ? '<div style="font-size:11px;color:var(--text-dim);font-family:ui-monospace,Consolas,Menlo,monospace;word-break:break-all;max-width:560px;margin-top:6px">' + escapeHtml(url) + '</div>' : ''}
-        <div style="display:flex;gap:10px;margin-top:28px;flex-wrap:wrap;justify-content:center">
-          <button id="retryBtn" class="action" data-url="${escapeHtml(url)}">Reload</button>
+        <h1 style="font-size:22px;font-weight:400;letter-spacing:0;margin:24px 0 14px;color:var(--text)">${heading}</h1>
+        <p style="max-width:620px;font-size:14px;color:var(--text-dim);line-height:1.75;margin:0">${desc}</p>
+        ${codeLabel ? '<div class="er-code">' + codeLabel + '</div>' : ''}
+        ${url ? '<div class="er-code" style="margin-top:6px">' + escapeHtml(url) + '</div>' : ''}
+        <div style="display:flex;gap:10px;margin-top:30px;flex-wrap:wrap">
+          <button id="retryBtn" class="er-primary" data-url="${escapeHtml(url)}">Reload</button>
           ${backBtnHtml}
           ${advHtml}
         </div>
       </div>
-    </section>
+    </div>
+  `;
+
+  const style = `
+    /* Chrome-shaped error page: a plain full-window background with ONE
+       centered, left-aligned content column — no sidebar, no search box,
+       no card chrome. The failure is the whole page. */
+    .er-wrap { min-height:100vh; display:flex; align-items:flex-start; justify-content:center; }
+    .er-col { max-width:620px; padding:0 24px; margin-top:13vh; }
+    .er-col svg { display:block; margin-left:-8px; }
+    .er-code { font-size:12px; color:var(--text-dim); font-family:ui-monospace,Consolas,Menlo,monospace; margin-top:12px; word-break:break-all; max-width:620px; line-height:1.6; }
+    button.er-primary { display:inline-flex; align-items:center; height:34px; padding:0 20px; border:none; border-radius:999px;
+                        background:var(--accent); color:#fff; font-size:13px; font-weight:500; cursor:pointer; }
+    button.er-primary:hover { filter:brightness(.94); }
+    button.er-secondary, #backBtn, #advBtn { display:inline-flex; align-items:center; height:34px; padding:0 18px;
+                        border:1px solid var(--border); border-radius:999px; background:transparent;
+                        color:var(--text); font-size:13px; font-weight:500; cursor:pointer; }
+    button.er-secondary:hover, #backBtn:hover, #advBtn:hover { background:var(--hover); }
   `;
 
   const script = `
@@ -10859,10 +12007,24 @@ function errorPage(params) {
       else if (e.key === 'Escape' && backBtn) { e.preventDefault(); goBack(); }
     });
   `;
-  // The error pages use the shared sidebar structure too (without the
-  // search box — there is nothing on an error page to filter), so a failed
-  // load always leaves the sidebar one click away.
-  return panelShell({ title: 'Error', active: '', body: body, script: script });
+  // Deliberately NOT panelShell: an error page is a full-window interlude,
+  // exactly like Chrome's. The shared sidebar (Settings / Bookmarks / …)
+  // would make a dead page look like a working one and gives the user
+  // nothing to act on — this shell is just the theme + the retry script.
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Error — Daybreak</title>
+<style>${BASE_STYLE}${style}</style>
+</head>
+<body>
+${body}
+<script>${SCRIPT_COMMON}
+${THEME_INIT}
+${script}</script>
+</body>
+</html>`;
 }
 
 // ---------------- split-screen divider (daybreak://split-divider) ----------
@@ -10893,16 +12055,23 @@ function splitDividerPage(theme) {
   #strip {
     position: absolute; top: 0; bottom: 0; left: 50%; width: 4px; transform: translateX(-2px);
     background: var(--line); border-radius: 2px; cursor: col-resize;
-    transition: background-color .12s ease, box-shadow .12s ease;
+    transition: background-color .12s ease, box-shadow .12s ease, width .12s ease;
   }
-  body.dragging #strip { background: var(--accent, #6f9ee8); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #6f9ee8) 35%, transparent); }
+  body.dragging #strip, body.expanded #strip { width: 6px; transform: translateX(-3px); }
+  body.dragging #strip, body.expanded #strip { background: var(--accent, #6f9ee8); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent, #6f9ee8) 35%, transparent); }
   #pill {
-    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
-    display: none; flex-direction: column; gap: 5px; padding: 5px;
+    position: absolute; top: 50%; left: 50%;
+    display: flex; flex-direction: column; gap: 5px; padding: 5px;
     background: var(--pill); border: 1px solid var(--pillb); border-radius: 999px;
     box-shadow: 0 4px 16px rgba(0,0,0,.28);
+    opacity: 0; pointer-events: none;
+    transform: translate(-50%, -50%) scale(.9);
+    transition: opacity .16s ease, transform .16s ease;
   }
-  body:hover #pill, body.dragging #pill { display: flex; }
+  body:hover #pill, body.dragging #pill, body.expanded #pill {
+    opacity: 1; pointer-events: auto;
+    transform: translate(-50%, -50%) scale(1);
+  }
   .pbtn {
     width: 26px; height: 26px; border: none; border-radius: 50%; background: transparent;
     color: var(--txt); cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0;
@@ -10986,4 +12155,4 @@ function splitDividerPage(theme) {
 </html>`;
 }
 
-module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, adblockPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, appsPage, performancePage, notesPage, calendarPage, weatherPage, timePage, splitDividerPage, errorPage, APPS };
+module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, adblockPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, appsPage, performancePage, notesPage, calendarPage, weatherPage, timePage, tasksPage, splitDividerPage, errorPage, APPS };

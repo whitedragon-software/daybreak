@@ -94,6 +94,22 @@ app.commandLine.appendSwitch('renderer-process-limit', String(RENDERER_PROC_LIMI
 // affected — this only ever touches hidden pages.
 app.commandLine.appendSwitch('enable-features', 'IntensiveWakeUpThrottling');
 
+// Chromium's own background network services, switched off wholesale.
+// Daybreak ships ZERO server-side features — no Safe Browsing, no
+// component updates it consumes, no translate, no autofill server — so
+// the periodic component-updater wake-ups, certificate-auxiliary fetches
+// and variation-header chatter are pure CPU/RAM/network cost with no
+// benefit. This is the same switch Chrome itself passes in its own test
+// and kiosk harnesses; page networking (the web the user browses) is not
+// touched, only Chromium's background maintenance traffic.
+app.commandLine.appendSwitch('disable-background-networking');
+app.commandLine.appendSwitch('disable-component-update');
+// Crash reporting machinery: Electron spins up a Crashpad handler process
+// (resident RAM + a fault-tolerant pipe) that Daybreak has no use for —
+// crashes are logged to the console like any other failure. One process
+// fewer, always.
+app.commandLine.appendSwitch('disable-breakpad');
+
 // Chromium features switched off to shave idle CPU and RAM. One COMBINED
 // switch — repeated appendSwitch calls with the same name overwrite each
 // other (the last one silently wins), so the platform-conditional entry
@@ -114,7 +130,11 @@ app.commandLine.appendSwitch('enable-features', 'IntensiveWakeUpThrottling');
 const _disableFeatures = [
   'Translate', 'TranslateUI', 'MediaRouter', 'BackForwardCache',
   'AutofillServerCommunication',
-  'OptimizationGuideModelDownloading', 'OptimizationHintsFetching', 'OptimizationTargeting'
+  'OptimizationGuideModelDownloading', 'OptimizationHintsFetching', 'OptimizationTargeting',
+  // NotificationTriggers — Chromium's service-worker-scheduled background
+  // notifications; Daybreak's reminders fire from the main process, so the
+  // whole trigger storage/wake machinery is dead weight.
+  'NotificationTriggers'
 ];
 // Windows-only renderer/compositor interaction flag (shipped by VS Code):
 // Chromium's native occlusion tracker can misjudge covered Electron
@@ -422,6 +442,15 @@ function broadcastStore(kind) {
     }
     for (const [, tab] of st.tabs) {
       if (!tab.view || tab.view.webContents.isDestroyed()) continue;
+      // Only our own pages listen ('store:changed' rides the internalAPI
+      // bridge, which exists solely on daybreak:// documents). Serializing
+      // the message into every open website was pure overhead — it crossed
+      // IPC for each navigation burst and was dropped on arrival — so the
+      // broadcast now reads each view's current URL (a cheap synchronous
+      // call) and spends the message only where a listener can exist.
+      let url = '';
+      try { url = tab.view.webContents.getURL(); } catch (e) { continue; }
+      if (!url.startsWith('daybreak:')) continue;
       try { tab.view.webContents.send('store:changed', kind); } catch (e) { /* never let a notice break a save */ }
     }
   }
@@ -437,6 +466,53 @@ function broadcastStoreDebounced(kind) {
     broadcastStore(kind);
   }, 200);
 }
+
+// ---------------- the shared page store (daybreak:// cross-page sync) ----------------
+//
+// daybreak:// pages are SEPARATE ORIGINS: the protocol is registered with
+// standard:true, so daybreak://newtab, daybreak://tasks, daybreak://time and
+// daybreak://weather each own an isolated localStorage — a key written on one
+// page never appears on another, and the storage event never fires across
+// them. That is exactly why the Tasks app and the New Tab's Tasks widget
+// stopped seeing each other's data. Any state two internal pages share — the
+// Tasks list, the clock style, the weather places, the world-clock zones —
+// therefore lives HERE, in the main process: one authoritative in-memory
+// object behind a debounced disk write, read and written through
+// internalAPI.sharedStoreGet / sharedStoreSet. Every write is pushed back out
+// to the open internal pages with the NEW VALUE attached, so a page
+// re-renders from the push alone (no re-read round-trip), and the sender
+// receives its own echo too — one render path for local and remote changes.
+let sharedStore = loadJSON('shared-store.json', {});
+if (!sharedStore || typeof sharedStore !== 'object' || Array.isArray(sharedStore)) sharedStore = {};
+function sharedStoreKeyOk(key) {
+  return typeof key === 'string' && key.length > 0 && key.length <= 120;
+}
+ipcMain.handle('sharedstore:get', (e, key) => {
+  if (!sharedStoreKeyOk(key)) return null;
+  return Object.prototype.hasOwnProperty.call(sharedStore, key) ? sharedStore[key] : null;
+});
+ipcMain.handle('sharedstore:set', (e, key, value) => {
+  if (!sharedStoreKeyOk(key)) return false;
+  sharedStore[key] = value;
+  saveJSONDebounced('shared-store.json', () => sharedStore);
+  // Fan the new value out: overlays (which host the widgets' page shells in
+  // some surfaces) and every tab currently showing one of our own pages —
+  // the same daybreak-only filter broadcastStore uses, so websites never
+  // receive the message at all.
+  for (const st of windows) {
+    if (overlayAlive(st)) {
+      try { st.overlay.webContents.send('dbstore:changed', { key, value }); } catch (err) { /* cosmetic */ }
+    }
+    for (const [, tab] of st.tabs) {
+      if (!tab.view || tab.view.webContents.isDestroyed()) continue;
+      let url = '';
+      try { url = tab.view.webContents.getURL(); } catch (err) { continue; }
+      if (!url.startsWith('daybreak:')) continue;
+      try { tab.view.webContents.send('dbstore:changed', { key, value }); } catch (err) { /* cosmetic */ }
+    }
+  }
+  return true;
+});
 
 // Bookmarks and their folders share one file. Older versions stored a bare
 // array of bookmarks — that shape still loads (no folders), while new saves
@@ -1167,6 +1243,11 @@ function enterSplit(st, aId, bId) {
   st.split = { a: aId, b: b ? bId : null, ratio: 0.5 };
   st.splitPicking = !b;
   if (b) {
+    // The second pane SLIDES IN instead of popping: the ratio starts wide
+    // (the left pane nearly full) and eases to 50/50 right after the first
+    // layout has both panes positioned. 260ms — long enough to read as a
+    // motion, short enough to never feel like a wait.
+    st.split.ratio = 0.94;
     ensureSplitDivider(st);
     // A collapsed group would hide one of the panes; both open up.
     for (const t of [a, b]) {
@@ -1188,6 +1269,7 @@ function enterSplit(st, aId, bId) {
   if (b) { b.lastActiveAt = Date.now(); b.everVisible = true; }
   st.activeId = aId; // the left pane starts focused
   layout(st);
+  if (b) animateSplitRatio(st, 0.5, 260); // the second pane glides in
   applyTabThrottle(st, aId, a);
   if (b) applyTabThrottle(st, bId, b);
   syncPwPrompt(st); // the save bar belongs to the focused pane
@@ -1210,10 +1292,14 @@ function swapSplitSides(st) {
   if (!st.split || !st.split.b) return;
   const { a, b, ratio } = st.split;
   // The ratio describes the LEFT pane's share; flipping the panes mirrors
-  // it so the user sees the same widths, just exchanged.
-  st.split = { a: b, b: a, ratio: Math.round((1 - ratio) * 1000) / 1000 };
+  // it so the user sees the same widths, just exchanged. The glide makes
+  // it read as one motion instead of a hard cut: contents swap at the
+  // current widths (so nothing teleports mid-swap) and the divider then
+  // eases across to the mirrored share, ending with both sides exchanged.
+  st.split = { a: b, b: a, ratio };
   layout(st);
   pushState(st);
+  animateSplitRatio(st, Math.round((1 - ratio) * 1000) / 1000, 280);
 }
 
 // Divider drag, rebuilt for smoothness. The strip view reports press and
@@ -1273,24 +1359,27 @@ function stopSplitDrag() {
   }
 }
 
-// Double-click / pill-button 50-50 reset, eased: the ratio glides to 0.5
-// over 200ms with an ease-out curve instead of snapping, so the panes
-// visibly settle. The tiny 16ms timer lives only for those 200ms.
+// Split EASING. Every programmatic ratio change glides instead of snapping:
+// entering a split slides the second pane in, swap mirrors across, and the
+// double-click 50-50 reset settles. One 16ms timer drives whichever glide
+// is live (at most one per process — a new glide cancels the previous) and
+// it lives only for the glide's duration.
 let splitAnimTimer = null;
 function cancelSplitAnimation() {
   if (splitAnimTimer) { clearInterval(splitAnimTimer); splitAnimTimer = null; }
 }
-function animateSplitReset(st) {
+function animateSplitRatio(st, target, dur) {
   if (!winAlive(st) || !st.split || !st.split.b) return;
   cancelSplitAnimation();
+  if (st.splitDragging) return; // a live drag owns the ratio; never fight it
   const from = st.split.ratio;
   const t0 = Date.now();
-  const DUR = 200;
+  const DUR = Math.max(1, dur || 220);
   splitAnimTimer = setInterval(() => {
     if (!winAlive(st) || !st.split || !st.split.b || st.splitDragging) { cancelSplitAnimation(); return; }
     const k = Math.min(1, (Date.now() - t0) / DUR);
-    const eased = 1 - Math.pow(1 - k, 3);
-    st.split.ratio = Math.round((from + (0.5 - from) * eased) * 1000) / 1000;
+    const eased = 1 - Math.pow(1 - k, 3); // ease-out cubic: fast start, soft settle
+    st.split.ratio = Math.round((from + (target - from) * eased) * 1000) / 1000;
     layout(st);
     if (k >= 1) cancelSplitAnimation();
   }, 16);
@@ -4195,6 +4284,12 @@ function handleDaybreakRequest(request) {
     // cached like the other internal pages: its HTML is pure, reminders
     // arrive over IPC after load.
     case 'time': return serveInternalPage('time', pages.timePage);
+    // The Tasks app (also listed in the Apps hub) — a local to-do list whose
+    // open items also render on the New Tab's Tasks widget through the
+    // shared page store ('dbTasks' — see the sharedstore handlers above).
+    // Cached like the other internal pages: its HTML is pure, the task list
+    // is held by the main process and pushed to every open page on change.
+    case 'tasks': return serveInternalPage('tasks', pages.tasksPage);
     // The Notes app's single renderer bundle (KaTeX + marked + GitHub's README
     // stylesheets in one file — see VENDOR_ROOT above).
     case 'vendor': return serveVendorAsset(request);
@@ -4263,7 +4358,8 @@ app.whenReady().then(async () => {
       ['notes', pages.notesPage],
       ['calendar', pages.calendarPage],
       ['weather', pages.weatherPage],
-      ['time', pages.timePage]
+      ['time', pages.timePage],
+      ['tasks', pages.tasksPage]
     ]) serveInternalPage(key, build);
   }, 0);
 
@@ -4607,7 +4703,7 @@ ipcMain.on('split:dragMove', (e, x) => {
 ipcMain.on('split:dragEnd', () => stopSplitDrag());
 ipcMain.on('split:reset', (e) => {
   const st = stateFromEvent(e);
-  if (st && st.split && st.split.b) animateSplitReset(st); // eased, not snapped
+  if (st && st.split && st.split.b) animateSplitRatio(st, 0.5, 220); // eased, not snapped
 });
 ipcMain.on('split:swap', (e) => { const st = stateFromEvent(e); if (st) swapSplitSides(st); });
 ipcMain.on('split:exit', (e) => {
@@ -7480,6 +7576,8 @@ const CLIPBOARD_ACTIVE_MS = 12000;    // a change keeps the fast cadence alive t
 const CLIPBOARD_IDLE_MS = 1600;       // relaxed cadence once the clipboard has gone quiet
 const CLIPBOARD_DEEP_IDLE_MS = 4000;  // near-sleep cadence after a long quiet stretch
 const CLIPBOARD_DEEP_IDLE_AFTER_MS = 5 * 60 * 1000; // quiet this long before the deep cadence
+const CLIPBOARD_ULTRA_IDLE_MS = 10000;              // hibernation cadence after half an hour of quiet
+const CLIPBOARD_ULTRA_IDLE_AFTER_MS = 30 * 60 * 1000; // quiet this long before the hibernation cadence
 const CLIPBOARD_SUPPRESS_MS = 2500;   // suppression window after the app's own writes
 
 let clipboardHistory = (() => {
@@ -7516,17 +7614,20 @@ function saveClipboard() {
 // are ACTIVELY changing (any change within the last CLIPBOARD_ACTIVE_MS)
 // it samples every CLIPBOARD_POLL_MS — that burst window is what protects
 // quick successive copies from collapsing. After it goes quiet the cadence
-// relaxes to CLIPBOARD_IDLE_MS, and after five quiet minutes it drops to
-// CLIPBOARD_DEEP_IDLE_MS — an overnight session wakes the process ~8x less
-// often without giving up the burst protection, because ANY recorded change
-// snaps the cadence straight back to the fast tier. With no window open at
-// all the poll pauses entirely. The history itself is unchanged — the same
-// system clipboard is watched while Daybreak runs.
+// relaxes to CLIPBOARD_IDLE_MS, after five quiet minutes it drops to
+// CLIPBOARD_DEEP_IDLE_MS, and after half an hour of quiet it hibernates at
+// CLIPBOARD_ULTRA_IDLE_MS — an overnight session wakes the process ~20x
+// less often than the old fixed cadence would (10 s vs 500 ms) without
+// giving up the burst protection, because ANY recorded change snaps the
+// cadence straight back to the fast tier. With no window open at all the
+// poll pauses entirely. The history itself is unchanged — the same system
+// clipboard is watched while Daybreak runs.
 let clipboardPollBusy = false;
 let clipboardLastChangeAt = 0;
 function clipboardCadence() {
   const quietFor = Date.now() - clipboardLastChangeAt;
   if (quietFor <= CLIPBOARD_ACTIVE_MS) return CLIPBOARD_POLL_MS;
+  if (quietFor > CLIPBOARD_ULTRA_IDLE_AFTER_MS) return CLIPBOARD_ULTRA_IDLE_MS;
   if (quietFor > CLIPBOARD_DEEP_IDLE_AFTER_MS) return CLIPBOARD_DEEP_IDLE_MS;
   return CLIPBOARD_IDLE_MS;
 }
@@ -7581,6 +7682,92 @@ ipcMain.handle('clipboard:clear', () => {
   clipboardHistory = [];
   saveClipboard();
   return clipboardHistory;
+});
+
+// Clipboard history export/import (daybreak://clipboard). The export is a
+// versioned, readable JSON document of the recorded copies — the same
+// document shape the bookmarks / history / calendar exports use, so one
+// mental model covers all of them. Copies are potentially sensitive text
+// (they can include anything copied anywhere), so the FILE is written
+// plaintext (an export the user cannot read back is useless) and the page
+// warns and asks before every export. Ids never leave the device — import
+// regenerates them.
+ipcMain.handle('clipboard:export', async (e) => {
+  let docs = '';
+  try { docs = app.getPath('documents'); } catch (err) { /* dialog picks its own default */ }
+  const { canceled, filePath } = await dialog.showSaveDialog(dialogParentFor(e.sender), {
+    title: 'Export clipboard history',
+    defaultPath: path.join(docs, 'daybreak-clipboard-' + dateStamp() + '.json'),
+    filters: [{ name: 'JSON', extensions: ['json'] }]
+  });
+  if (canceled || !filePath) return { ok: false, canceled: true };
+  try {
+    const payload = {
+      app: 'daybreak',
+      kind: 'clipboard',
+      version: EXPORT_VERSION,
+      exportedAt: new Date().toISOString(),
+      count: clipboardHistory.length,
+      items: clipboardHistory.map((it) => ({ text: it.text, timestamp: it.timestamp }))
+    };
+    fs.writeFileSync(filePath, JSON.stringify(payload, null, 2));
+    return { ok: true, path: filePath, count: payload.items.length };
+  } catch (err) {
+    return { ok: false, error: 'Could not write the file: ' + ((err && err.message) || 'unknown error') };
+  }
+});
+
+ipcMain.handle('clipboard:import', async (e) => {
+  let docs = '';
+  try { docs = app.getPath('documents'); } catch (err) { /* dialog picks its own default */ }
+  const { canceled, filePaths } = await dialog.showOpenDialog(dialogParentFor(e.sender), {
+    title: 'Import clipboard history',
+    defaultPath: docs,
+    filters: [{ name: 'JSON', extensions: ['json'] }],
+    properties: ['openFile']
+  });
+  if (canceled || !filePaths || !filePaths[0]) return { ok: false, canceled: true };
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(filePaths[0], 'utf8'));
+  } catch (err) {
+    return { ok: false, error: 'That file could not be read as JSON.' };
+  }
+  // The rows live in parsed.items; a bare array (a hand-made file) is
+  // accepted too, the way the other imports are.
+  const rawItems = parsed && Array.isArray(parsed.items) ? parsed.items
+    : (Array.isArray(parsed) ? parsed : null);
+  if (!rawItems) return { ok: false, error: 'No items array found in that file.' };
+  // Merge, never overwrite: rows dedupe by text + timestamp (the same pair
+  // the capture path keeps distinct — re-importing the same file, or a file
+  // exported from this very history, therefore adds nothing), and a valid
+  // row keeps its ORIGINAL capture time so the merged list reads in true
+  // chronological order. Imported text is re-clamped to the per-entry cap
+  // and the merged list back to CLIPBOARD_MAX — a huge file cannot blow up
+  // the store that the live poll keeps bounded.
+  const seen = new Set(clipboardHistory.map((it) => it.text + '\u0000' + it.timestamp));
+  let imported = 0;
+  let skipped = 0;
+  const additions = [];
+  for (const raw of rawItems) {
+    if (imported >= IMPORT_MAX_ITEMS) { skipped += rawItems.length - imported - skipped; break; }
+    const text = raw && typeof raw.text === 'string' ? raw.text.slice(0, CLIPBOARD_TEXT_MAX) : '';
+    if (!text.trim()) { skipped++; continue; }
+    let timestamp = Number(raw && raw.timestamp);
+    if (!Number.isFinite(timestamp) || timestamp <= 0) timestamp = Date.now();
+    const key = text + '\u0000' + timestamp;
+    if (seen.has(key)) { skipped++; continue; }
+    seen.add(key);
+    additions.push({ id: randomUUID(), text, timestamp: Math.round(timestamp) });
+    imported++;
+  }
+  if (additions.length) {
+    clipboardHistory = clipboardHistory.concat(additions)
+      .sort((a, b) => b.timestamp - a.timestamp)
+      .slice(0, CLIPBOARD_MAX);
+    saveClipboard();
+  }
+  return { ok: true, imported, skipped, total: clipboardHistory.length };
 });
 
 // ---------------- time: reminders (daybreak://time) ----------------
