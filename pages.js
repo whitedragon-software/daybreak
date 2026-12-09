@@ -647,12 +647,14 @@ function newTabPage() {
       /* The column count steps down EARLY — 3-up only above 1080px, 2-up
          above 720px — so a narrowing window drops a column while the cards
          are still comfortable instead of squeezing three into cramped
-         strips. The 18px gutter (was 12) is the space BETWEEN the cards:
-         the last round left neighbors nearly touching, which read as one
-         crowded slab — a full gutter-plus keeps every card clearly its own
-         object at every width, and since the gap feeds the row height too,
-         rows breathe just as well. */
-      .nb-grid { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:18px; }
+         strips. The 28px gutter (was 18, before that 12) is the space
+         BETWEEN the cards: each round of "the widgets sit too close
+         together" raised it, and this round raised it again because even
+         the 18px gutter still read as neighbors nearly touching on the
+         three-across rows — a full two-hands gutter keeps every card
+         clearly its own object at every width, and since the gap feeds the
+         row height too, rows breathe just as well. */
+      .nb-grid { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:28px; }
       .nb-card.nb-half { grid-column:span 1; }
       .nb-card.nb-full { grid-column:1 / -1; }
       @media (max-width: 1080px) {
@@ -2323,7 +2325,10 @@ function newTabPage() {
       document.getElementById('tmwDate').textContent = now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
       var rows = document.getElementById('tmwRows');
       var zones = tmwZones;
-      if (!zones.length) {
+      // A zone read can land while this function's var is still hoisting
+      // (the store echo is synchronous under some tooling) — empty list, no
+      // crash.
+      if (!zones || !zones.length) {
         rows.innerHTML = '<div class="tmw-empty">World clocks you add in the <a href="daybreak://time">Time app</a> show up here.</div>';
         return;
       }
@@ -3999,6 +4004,23 @@ function settingsPage() {
 
 function downloadsPage() {
   const body = `
+    <style>
+      /* The Download settings section: the panel shell ships no switch and
+         no select chrome of its own, so this page carries the few pieces it
+         needs (page-scoped, same visual language as the Settings page). */
+      .dl-switch { position: relative; display: inline-block; width: 38px; height: 20px; flex-shrink: 0; }
+      .dl-switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+      .dl-switch .track { position: absolute; inset: 0; background: var(--border); border-radius: 10px; transition: background .15s ease; }
+      .dl-switch .track::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--card); transition: transform .15s ease; }
+      .dl-switch input:checked + .track { background: var(--accent); }
+      .dl-switch input:checked + .track::after { transform: translateX(18px); }
+      .dl-switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .p-ctl select { font-family: inherit; font-size: 12.5px; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; outline: none; cursor: pointer; }
+      .p-ctl select:disabled { opacity: .45; cursor: default; }
+      .p-ctl button.secondary { font-size: 12px; padding: 5px 10px; }
+      .p-row.dl-off { opacity: .55; }
+      .dl-errline { color: var(--danger); font-size: 11.5px; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    </style>
     <section class="p-card" data-filtergroup>
       <div class="p-head">
         <h2>Downloads</h2>
@@ -4007,6 +4029,92 @@ function downloadsPage() {
       <div id="list"><div class="empty">Loading…</div></div>
     </section>
     <div class="empty pn-hide" id="pnNoResults">No matching downloads</div>
+    <section class="p-card" id="dlSettingsCard">
+      <div class="p-head">
+        <h2>Download settings</h2>
+      </div>
+      <div class="p-row">
+        <div class="p-main">
+          <div class="p-title">Turbo downloads</div>
+          <div class="p-sub">Large files are fetched as several parallel connections when the server supports it. Small files, throttled servers and anything unusual automatically fall back to the standard download.</div>
+        </div>
+        <div class="p-ctl"><label class="dl-switch"><input type="checkbox" id="dlAccel" aria-label="Turbo downloads"><span class="track"></span></label></div>
+      </div>
+      <div class="p-row" data-turbo-dep>
+        <div class="p-main">
+          <div class="p-title">Parallel connections per download</div>
+          <div class="p-sub">How many connections one download may split into — more connections usually mean more of your bandwidth on busy servers. Once a piece finishes, the biggest remaining piece is split again on a fresh connection, so finished connections never sit idle</div>
+        </div>
+        <div class="p-ctl">
+          <select id="dlConn" aria-label="Parallel connections">
+            <option value="1">1 connection</option>
+            <option value="2">2 connections</option>
+            <option value="4">4 connections</option>
+            <option value="6">6 connections</option>
+            <option value="8">8 connections</option>
+            <option value="12">12 connections</option>
+            <option value="16">16 connections</option>
+            <option value="24">24 connections</option>
+            <option value="32">32 connections</option>
+          </select>
+        </div>
+      </div>
+      <div class="p-row" data-turbo-dep>
+        <div class="p-main">
+          <div class="p-title">Split files larger than</div>
+          <div class="p-sub">Files below this size use a single connection — splitting tiny files costs more than it saves</div>
+        </div>
+        <div class="p-ctl">
+          <select id="dlSplit" aria-label="Split threshold">
+            <option value="1">1 MB</option>
+            <option value="2">2 MB</option>
+            <option value="5">5 MB</option>
+            <option value="10">10 MB</option>
+            <option value="20">20 MB</option>
+          </select>
+        </div>
+      </div>
+      <div class="p-row" data-turbo-dep>
+        <div class="p-main">
+          <div class="p-title">Auto-retry attempts</div>
+          <div class="p-sub">Every connection and the download itself retry this many times with backoff, and the whole download keeps auto-resuming on a growing delay — a dropped network heals itself, the partial file is never lost, and only a truly stubborn download settles as Failed with a Resume button</div>
+        </div>
+        <div class="p-ctl">
+          <select id="dlRetry" aria-label="Auto-retry attempts">
+            <option value="3">3 attempts</option>
+            <option value="8">8 attempts</option>
+            <option value="16">16 attempts</option>
+            <option value="30">30 attempts</option>
+          </select>
+        </div>
+      </div>
+      <div class="p-row" data-turbo-dep>
+        <div class="p-main">
+          <div class="p-title">Speed limit</div>
+          <div class="p-sub">A cap for one download's total speed across all of its connections — leave it unlimited for full speed</div>
+        </div>
+        <div class="p-ctl">
+          <select id="dlCap" aria-label="Speed limit">
+            <option value="0">Unlimited</option>
+            <option value="512">512 KB/s</option>
+            <option value="1024">1 MB/s</option>
+            <option value="2048">2 MB/s</option>
+            <option value="5120">5 MB/s</option>
+            <option value="10240">10 MB/s</option>
+          </select>
+        </div>
+      </div>
+      <div class="p-row">
+        <div class="p-main">
+          <div class="p-title">Location</div>
+          <div class="p-sub" id="dlFolderPath">Each download is saved here automatically — no save dialog, duplicate names get " (1)" appended</div>
+        </div>
+        <div class="p-ctl">
+          <button class="secondary" id="dlFolderChange">Change…</button>
+          <button class="secondary" id="dlFolderReset" title="Use the system's Downloads folder again">Use default</button>
+        </div>
+      </div>
+    </section>
   `;
   const script = `
     function fmt(n) {
@@ -4015,19 +4123,53 @@ function downloadsPage() {
       while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
       return n.toFixed(i === 0 ? 0 : 1) + ' ' + units[i];
     }
+    function etaTxt(sec) {
+      if (!isFinite(sec) || sec <= 0) return '';
+      if (sec < 60) return Math.ceil(sec) + 's left';
+      var m = Math.floor(sec / 60);
+      if (m < 60) return m + 'm ' + Math.round(sec % 60) + 's left';
+      return Math.floor(m / 60) + 'h ' + (m % 60) + 'm left';
+    }
     function row(d) {
-      var pct = d.total ? Math.round((d.received / d.total) * 100) : 0;
-      var size = d.total ? (fmt(d.received) + ' of ' + fmt(d.total)) : fmt(d.received);
-      var status = d.state === 'completed' ? 'Completed' : d.state === 'cancelled' ? 'Cancelled' : d.state === 'interrupted' ? 'Failed' : (pct + '%');
-      var actions = d.state === 'completed'
-        ? '<button class="icon-btn" data-open="' + escapeHtml(d.id) + '">Open</button>' +
-          '<button class="icon-btn" data-inapp="' + escapeHtml(d.id) + '">Open in Daybreak</button>' +
-          '<button class="icon-btn" data-show="' + escapeHtml(d.id) + '">Show in folder</button>'
-        : '';
+      var pct = d.total > 0 ? Math.min(100, Math.round((d.received / d.total) * 100)) : 0;
+      var size = d.total > 0 ? (fmt(d.received) + ' of ' + fmt(d.total)) : fmt(d.received);
+      var id = escapeHtml(d.id);
+      var err = (d.state === 'interrupted' && d.error) ? '<div class="dl-errline">' + escapeHtml(d.error) + '</div>' : '';
+      var bar = '';
+      var status;
+      var line;
+      if (d.state === 'completed') {
+        status = 'Completed';
+        line = fmt(d.total > 0 ? d.total : d.received);
+      } else if (d.state === 'cancelled') {
+        status = 'Cancelled';
+        line = '';
+      } else if (d.state === 'interrupted') {
+        status = 'Failed';
+        line = size;
+      } else {
+        status = pct + '%' + (d.speed > 0 ? ' · ' + fmt(d.speed) + '/s' : '') +
+          (d.connections > 1 ? ' · ' + d.connections + ' connections' : (d.connections === 1 ? ' · 1 connection' : ''));
+        var eta = (d.speed > 0 && d.total > 0) ? ' — ' + etaTxt((d.total - d.received) / d.speed) : '';
+        line = size + eta;
+        bar = '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div>';
+      }
+      var actions = '';
+      if (d.state === 'completed') {
+        actions = '<button class="icon-btn" data-open="' + id + '">Open</button>' +
+          '<button class="icon-btn" data-inapp="' + id + '">Open in Daybreak</button>' +
+          '<button class="icon-btn" data-show="' + id + '">Show in folder</button>';
+      } else if (d.state === 'progressing') {
+        actions = '<button class="icon-btn" data-cancel="' + id + '">Cancel</button>';
+      } else if (d.state === 'interrupted' && d.resumable) {
+        actions = '<button class="icon-btn" data-resume="' + id + '">Resume</button>' +
+          (d.savePath ? '<button class="icon-btn" data-show="' + id + '">Show partial</button>' : '');
+      }
       // filename/url come from the remote server (Content-Disposition, the
       // download URL) — page-controlled, so escaped.
       return '<div class="p-row" data-filter><div class="p-main"><div class="p-title">' + escapeHtml(d.filename) + '</div><div class="p-sub">' + escapeHtml(d.url) + '</div>' +
-        (d.state === 'progressing' ? '<div style="font-size:11px;color:var(--text-dim);margin-top:2px">' + size + '</div><div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div>' : '<div style="font-size:11px;color:var(--text-dim);margin-top:2px">' + fmt(d.received) + '</div>') +
+        (line ? '<div style="font-size:11px;color:var(--text-dim);margin-top:2px">' + line + '</div>' : '') +
+        err + bar +
         '</div><span class="p-meta">' + status + '</span>' + actions + '</div>';
     }
     function render(list) {
@@ -4045,6 +4187,12 @@ function downloadsPage() {
         el.querySelectorAll('[data-show]').forEach(function (b) {
           b.addEventListener('click', function () { window.internalAPI.showDownloadInFolder(b.getAttribute('data-show')); });
         });
+        el.querySelectorAll('[data-cancel]').forEach(function (b) {
+          b.addEventListener('click', function () { window.internalAPI.cancelDownload(b.getAttribute('data-cancel')); });
+        });
+        el.querySelectorAll('[data-resume]').forEach(function (b) {
+          b.addEventListener('click', function () { window.internalAPI.resumeDownload(b.getAttribute('data-resume')); });
+        });
       }
       panelFilter();
     }
@@ -4053,7 +4201,7 @@ function downloadsPage() {
       window.internalAPI.getDownloads().then(function (list) {
         render(list);
         var anyActive = list.some(function (d) { return d.state === 'progressing'; });
-        if (anyActive && !timer) timer = setInterval(refresh, 800);
+        if (anyActive && !timer) timer = setInterval(refresh, 500);
         if (!anyActive && timer) { clearInterval(timer); timer = null; }
       });
     }
@@ -4064,6 +4212,67 @@ function downloadsPage() {
     // Auto-sync: a download started, progressed or finished anywhere shows
     // up here immediately (progress polling keeps running on top of it).
     onStoreSync('downloads', refresh);
+
+    // ---- Download settings ----
+    // Every value lives in the shared settings store, so the engine in the
+    // main process reads the live numbers for the next download and the
+    // Settings page's own Download section stays in sync for free.
+    function paint(s) {
+      if (!s) return;
+      var accel = s.downloadAccelerator !== false;
+      var accelEl = document.getElementById('dlAccel');
+      if (accelEl) accelEl.checked = accel;
+      var connEl = document.getElementById('dlConn');
+      var splitEl = document.getElementById('dlSplit');
+      var retryEl = document.getElementById('dlRetry');
+      var capEl = document.getElementById('dlCap');
+      var pick = function (el, v) {
+        if (!el || !el.options) return;
+        for (var i = 0; i < el.options.length; i++) {
+          if (el.options[i].value === String(v)) { el.value = String(v); return; }
+        }
+      };
+      pick(connEl, s.downloadConnections || 16);
+      pick(splitEl, s.downloadSplitThreshold || 1);
+      pick(retryEl, s.downloadRetries || 8);
+      pick(capEl, s.downloadSpeedCap || 0);
+      [connEl, splitEl, retryEl, capEl].forEach(function (el) { if (el) el.disabled = !accel; });
+      document.querySelectorAll('[data-turbo-dep]').forEach(function (r) { r.classList.toggle('dl-off', !accel); });
+    }
+    function save(patch) {
+      window.internalAPI.setSettings(patch).then(paint);
+    }
+    window.internalAPI.getSettings().then(paint);
+    onStoreSync('settings', function () { window.internalAPI.getSettings().then(paint); });
+    document.getElementById('dlAccel').addEventListener('change', function () {
+      save({ downloadAccelerator: this.checked });
+    });
+    document.getElementById('dlConn').addEventListener('change', function () {
+      save({ downloadConnections: parseInt(this.value, 10) || 16 });
+    });
+    document.getElementById('dlSplit').addEventListener('change', function () {
+      save({ downloadSplitThreshold: parseInt(this.value, 10) || 1 });
+    });
+    document.getElementById('dlRetry').addEventListener('change', function () {
+      save({ downloadRetries: parseInt(this.value, 10) || 8 });
+    });
+    document.getElementById('dlCap').addEventListener('change', function () {
+      save({ downloadSpeedCap: parseInt(this.value, 10) || 0 });
+    });
+    var folderEl = document.getElementById('dlFolderPath');
+    function paintFolder(res) {
+      if (!folderEl || !res) return;
+      folderEl.textContent = res.isDefault
+        ? "Saved into the system's Downloads folder — " + res.effective
+        : "Each download is saved here automatically — " + res.effective;
+    }
+    window.internalAPI.getDownloadFolder().then(paintFolder);
+    document.getElementById('dlFolderChange').addEventListener('click', function () {
+      window.internalAPI.chooseDownloadFolder().then(function (res) { if (res && res.ok) paintFolder({ effective: res.effective, isDefault: false }); });
+    });
+    document.getElementById('dlFolderReset').addEventListener('click', function () {
+      window.internalAPI.resetDownloadFolder().then(function (res) { if (res && res.ok) paintFolder({ effective: res.effective, isDefault: true }); });
+    });
   `;
   return panelShell({ title: 'Downloads', active: 'downloads', search: 'Search downloads', body: body, script: script });
 }

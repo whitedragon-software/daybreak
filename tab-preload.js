@@ -610,6 +610,11 @@ if (window.location.protocol === 'daybreak:') {
     openDownloadInDaybreak: (id) => ipcRenderer.invoke('downloads:openInDaybreak', id),
     showDownloadInFolder: (id) => ipcRenderer.invoke('downloads:showInFolder', id),
     clearDownloads: () => ipcRenderer.invoke('downloads:clear'),
+    // Stop a running download (the main process cleans up the partial bytes
+    // and its sidecar) and continue an interrupted one from where its bytes
+    // stand — the Download settings section on the same page tunes how.
+    cancelDownload: (id) => ipcRenderer.invoke('downloads:cancel', id),
+    resumeDownload: (id) => ipcRenderer.invoke('downloads:resume', id),
     // The download folder (Settings → Downloads → Location). choose opens
     // the native directory picker in the main process; the page only ever
     // sees the folder path for display.

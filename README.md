@@ -13,8 +13,10 @@ about) served from a genuine registered `daybreak://` protocol, and private
 
 - `package.json` — app manifest, start script, Electron dependency
 - `main.js` — main process: window and tab lifecycle (including tab
-  groups), layout, ad blocker, downloads, bookmarks/history/settings
-  persistence, JSON export/import for bookmarks, history and passwords,
+  groups), layout, ad blocker, downloads (with the turbo segmented
+  multi-connection download engine and its probe, resume and sidecar
+  bookkeeping), bookmarks/history/settings persistence, JSON export/import
+  for bookmarks, history and passwords,
   the password manager, store-change broadcasts that keep the open
   internal pages in sync, the shared page store (cross-page state —
   the Tasks list, the clock style, the weather places, the world-clock
@@ -1545,7 +1547,8 @@ numbers are claimed here; measure on your own hardware.
 
 The download button sits in the toolbar's first slot right of the address
 bar and opens the downloads tray: the newest downloads newest-first with
-live progress bars on the running ones, plus three actions — **Show all**
+live progress, speed and ETA on the running ones (plus a × quick-cancel),
+plus three actions — **Show all**
 (the Downloads page), **Clear list**, and the folder picker. The button
 carries a count badge while downloads are running, and the tray is fed by
 the same store broadcasts as the Downloads page, so a download started in
@@ -1561,6 +1564,12 @@ Downloads page alike:
   viewer, so a download can be inspected without leaving the browser.
 - **Show in folder** — the OS file manager reveals the file with it
   selected.
+
+A running download offers **Cancel** — its partial bytes and any sidecar
+file are cleaned up, so Cancel means gone. An interrupted download offers
+**Resume** (and **Show partial**) when its bytes survived; Resume
+continues from exactly where the bytes stand — see the turbo section
+below.
 
 Where downloads land is a setting: **Settings → Downloads → Location**
 opens the native directory picker (the tray's folder button opens the same
@@ -1579,6 +1588,52 @@ global folder, rules are keyed by the site's origin (a site and its www
 twin share one folder), and a rule whose folder vanished from disk falls
 back like any other missing folder. Rules can be changed or removed per
 site, and a change made in one window appears in the others immediately.
+
+### Turbo downloads: speed, stability, and the Download settings section
+
+From 1.5.0 the download path has a fast lane. When a download starts, a
+ranged probe asks the server for its first two bytes; if the answer proves
+byte ranges work (HTTP 206) and a plain GET with the tab's own cookies
+returns the file, the engine takes over and fetches the file as up to
+sixteen parallel connections writing into one file — the aria2/IDM shape
+of an accelerated download, which is what makes big files come down
+several times faster on busy servers and long routes. Anything the probe
+doesn't fully trust — small files, `blob:`/`data:` saves, POST-only
+endpoints, auth quirks, servers that force compression — never touches
+the engine and keeps the standard Electron path untouched, so unusual
+downloads can never break. Stability rides on top of speed:
+
+- **Retries and a stall watchdog** — every connection carries its own
+  retry budget with backoff, and a connection silent for 15 seconds is
+  dropped and re-requested from its own offset instead of blocking the
+  file forever. If-Range (ETag, else Last-Modified) rides on every ranged
+  request, so a file that changed on the server mid-download is detected
+  instead of being spliced together from two versions.
+- **Resume everywhere** — an interrupted download keeps its partial bytes
+  plus a sidecar file (`<savePath>.daybreak-dl.json`) describing every
+  segment; resume continues from exactly those bytes, automatically with
+  a budget or from the Resume button, including after an app restart.
+  Failed rows offer Resume and Show partial; running rows offer Cancel.
+- **Verified completion** — a download only reads "Completed" after its
+  byte count matches the server's Content-Length; a truncated file can
+  never masquerade as finished.
+- **Native-path resilience** — downloads that stay native (small files,
+  no-range servers) get the same auto-resume instrumentation, so a
+  network hiccup heals itself instead of surfacing "Failed".
+
+The **Download settings section** on the Downloads page
+(`daybreak://downloads`) holds the whole configuration where downloads
+live: the Turbo master switch, the parallel connections per download
+(1–16), the split threshold (files below 1/2/5/10/20 MB use one
+connection — splitting tiny files costs more than it saves), the
+auto-retry attempts (3/8/16/30), the speed limit (Unlimited up to
+10 MB/s — a cap over one download's connections combined, applied with a
+smooth token bucket rather than abrupt drops), and the save Location
+(Change… / Use default). Every value reads live from the settings store —
+a change applies to the next download without a restart — and the
+dependent rows dim while Turbo is off. Running rows on the page and in
+the tray show percentage, a smoothed bytes/s speed, the active connection
+count and an ETA.
 
 ### Ad blocking
 
@@ -1830,6 +1885,10 @@ main.js
 │                             folders and the vault accent included),
 │                             passwords.json
 │                             (folders + encrypted items),
+│                             plus each interrupted turbo download's
+│                             sidecar (<savePath>.daybreak-dl.json, next
+│                             to the partial file — the segment table
+│                             resume restores from),
 │                             permissions.json (site permission defaults
 │                             and per-site rules), site-themes.json
 │                             (per-site website theme), site-images.json

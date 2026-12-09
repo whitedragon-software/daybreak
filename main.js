@@ -5,6 +5,31 @@ const { pathToFileURL } = require('url');
 const { randomUUID, createHmac, randomInt } = require('crypto');
 const pages = require('./pages.js');
 
+// ---- main-process crash guard -------------------------------------------------
+// An uncaught exception in the main process used to pop the OS-level "A
+// JavaScript error occurred in the main process" dialog and kill the whole
+// browser — every running download with it. A single handler bug (one API
+// call that doesn't exist, e.g. DownloadItem#getReferrer, which crashed real
+// installs the instant a download started) must never take the app down, so
+// uncaught exceptions and rejected promises are logged — to the console and
+// to daybreak-error.log next to the profile — and the process keeps running.
+// Logging is capped at three entries per unique message per run, so a
+// repeating fault can't spam the dialog-free console or fill the disk.
+const mainErrorSeen = new Map();
+function logMainError(kind, err) {
+  const msg = String((err && (err.stack || err.message)) || err || 'unknown');
+  try { console.error('[Daybreak] ' + kind + ':', msg); } catch (e) { /* console may not exist yet */ }
+  try {
+    const seen = mainErrorSeen.get(msg) || 0;
+    if (seen >= 3) return;
+    mainErrorSeen.set(msg, seen + 1);
+    fs.appendFile(path.join(app.getPath('userData'), 'daybreak-error.log'),
+      new Date().toISOString() + ' [' + kind + '] ' + msg + '\n', () => {});
+  } catch (e) { /* getPath can fail ultra-early — the console already has it */ }
+}
+process.on('uncaughtException', (err) => logMainError('uncaughtException', err));
+process.on('unhandledRejection', (err) => logMainError('unhandledRejection', err));
+
 // A fully self-contained static page (its own theme system, its own
 // localStorage-backed persistence) — unlike the other internal pages, it
 // doesn't need generating per request. It's also by far the largest asset
@@ -547,6 +572,19 @@ function validFolderId(folderId) {
 }
 let history = loadJSON('history.json', []);
 let downloads = loadJSON('downloads.json', []);
+// A download that was mid-flight when the app last quit can never pick its
+// in-memory engine back up, so a leftover "progressing" row would sit there
+// lying forever. Mark those interrupted at startup: the row reads Failed
+// (with a Resume button when a partial file survived — the Resume handler
+// in the downloads IPC section validates what is actually resumable).
+for (const d of downloads) {
+  if (d && d.state === 'progressing') {
+    d.state = 'interrupted';
+    d.speed = 0;
+    d.error = d.error || 'Daybreak closed while this download was running.';
+    d.resumable = !!d.savePath;
+  }
+}
 // Memory Saver now defaults ON: an idle background tab holds a whole
 // renderer process (~100 MB baseline each) hostage for as long as the tab
 // exists, which is exactly the RAM cost users feel but can't see in the
@@ -564,7 +602,15 @@ let settings = Object.assign(
   // login form while the fields are still empty (see autoFillForTab). Both
   // switches must be on: savePasswords gates capturing/prompting, this one
   // gates the silent fill.
-  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 1024, frozenTabCap: 12, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [] },
+  // Download acceleration defaults (the "Download settings" section on the
+  // Downloads page, daybreak://downloads). downloadAccelerator is the Turbo
+  // master switch; downloadConnections is how many parallel range requests
+  // one download may use; downloadSplitThreshold (MB) is the minimum file
+  // size below which splitting is pointless and one connection is used;
+  // downloadRetries is the auto-retry budget per connection / per download;
+  // downloadSpeedCap (KB/s, 0 = unlimited) throttles all of one download's
+  // connections together.
+  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 1024, frozenTabCap: 12, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [], downloadAccelerator: true, downloadConnections: 16, downloadSplitThreshold: 1, downloadRetries: 8, downloadSpeedCap: 0 },
   loadJSON('settings.json', {})
 );
 
@@ -4142,44 +4188,918 @@ function downloadFolderFor(url) {
   return '';
 }
 
-function setupDownloadsFor(ses, priv) {
-  ses.on('will-download', (_event, item) => {
-    const id = randomUUID();
-    const entry = {
-      id,
-      filename: item.getFilename(),
-      url: item.getURL(),
-      total: item.getTotalBytes(),
-      received: 0,
-      state: 'progressing',
-      savePath: null,
-      timestamp: Date.now(),
-      priv: !!priv
+// ---------------- Turbo downloads: the segmented multi-connection engine ----------------
+//
+// Electron's built-in download path is a single connection: one TCP stream
+// per file, capped by that stream's window no matter how fat the pipe is.
+// The engine below takes over eligible HTTP(S) downloads and fetches them
+// as N parallel ranged requests (the aria2/IDM shape of an accelerated
+// download), with the stability work layered on top:
+//
+//   * a fast ranged PROBE decides everything: only when the server supports
+//     byte ranges AND a plain GET with the tab's own session cookies already
+//     returned file bytes does the engine take over. POST-only endpoints,
+//     auth quirks, forced-compression servers and HTML error pages never
+//     reach the engine — they fall back to Electron's native path untouched;
+//   * every connection carries its own retry budget with backoff and a
+//     15-second stall watchdog (a hung socket is dropped and re-requested
+//     from its own offset instead of blocking the file forever), and sends
+//     If-Range so a file that changed mid-download is detected instead of
+//     being spliced together from two different versions;
+//   * an interrupted download keeps its partial bytes plus a sidecar file
+//     (<savePath>.daybreak-dl.json) describing every segment; resume
+//     (automatic, with a budget, and via the Resume button) continues from
+//     exactly there — including across an app restart;
+//   * completion is verified against the server's Content-Length before an
+//     entry is allowed to read "Completed", so a truncated file can never
+//     masquerade as a finished one.
+//
+// Connection count, split threshold, retry budget and speed cap are read
+// live from settings (the Downloads page's Download settings section), so
+// a change applies to the next download without a restart. Small files
+// (below the split threshold), non-http(s) URLs and anything the probe
+// doesn't fully trust keep using the native path, which gets its own
+// auto-resume instrumentation below — the two paths write the same entry
+// fields, so the UI is identical for both.
+
+const fsp = fs.promises;
+const DL_FLUSH_BYTES = 256 * 1024;   // buffered bytes before one positional write
+const DL_STALL_MS = 15 * 1000;       // connection silent this long → drop and re-request
+const DL_TICK_MS = 500;              // progress / speed accounting cadence
+const DL_CARVE_MIN = 2 * 1024 * 1024; // dynamic splitting: a piece must keep ≥ this many bytes when carved in half
+// Live controllers keyed by download entry id: the turbo engine's
+// cancel/resume, the native controller's auto-resume bookkeeping, and the
+// paused native item while the probe is deciding.
+const dlControllers = new Map();
+// Re-issued native downloads ("Retry" on an entry whose engine is long
+// gone — e.g. after an app restart): url → entry, so the fresh
+// will-download item is attached to the SAME history entry instead of
+// adding a confusing near-duplicate row.
+const dlReissue = new Map();
+
+function dlCfg() {
+  const clamp = (raw, lo, hi, fb) => {
+    const n = Number(raw);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, Math.round(n))) : fb;
+  };
+  return {
+    accel: settings.downloadAccelerator !== false,
+    connections: clamp(settings.downloadConnections, 1, 32, 16),
+    splitMB: clamp(settings.downloadSplitThreshold, 1, 512, 1),
+    retries: clamp(settings.downloadRetries, 1, 30, 8),
+    capKBps: clamp(settings.downloadSpeedCap, 0, 1048576, 0)
+  };
+}
+
+// The ranged probe: a GET asking for the first two bytes of the file. A
+// 206 answer with a parseable Content-Range proves both things the engine
+// needs — byte ranges work, and a plain GET with the session's cookies
+// returns the file itself. 200 means "no ranges here" (small or unsplit
+// server); 4xx/5xx means the URL cannot be replayed as a GET at all. This
+// promise NEVER rejects: every failure mode resolves as a probe miss,
+// which simply means "let Electron have it".
+function dlProbe(ses, url, referrer) {
+  return new Promise((resolve) => {
+    if (!/^https?:\/\//i.test(url)) {
+      // blob:/data:/file:// downloads (canvas exports, saved media, local
+      // files) have no ranged GET — the native path owns them.
+      resolve({ ok: false, reason: 'not-http' });
+      return;
+    }
+    let settled = false;
+    let req = null;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      try { if (req) req.abort(); } catch (err) { /* already gone */ }
+      resolve(result);
     };
+    try {
+      req = net.request({ url, method: 'GET', session: ses, useSessionCookies: true, redirect: 'follow' });
+    } catch (err) {
+      resolve({ ok: false, reason: 'probe-request' });
+      return;
+    }
+    if (referrer) { try { req.setHeader('Referer', referrer); } catch (err) { /* cosmetic */ } }
+    try {
+      req.setHeader('Range', 'bytes=0-1');
+      // The engine writes the raw response bytes to disk, so it must ask
+      // for the identity encoding — if a server forces gzip/br anyway the
+      // probe reports it and the download stays native (Electron decodes
+      // for its own stream; we would not).
+      req.setHeader('Accept-Encoding', 'identity');
+    } catch (err) {
+      resolve({ ok: false, reason: 'probe-headers' });
+      return;
+    }
+    // A probe that hasn't answered in 8s describes a slow server, not a
+    // broken one — native Electron handles those better than a blind
+    // take-over would.
+    const deadline = setTimeout(() => finish({ ok: false, reason: 'probe-slow' }), 8000);
+    req.on('response', (inp) => {
+      const st = inp.statusCode || 0;
+      const h = inp.headers || {};
+      if (st >= 400) { finish({ ok: false, reason: 'probe-status-' + st }); return; }
+      const enc = String(h['content-encoding'] || 'identity').toLowerCase();
+      if (enc && enc !== 'identity') { finish({ ok: false, reason: 'probe-encoded' }); return; }
+      if (st === 206) {
+        // "bytes 0-1/12345" → total size. An unparsable or "*" total means
+        // the server's ranges are not trustworthy enough to split on.
+        const cr = String(h['content-range'] || '');
+        const m = cr.match(/bytes\s+\d+-\d+\/(\d+)/i);
+        const total = m ? Number(m[1]) : -1;
+        if (!(total > 0)) { finish({ ok: false, reason: 'probe-no-total' }); return; }
+        finish({ ok: true, ranges: true, total, etag: h.etag || '', lastModified: h['last-modified'] || '' });
+        return;
+      }
+      // Anything else (200 over a ranged GET, 3xx landing pages): full-body
+      // stream → no ranges worth splitting on.
+      const len = Number(h['content-length']);
+      finish({ ok: true, ranges: false, total: Number.isFinite(len) && len > 0 ? len : -1 });
+    });
+    req.on('error', () => { finish({ ok: false, reason: 'probe-error' }); });
+    try { req.end(); } catch (err) { finish({ ok: false, reason: 'probe-error' }); }
+  });
+}
+
+// The engine itself. job = { ses, url, referrer, total, etag, lastModified,
+// savePath, cfg }; restored (optional) = segment list from a sidecar file,
+// which makes this launch a resume instead of a fresh start.
+function dlTurbo(entry, job, restored) {
+  const ctl = {
+    job,
+    segs: null,
+    fh: null,              // FileHandle for positional writes
+    reqs: new Set(),       // live net requests, aborted on cancel
+    waiting: [],           // responses paused by the speed cap
+    tokens: 0,             // speed-cap token bucket (bytes)
+    refill: null,
+    tickTimer: null,
+    resumeTimer: null,
+    sidecarTimer: null,
+    cancelled: false,
+    finishing: false,
+    writeErr: null,
+    lastBytes: 0,
+    lastTick: Date.now(),
+    // Loop-generation token. Every per-segment retry loop stamps the token
+    // it was born with and dies the moment it no longer matches, so a
+    // relaunched engine (auto-resume, a carve) can never leave an orphaned
+    // loop streaming the same range alongside the new one — two writers on
+    // one segment buffer would splice chunks together and corrupt the file.
+    loopSeq: 0
+  };
+  const sidecarPath = job.savePath + '.daybreak-dl.json';
+  const segSpan = (s) => s.end - s.start + 1;
+  if (Array.isArray(restored) && restored.length) {
+    ctl.segs = restored
+      .filter((x) => Number.isFinite(x.s) && Number.isFinite(x.e) && Number.isFinite(x.r))
+      .map((x) => ({ start: x.s, end: x.e, received: Math.max(0, Math.min(x.r, x.e - x.s + 1)), wn: 0, wb: Buffer.allocUnsafe(DL_FLUSH_BYTES), chain: Promise.resolve() }));
+  }
+  dlControllers.set(entry.id, ctl);
+
+  function stopRequests() {
+    for (const r of ctl.reqs) { try { r.abort(); } catch (err) { /* gone */ } }
+    ctl.reqs.clear();
+    ctl.waiting = [];
+  }
+  function stopRefill() {
+    if (ctl.refill) { clearInterval(ctl.refill); ctl.refill = null; }
+  }
+  function closeFile() {
+    const fh = ctl.fh;
+    ctl.fh = null;
+    if (fh) { try { fh.close().catch(() => {}); } catch (err) { /* gone */ } }
+  }
+  function dlReceived() {
+    let sum = 0;
+    for (const s of ctl.segs || []) sum += s.received + s.wn + (s.pend || 0);
+    return sum;
+  }
+
+  // Positional write of one segment's buffer. The segment's `received`
+  // counts bytes CONFIRMED on disk: it advances only after the FileHandle
+  // write resolves, and `pend` tracks bytes queued-but-unwritten. This is
+  // what makes resume honest — the sidecar snapshots `received`, so it can
+  // never claim bytes the process would lose in a crash (the old code
+  // counted buffered bytes too, and a resume after a restart skipped bytes
+  // that had only ever lived in RAM, leaving a hole in the file). Writes
+  // stay ordered through the per-segment chain; `pos` is computed at
+  // execution time so a flush queued behind another one lands after it.
+  function flushSeg(seg) {
+    if (!seg.wn) return seg.chain;
+    const data = Buffer.from(seg.wb.subarray(0, seg.wn));
+    const count = seg.wn;
+    seg.wn = 0;
+    seg.pend = (seg.pend || 0) + count;
+    seg.chain = seg.chain
+      .then(() => {
+        if (!ctl.fh) throw new Error('Download file was closed');
+        const pos = seg.start + seg.received;
+        return ctl.fh.write(data, 0, data.length, pos).then(() => {
+          seg.received += count;
+          seg.pend -= count;
+        });
+      })
+      .catch((err) => {
+        seg.pend = Math.max(0, (seg.pend || 0) - count); // the write is lost — stop claiming it
+        if (!ctl.writeErr) ctl.writeErr = err;
+        throw err;
+      });
+    return seg.chain;
+  }
+
+  // The sidecar is what makes a resume possible after an app restart: the
+  // segment table, the URL the bytes came from and the validators (ETag /
+  // Last-Modified) that let every later request notice a changed file.
+  function writeSidecar() {
+    if (!ctl.segs) return;
+    try {
+      const payload = {
+        v: 2, // sidecar format: `received` counts bytes confirmed on disk
+        url: job.url,
+        total: job.total,
+        etag: job.etag || '',
+        lastModified: job.lastModified || '',
+        filename: entry.filename,
+        timestamp: Date.now(),
+        segs: ctl.segs.map((s) => ({ s: s.start, e: s.end, r: s.received }))
+      };
+      fs.writeFile(sidecarPath, JSON.stringify(payload), () => {});
+    } catch (err) { /* the sidecar is best-effort */ }
+  }
+  function writeSidecarSoon() {
+    if (ctl.sidecarTimer) return;
+    ctl.sidecarTimer = setTimeout(() => { ctl.sidecarTimer = null; writeSidecar(); }, 1000);
+  }
+
+  function tick() {
+    if (!ctl.segs || ctl.cancelled || ctl.finishing) return;
+    const now = Date.now();
+    const got = dlReceived();
+    const dt = (now - ctl.lastTick) / 1000;
+    if (dt > 0) {
+      const inst = Math.max(0, got - ctl.lastBytes) / dt;
+      entry.speed = entry.speed ? (entry.speed * 0.6 + inst * 0.4) : inst;
+    }
+    ctl.lastBytes = got;
+    ctl.lastTick = now;
+    entry.received = got;
+    writeSidecarSoon();
+    saveDownloads(); // debounced write + debounced broadcast
+  }
+
+  function failState(msg) {
+    if (ctl.cancelled || ctl.finishing) return;
+    stopRequests();
+    stopRefill();
+    if (ctl.tickTimer) { clearInterval(ctl.tickTimer); ctl.tickTimer = null; }
+    writeSidecar();
+    closeFile();
+    entry.state = 'interrupted';
+    entry.error = msg || 'Download interrupted.';
+    entry.speed = 0;
+    entry.resumable = true;
+    // Automatic self-healing with a budget: a network drop (Wi-Fi blip,
+    // tunnel reconnect, sleep/wake) resumes on its own before the entry
+    // settles as Failed. Each resume cycle backs off exponentially — 2s,
+    // 4s, 8s, 16s, then 15s caps — so a minutes-long outage rides out
+    // without ever losing a byte: the partial file and sidecar stay on
+    // disk, and every cycle re-opens and continues from exactly where the
+    // segments stand. A manual Resume button remains for anything the
+    // budget couldn't outlast.
+    // The count is per ENGINE cycle, not per failing segment: every
+    // segment exhausts its own budget during one outage and each of them
+    // calls failState, but only the first schedules a cycle (the rest find
+    // ctl.resumeTimer already pending) — 16 segments failing together must
+    // not burn 16 cycles of the budget.
+    if (!ctl.resumeTimer) {
+      entry.autoResumes = (entry.autoResumes || 0) + 1;
+      saveDownloads();
+      const outerBudget = Math.max(12, job.cfg.retries * 2);
+      if (entry.autoResumes <= outerBudget) {
+        const delay = Math.min(2000 * Math.pow(2, entry.autoResumes - 1), 15000);
+        ctl.resumeTimer = setTimeout(() => {
+          ctl.resumeTimer = null;
+          if (!ctl.cancelled && !ctl.finishing) ctl.resume();
+        }, delay);
+      }
+    }
+  }
+
+  // One ranged request streaming its piece into the scratch buffer. Any
+  // non-206 answer is fatal for the whole download (a 200 means If-Range
+  // rejected the validators — the file changed mid-flight — and 4xx means
+  // the URL died); a short body, an exception or a stalled socket is
+  // transient and the segment's retry loop re-requests from its offset.
+  function streamSeg(seg) {
+    return new Promise((resolve, reject) => {
+      const span = segSpan(seg);
+      const from = seg.start + seg.received;
+      const myLoop = seg.loop; // the retry loop that owns this request
+      let fin = false;
+      let req = null;
+      let inp = null;
+      let lastData = Date.now();
+      const done = (err) => {
+        if (fin) return;
+        fin = true;
+        clearInterval(watch);
+        seg.halt = null;
+        if (req) { ctl.reqs.delete(req); try { req.abort(); } catch (e) { /* gone */ } }
+        if (inp) { const i = ctl.waiting.indexOf(inp); if (i >= 0) ctl.waiting.splice(i, 1); }
+        if (err) reject(err); else resolve();
+      };
+      // The carve/split hook: a segment being split has its live socket
+      // aborted through here before its range is handed over to a new
+      // segment, so the old stream can never write into the new one's
+      // territory. Null whenever no request is in flight.
+      seg.halt = () => done(new Error('Segment was split or restarted.'));
+      try {
+        req = net.request({ url: job.url, method: 'GET', session: job.ses, useSessionCookies: true, redirect: 'follow' });
+      } catch (err) { done(err); return; }
+      ctl.reqs.add(req);
+      if (job.referrer) { try { req.setHeader('Referer', job.referrer); } catch (e) { /* cosmetic */ } }
+      try {
+        req.setHeader('Range', 'bytes=' + from + '-' + seg.end);
+        req.setHeader('Accept-Encoding', 'identity');
+        // If-Range: only send byte N-… if the file is still the one we
+        // probed. A server that changed it answers 200 instead of 206 and
+        // we detect the change instead of stitching two files together.
+        if (job.etag) req.setHeader('If-Range', job.etag);
+        else if (job.lastModified) req.setHeader('If-Range', job.lastModified);
+      } catch (err) { done(err); return; }
+      // Stall watchdog: a silent connection is dropped long before a human
+      // would notice anything is wrong.
+      const watch = setInterval(() => {
+        if (inp && ctl.waiting.includes(inp)) { lastData = Date.now(); return; } // paused by the cap, not stalled
+        if (Date.now() - lastData > DL_STALL_MS) done(new Error('Connection stalled'));
+      }, 4000);
+      req.on('response', (im) => {
+        inp = im;
+        // A loop that lost its token (restarted or carved) must not open
+        // another stream — the owner is already re-requesting this range.
+        if (seg.loop !== myLoop) { done(new Error('Segment was restarted.')); return; }
+        const st = im.statusCode || 0;
+        if (st !== 206) {
+          const e = st >= 400
+            ? new Error('The server refused the download (HTTP ' + st + ').')
+            : new Error('The file changed on the server during the download.');
+          done(e);
+          return;
+        }
+        const cr = String((im.headers || {})['content-range'] || '');
+        const m = cr.match(/bytes\s+(\d+)-(\d+)\/(\d+)/i);
+        if (!m || Number(m[1]) !== from) {
+          done(new Error('The server answered a different byte range than requested.'));
+          return;
+        }
+        im.on('data', (chunk) => {
+          lastData = Date.now();
+          // Token re-check before every write: after a carve the old socket
+          // may deliver one straggler chunk — it must not land in the
+          // buffer the new owner is already filling.
+          if (seg.loop !== myLoop) { done(new Error('Segment was restarted.')); return; }
+          if (ctl.writeErr) { done(ctl.writeErr); return; }
+          // Speed cap: out of tokens → park the socket; the refill interval
+          // wakes it (the watchdog treats parked sockets as alive).
+          if (ctl.tokens <= 0) {
+            ctl.waiting.push(im);
+            try { im.pause(); } catch (e) { /* fine */ }
+            return;
+          }
+          ctl.tokens = Math.max(0, ctl.tokens - chunk.length);
+          // Live span: a carve shrinks seg.end mid-flight, so the room is
+          // computed against the segment's CURRENT end, not the one this
+          // request was opened with — and `pend` (bytes queued for a write
+          // that hasn't landed) must count as consumed too, or a burst
+          // could buffer past the segment's end into the next one.
+          const room = segSpan(seg) - seg.received - seg.wn - (seg.pend || 0);
+          if (room <= 0) { done(new Error('Segment was split or restarted.')); return; }
+          const buf = chunk.length > room ? chunk.subarray(0, room) : chunk;
+          buf.copy(seg.wb, seg.wn);
+          seg.wn += buf.length;
+          if (seg.wn >= DL_FLUSH_BYTES) flushSeg(seg);
+        });
+        im.on('end', () => {
+          flushSeg(seg).then(() => {
+            if (seg.received >= span) done();
+            else done(new Error('Connection closed early'));
+          }).catch((err) => done(err));
+        });
+        im.on('error', (err) => done(err));
+      });
+      req.on('error', (err) => done(err));
+      try { req.end(); } catch (err) { done(err); }
+    });
+  }
+
+  function segDone() {
+    if (ctl.segs.every((s) => s.received >= segSpan(s))) { complete(); return; }
+    carveFrom();
+  }
+
+  // Dynamic file allocation, the IDM/aria2 endgame trick: whenever a piece
+  // finishes while others are still running, the piece with the most bytes
+  // left is split in half and its tail becomes a new segment on a fresh
+  // connection. Connections that finished early stop idling on their share
+  // of the bandwidth, servers that throttle per connection get re-attacked
+  // with live sockets, and the endgame — one huge tail crawling alone while
+  // the other connections sit finished — never happens. Splitting respects
+  // the connection budget and only cuts pieces that keep at least
+  // DL_CARVE_MIN bytes on both sides; the halved segment's loop token is
+  // invalidated and its live socket aborted first (seg.halt), so the two
+  // halves can never overlap or double-write.
+  function carveFrom() {
+    if (ctl.cancelled || ctl.finishing || !ctl.segs) return;
+    const cfg = dlCfg();
+    // The budget counts LIVE connections — a finished piece isn't using
+    // one anymore, so its slot returns to the pool and a carve may take
+    // it. Without this, a download split into exactly cfg.connections
+    // pieces (the default shape) could never carve at all.
+    const active = ctl.segs.filter((s) => s.received < segSpan(s)).length;
+    if (active >= cfg.connections) return;
+    let best = null;
+    let bestRem = 0;
+    for (const s of ctl.segs) {
+      const rem = s.end - (s.start + s.received) + 1;
+      if (rem > bestRem) { bestRem = rem; best = s; }
+    }
+    if (!best || bestRem < DL_CARVE_MIN * 2) return;
+    // half ≥ DL_CARVE_MIN > DL_FLUSH_BYTES ≥ wn, so the tail always starts
+    // beyond anything the old stream still has buffered.
+    const half = Math.floor(bestRem / 2);
+    const newStart = best.start + best.received + half;
+    best.loop = ++ctl.loopSeq;      // kill the old retry loop's continuations
+    if (best.halt) { try { best.halt(); } catch (err) { /* socket already gone */ } }
+    const tail = { start: newStart, end: best.end, received: 0, wn: 0, wb: Buffer.allocUnsafe(DL_FLUSH_BYTES), chain: Promise.resolve() };
+    best.end = newStart - 1;
+    ctl.segs.push(tail);
+    entry.connections = ctl.segs.filter((s) => s.received < segSpan(s)).length;
+    writeSidecar();
+    runSeg(best);
+    runSeg(tail);
+  }
+
+  async function complete() {
+    if (ctl.finishing || ctl.cancelled) return;
+    ctl.finishing = true;
+    try {
+      stopRequests();
+      stopRefill();
+      if (ctl.tickTimer) { clearInterval(ctl.tickTimer); ctl.tickTimer = null; }
+      if (ctl.sidecarTimer) { clearTimeout(ctl.sidecarTimer); ctl.sidecarTimer = null; }
+      await Promise.all(ctl.segs.map((s) => s.chain.catch((err) => { throw err; })));
+      const got = dlReceived();
+      if (job.total > 0 && got !== job.total) {
+        // The server promised a size and delivered a different one — do NOT
+        // bless a truncated or padded file as Completed. The partial bytes
+        // and sidecar stay, so resume can finish the job.
+        ctl.finishing = false;
+        failState('Incomplete: received ' + got + ' of ' + job.total + ' bytes.');
+        return;
+      }
+      if (ctl.fh) { try { await ctl.fh.sync(); } catch (err) { /* best effort */ } }
+      closeFile();
+      entry.state = 'completed';
+      entry.received = got;
+      entry.total = job.total > 0 ? job.total : got;
+      entry.speed = 0;
+      entry.error = '';
+      entry.resumable = false;
+      entry.autoResumes = 0;
+      fs.unlink(sidecarPath, () => {});
+      dlControllers.delete(entry.id);
+      saveDownloads();
+    } catch (err) {
+      ctl.finishing = false;
+      failState('Could not finalize the file: ' + ((err && err.message) || 'unknown error'));
+    }
+  }
+
+  // Per-segment retry loop: transient failures (short reads, resets,
+  // stalls) re-request from the segment's own offset with backoff; fatal
+  // answers or an exhausted budget fail the whole download into the
+  // resume path above.
+  function runSeg(seg) {
+    const span = segSpan(seg);
+    const maxAttempts = Math.max(1, job.cfg.retries);
+    let attempt = 0;
+    const myLoop = ++ctl.loopSeq;
+    seg.loop = myLoop;
+    const next = () => {
+      // A loop whose token was taken away (engine relaunched after a
+      // resume, or its segment carved) dies silently — its range now
+      // belongs to another loop, and a second live stream on the same
+      // buffer would splice two responses together into corrupted bytes.
+      // The state check retires loops while the engine is down (interrupted
+      // during failState): the file handle is closed then, a retry here
+      // could only write into a closed file and poison the next launch.
+      if (seg.loop !== myLoop || ctl.cancelled || ctl.finishing || entry.state === 'interrupted') return;
+      if (seg.received >= span) { segDone(); return; }
+      // Drop bytes that are still only in the scratch buffer: the retry
+      // re-requests from the flushed offset, and a fresh stream writing
+      // behind stale buffer content would misalign every position after
+      // it. Unflushed bytes are simply re-downloaded — at most one
+      // buffer's worth per failure.
+      if (seg.wn) seg.wn = 0;
+      attempt++;
+      if (attempt > maxAttempts) {
+        failState('The download kept dropping after ' + maxAttempts + ' retries.');
+        return;
+      }
+      streamSeg(seg).then(() => {
+        if (seg.loop !== myLoop || entry.state === 'interrupted') return;
+        if (seg.received >= span) segDone();
+        else next();
+      }).catch((err) => {
+        if (seg.loop !== myLoop || ctl.cancelled || ctl.finishing || entry.state === 'interrupted') return;
+        if (ctl.writeErr) {
+          failState('Could not save the file: ' + (ctl.writeErr.message || 'write error'));
+          return;
+        }
+        if (err && err.message && /refused the download|changed on the server|different byte range/.test(err.message)) {
+          failState(err.message);
+          return;
+        }
+        setTimeout(next, Math.min(400 * attempt, 4000));
+      });
+    };
+    next();
+  }
+
+  async function launch(fresh) {
+    try {
+      if (ctl.cancelled || ctl.finishing) return;
+      const cfg = dlCfg(); // live settings at every (re)launch
+      job.cfg = cfg;
+      ctl.tokens = cfg.capKBps > 0 ? cfg.capKBps * 1024 : Infinity;
+      if (cfg.capKBps > 0 && !ctl.refill) {
+        ctl.refill = setInterval(() => {
+          const cap = dlCfg().capKBps * 1024;
+          if (cap <= 0) return;
+          ctl.tokens = Math.min(cap, ctl.tokens + cap / 4);
+          const waiting = ctl.waiting;
+          ctl.waiting = [];
+          for (const im of waiting) { try { im.resume(); } catch (err) { /* gone */ } }
+        }, 250);
+      }
+      const total = job.total;
+      // Splitting rule: only files at least `splitMB` big get more than one
+      // connection, and the connection count is capped so every piece stays
+      // at least that size (floor(total/splitMB)) and inside the user's
+      // chosen maximum.
+      let n = Math.min(cfg.connections, Math.max(1, Math.floor(total / (cfg.splitMB * 1024 * 1024))));
+      if (!Number.isFinite(n) || n < 1) n = 1;
+      if (fresh || !ctl.segs) {
+        const base = Math.floor(total / n);
+        ctl.segs = [];
+        let at = 0;
+        for (let i = 0; i < n; i++) {
+          const end = i === n - 1 ? total - 1 : at + base - 1;
+          ctl.segs.push({ start: at, end, received: 0, wn: 0, wb: Buffer.allocUnsafe(DL_FLUSH_BYTES), chain: Promise.resolve() });
+          at = end + 1;
+        }
+      }
+      if (fresh) {
+        closeFile();
+        ctl.fh = await fsp.open(job.savePath, 'w+');
+      } else if (!ctl.fh) {
+        try {
+          ctl.fh = await fsp.open(job.savePath, 'r+');
+        } catch (err) {
+          // The partial file vanished (cleaned up, moved, disk swapped):
+          // start the bytes over with fresh segment offsets.
+          ctl.fh = await fsp.open(job.savePath, 'w+');
+          ctl.segs = null;
+          const base = Math.floor(total / n);
+          ctl.segs = [];
+          let at = 0;
+          for (let i = 0; i < n; i++) {
+            const end = i === n - 1 ? total - 1 : at + base - 1;
+            ctl.segs.push({ start: at, end, received: 0, wn: 0, wb: Buffer.allocUnsafe(DL_FLUSH_BYTES), chain: Promise.resolve() });
+            at = end + 1;
+          }
+        }
+      }
+      entry.connections = ctl.segs.filter((s) => s.received < segSpan(s)).length;
+      entry.total = total;
+      entry.savePath = job.savePath;
+      entry.state = 'progressing';
+      entry.resumable = false;
+      // A write error from the previous generation (most often a flush
+      // landing after failState closed the file handle) must not poison
+      // this one: the handle is freshly open, the disk may have recovered,
+      // so the new loops start with a clean slate.
+      ctl.writeErr = null;
+      saveDownloads();
+      if (!ctl.tickTimer) {
+        ctl.lastBytes = dlReceived();
+        ctl.lastTick = Date.now();
+        ctl.tickTimer = setInterval(tick, DL_TICK_MS);
+      }
+      writeSidecarSoon();
+      // A resume relaunch must start from a clean socket set: retry loops
+      // from the failed generation may have re-opened requests during the
+      // backoff window, and two streams on one segment would splice
+      // responses together. Killing them here is safe — their loops lose
+      // their token below the moment runSeg re-stamps each segment, and
+      // every flushed byte stays on disk.
+      stopRequests();
+      for (const seg of ctl.segs) {
+        if (seg.received >= segSpan(seg)) continue;
+        runSeg(seg);
+      }
+    } catch (err) {
+      failState('Could not write the file: ' + ((err && err.message) || 'unknown error'));
+    }
+  }
+
+  ctl.cancel = () => {
+    if (ctl.cancelled) return;
+    ctl.cancelled = true;
+    if (ctl.resumeTimer) { clearTimeout(ctl.resumeTimer); ctl.resumeTimer = null; }
+    if (ctl.sidecarTimer) { clearTimeout(ctl.sidecarTimer); ctl.sidecarTimer = null; }
+    if (ctl.tickTimer) { clearInterval(ctl.tickTimer); ctl.tickTimer = null; }
+    stopRequests();
+    stopRefill();
+    closeFile();
+    // Cancel means gone: the partial bytes and the sidecar are deleted so
+    // the list stays honest (this is why Resume only exists for entries
+    // that were interrupted, never for ones the user cancelled).
+    fs.unlink(sidecarPath, () => {});
+    fs.unlink(job.savePath, () => {});
+    entry.state = 'cancelled';
+    entry.received = 0;
+    entry.speed = 0;
+    entry.resumable = false;
+    entry.error = '';
+    dlControllers.delete(entry.id);
+    saveDownloads();
+  };
+  ctl.resume = () => {
+    if (ctl.cancelled || ctl.finishing) return;
+    if (ctl.resumeTimer) { clearTimeout(ctl.resumeTimer); ctl.resumeTimer = null; }
+    entry.state = 'progressing';
+    entry.error = '';
+    entry.resumable = false;
+    entry.speed = 0;
+    saveDownloads();
+    launch(false); // continue from exactly where the segments stand
+  };
+
+  launch(!restored);
+  return ctl;
+}
+
+// The will-download path for one session (the default session and the
+// private one get this handler separately). Every download first lands
+// here; the probe then decides whether the turbo engine or the instrumented
+// native path carries it.
+function setupDownloadsFor(ses, priv) {
+  ses.on('will-download', (_event, item, wc) => {
+    // The page that started this download. Electron's DownloadItem has no
+    // referrer API — the previous build called item.getReferrer() here,
+    // which threw "TypeError: item.getReferrer is not a function" inside
+    // the session event handler and killed the whole app (the OS-level
+    // "A JavaScript error occurred in the main process" dialog) the moment
+    // any download began. The initiating tab's own URL is what a Referer
+    // would have been; read defensively so a missing or destroyed
+    // webContents (re-issued downloads via ses.downloadURL, drag-out
+    // saves) simply means no Referer, never a crash.
+    let initiatorUrl = '';
+    try {
+      if (wc && !wc.isDestroyed() && typeof wc.getURL === 'function') initiatorUrl = wc.getURL() || '';
+    } catch (err) { initiatorUrl = ''; }
     // Apply the resolved download folder before anything else — setSavePath
     // only takes effect until the download starts writing. The site's own
     // rule (Site settings) wins, then the global Location, then the system
-    // default Downloads directory when neither is usable.
+    // default Downloads directory when neither is usable. The engine needs
+    // a concrete path of its own, so when neither rule applies it mirrors
+    // what Electron would have chosen (the system Downloads directory).
     const targetDir = downloadFolderFor(item.getURL());
+    let savePath = '';
     if (targetDir) {
       try {
-        item.setSavePath(uniqueDownloadPath(targetDir, item.getFilename()));
-      } catch (err) { /* fall back to the system default directory */ }
+        savePath = uniqueDownloadPath(targetDir, item.getFilename());
+        item.setSavePath(savePath);
+      } catch (err) { savePath = ''; /* fall back to the system default directory */ }
     }
-    downloads.push(entry);
-    if (downloads.length > DOWNLOADS_MAX) downloads = downloads.slice(downloads.length - DOWNLOADS_MAX);
-    saveDownloads();
+    if (!savePath) {
+      try { savePath = uniqueDownloadPath(app.getPath('downloads'), item.getFilename()); } catch (err) { savePath = ''; }
+    }
 
+    // A re-issued download (Retry on an entry whose engine is gone) reuses
+    // its history entry instead of adding a near-duplicate row.
+    let entry = dlReissue.get(item.getURL()) || null;
+    if (entry) {
+      dlReissue.delete(item.getURL());
+      dlControllers.delete(entry.id);
+      entry.filename = item.getFilename();
+      entry.savePath = savePath || null;
+      entry.received = 0;
+      entry.speed = 0;
+      entry.state = 'progressing';
+      entry.error = '';
+      entry.resumable = false;
+      entry.autoResumes = 0;
+      entry.timestamp = Date.now();
+    } else {
+      entry = {
+        id: randomUUID(),
+        filename: item.getFilename(),
+        url: item.getURL(),
+        total: item.getTotalBytes(),
+        received: 0,
+        state: 'progressing',
+        savePath: savePath || null,
+        timestamp: Date.now(),
+        priv: !!priv,
+        speed: 0,
+        connections: 0,
+        resumable: false,
+        error: '',
+        autoResumes: 0
+      };
+      downloads.push(entry);
+      if (downloads.length > DOWNLOADS_MAX) downloads = downloads.slice(downloads.length - DOWNLOADS_MAX);
+      saveDownloads();
+    }
+
+    // ---- native instrumentation: progress, live speed, auto-resume ----
+    // Runs either as the download's whole story (native path) or as the
+    // holding pattern while the probe decides. Once the turbo engine takes
+    // over, the native item is cancelled on purpose — its events are noise
+    // from then on and MUST NOT drive this instrumentation: a cancelled
+    // item's 'done' used to fall through into the retry loop and re-issue a
+    // duplicate download right on top of the live turbo engine.
+    let takenOver = false;
+    let nativeRetries = 0;
+    let nativeResuming = false;
+    let lastRec = entry.received;
+    let lastTs = Date.now();
+    const nativeFail = (msg) => {
+      if (entry.state === 'cancelled' || entry.state === 'completed') return;
+      entry.state = 'interrupted';
+      entry.error = msg || 'Download interrupted.';
+      entry.speed = 0;
+      entry.resumable = true;
+      saveDownloads();
+    };
+    const nativeRetry = () => {
+      if (entry.state === 'cancelled' || entry.state === 'completed') return;
+      if (nativeResuming) return;
+      if (nativeRetries >= dlCfg().retries) { nativeFail(); return; }
+      nativeRetries++;
+      nativeResuming = true;
+      const backoff = Math.min(800 * nativeRetries, 4000);
+      setTimeout(() => {
+        nativeResuming = false;
+        if (entry.state === 'cancelled' || entry.state === 'completed') return;
+        try {
+          if (item.canResume()) item.resume();
+          else nativeReissue(true); // item dead beyond resume — re-request it fresh
+        } catch (err) { nativeReissue(true); }
+      }, backoff);
+    };
+    const nativeReissue = (auto) => {
+      // The item is dead beyond resume; re-request the URL as a fresh
+      // download attached to the same entry. The budget lives on the entry
+      // itself (not this closure), because every reissue lands here with a
+      // fresh item and a fresh closure — without it, a permanently dead
+      // URL would re-request itself forever. Automatic reissues burn the
+      // budget; a manual Resume (auto === false) resets it instead — the
+      // user explicitly asked, so the engine gets a fresh set of tries.
+      if (entry.state === 'cancelled' || entry.state === 'completed') return;
+      if (auto) {
+        const budget = Math.max(2, dlCfg().retries);
+        entry.reissues = (entry.reissues || 0) + 1;
+        if (entry.reissues > budget) {
+          entry.reissues = 0;
+          nativeFail('This download kept failing after several automatic restarts.');
+          return;
+        }
+      } else {
+        entry.reissues = 0;
+      }
+      try {
+        dlReissue.set(entry.url, entry);
+        ses.downloadURL(entry.url);
+      } catch (err) { nativeFail('This download could not be restarted.'); }
+    };
+    const nativeController = {
+      cancel: () => {
+        entry.state = 'cancelled';
+        try { item.cancel(); } catch (err) { /* already done */ }
+      },
+      resume: () => {
+        try {
+          if (item.canResume()) {
+            entry.state = 'progressing';
+            entry.error = '';
+            entry.speed = 0;
+            saveDownloads();
+            item.resume();
+          } else nativeReissue(false); // manual — resets the automatic budget
+        } catch (err) { nativeReissue(false); }
+      }
+    };
+    dlControllers.set(entry.id, nativeController);
     item.on('updated', (_e2, state) => {
-      entry.received = item.getReceivedBytes();
-      entry.state = state;
+      if (takenOver) return; // the turbo engine owns this entry now
+      if (entry.state === 'cancelled' || entry.state === 'completed') return;
+      const rec = item.getReceivedBytes();
+      const now = Date.now();
+      const dt = now - lastTs;
+      if (dt > 300 && rec >= lastRec) {
+        const inst = ((rec - lastRec) / dt) * 1000;
+        entry.speed = entry.speed ? (entry.speed * 0.5 + inst * 0.5) : inst;
+        lastRec = rec;
+        lastTs = now;
+      }
+      entry.received = rec;
+      if (state === 'interrupted') {
+        // Network hiccup mid-flight: Electron keeps the partial file and
+        // the item can resume — heal it automatically instead of surfacing
+        // "Failed" for a download that recovers on its own.
+        nativeRetry();
+      } else {
+        entry.state = 'progressing';
+      }
       saveDownloads();
     });
-    item.once('done', (_e2, state) => {
-      entry.state = state;
-      entry.savePath = item.getSavePath();
-      entry.received = item.getReceivedBytes();
-      saveDownloads();
+    item.on('done', (_e2, state) => {
+      if (takenOver) return; // the turbo engine owns this entry now
+      if (state === 'completed') {
+        dlControllers.delete(entry.id);
+        entry.state = 'completed';
+        entry.savePath = item.getSavePath() || entry.savePath;
+        entry.received = item.getReceivedBytes();
+        entry.speed = 0;
+        entry.error = '';
+        entry.resumable = false;
+        saveDownloads();
+        return;
+      }
+      if (entry.state === 'cancelled') {
+        dlControllers.delete(entry.id);
+        // Cancel means gone: remove the partial the native download left.
+        const p = item.getSavePath();
+        if (p) fs.unlink(p, () => {});
+        entry.received = 0;
+        entry.speed = 0;
+        saveDownloads();
+        return;
+      }
+      if (nativeResuming) return; // a scheduled retry is already in flight
+      nativeRetry();
+    });
+
+    // ---- the take-over decision ----
+    const cfg = dlCfg();
+    if (!cfg.accel) return; // Turbo off: native path, already instrumented
+    let settled = false;
+    const settleNative = () => {
+      if (settled) return;
+      settled = true;
+      if (entry.state === 'cancelled') { try { item.cancel(); } catch (err) { /* gone */ } return; }
+      // Hand the stream back to Electron untouched.
+      try { item.resume(); } catch (err) { /* was never paused */ }
+    };
+    const takeOver = (probe) => {
+      if (settled) return;
+      settled = true;
+      takenOver = true; // silence the native instrumentation from here on
+      if (entry.state === 'cancelled') return;
+      dlControllers.delete(entry.id); // the native controller is obsolete
+      try { item.cancel(); } catch (err) { /* already stopped */ }
+      // The pause window can leave an Electron partial at the save path —
+      // clear it (and any stale sidecar) so the engine starts clean.
+      const partial = item.getSavePath();
+      if (partial && partial !== savePath) fs.unlink(partial, () => {});
+      fs.unlink(savePath + '.daybreak-dl.json', () => {});
+      dlTurbo(entry, {
+        ses,
+        url: entry.url,
+        referrer: initiatorUrl,
+        total: probe.total,
+        etag: probe.etag || '',
+        lastModified: probe.lastModified || '',
+        savePath,
+        cfg: dlCfg()
+      });
+    };
+    // Hold Electron's stream while the probe decides. The pause keeps the
+    // native partial at ~zero; resume() hands it back untouched whenever
+    // the probe stands down.
+    try { item.pause(); } catch (err) { /* keep flowing — probe still decides */ }
+    const probeDeadline = setTimeout(settleNative, 9500);
+    dlProbe(ses, entry.url, initiatorUrl).then((probe) => {
+      clearTimeout(probeDeadline);
+      const cfg3 = dlCfg();
+      const big = probe.total >= cfg3.splitMB * 1024 * 1024;
+      if (probe.ok && probe.ranges && big) takeOver(probe);
+      else settleNative();
     });
   });
 }
@@ -7187,6 +8107,94 @@ ipcMain.handle('downloads:clear', () => {
   return downloads;
 });
 
+// Cancel: a live turbo engine stops its sockets, deletes its own partial
+// bytes and sidecar; a live native item is cancelled through its
+// controller (same cleanup in the done handler); anything left "progressing"
+// without a controller is a stale row from an earlier session — flipped to
+// cancelled with its orphaned partial removed.
+ipcMain.handle('downloads:cancel', (_e, id) => {
+  const ctl = dlControllers.get(id);
+  if (ctl && typeof ctl.cancel === 'function') {
+    ctl.cancel();
+    return { ok: true };
+  }
+  const d = downloads.find((x) => x.id === id);
+  if (d && d.state === 'progressing') {
+    d.state = 'cancelled';
+    d.received = 0;
+    d.speed = 0;
+    d.resumable = false;
+    d.error = '';
+    saveDownloads();
+    if (d.savePath) fs.unlink(d.savePath, () => {});
+  }
+  return { ok: true };
+});
+
+// Resume an interrupted download. Priority order: a live controller resumes
+// in place; a turbo sidecar restores the segment table and continues from
+// the exact bytes on disk (even after an app restart); anything else — the
+// native path after its own auto-resume budget ran out — is re-requested as
+// a fresh download attached to the SAME entry.
+ipcMain.handle('downloads:resume', (_e, id) => {
+  const d = downloads.find((x) => x.id === id);
+  if (!d) return { ok: false, error: 'That download is no longer in the list.' };
+  if (d.state === 'progressing') return { ok: true };
+  if (!/^https?:\/\//i.test(d.url || '')) return { ok: false, error: 'This download cannot be resumed.' };
+  const ctl = dlControllers.get(id);
+  if (ctl && typeof ctl.resume === 'function') {
+    ctl.resume();
+    return { ok: true };
+  }
+  const sidecar = d.savePath ? d.savePath + '.daybreak-dl.json' : '';
+  if (sidecar && d.savePath) {
+    try {
+      if (fs.existsSync(sidecar) && fs.existsSync(d.savePath)) {
+        const payload = JSON.parse(fs.readFileSync(sidecar, 'utf8'));
+        // v2 sidecars only: `received` counts bytes confirmed written to
+        // disk. The older format counted bytes still sitting in a RAM
+        // buffer, so resuming one could skip bytes that were never saved
+        // (a hole in the middle of the file) — those fall through to a
+        // fresh re-issue, which is always safe.
+        if (payload && payload.v === 2 && Array.isArray(payload.segs) && payload.segs.length && payload.total > 0) {
+          d.autoResumes = 0;
+          d.reissues = 0;
+          dlTurbo(d, {
+            ses: d.priv ? getPrivateSes() : session.defaultSession,
+            url: payload.url || d.url,
+            referrer: '',
+            total: payload.total,
+            etag: payload.etag || '',
+            lastModified: payload.lastModified || '',
+            savePath: d.savePath,
+            cfg: dlCfg()
+          }, payload.segs);
+          return { ok: true };
+        }
+      }
+    } catch (err) { /* a corrupt sidecar falls through to a fresh re-issue */ }
+  }
+  d.state = 'progressing';
+  d.error = '';
+  d.resumable = false;
+  d.received = 0;
+  d.speed = 0;
+  d.autoResumes = 0;
+  d.reissues = 0;
+  saveDownloads();
+  try {
+    dlReissue.set(d.url, d);
+    (d.priv ? getPrivateSes() : session.defaultSession).downloadURL(d.url);
+  } catch (err) {
+    dlReissue.delete(d.url);
+    d.state = 'interrupted';
+    d.error = 'This download could not be restarted.';
+    saveDownloads();
+    return { ok: false, error: 'This download could not be restarted.' };
+  }
+  return { ok: true };
+});
+
 // The download folder (Settings → Downloads → Location, and the toolbar
 // downloads popover's gear row). Empty string means "the system's own
 // Downloads folder" — the app's default, read through app.getPath. The
@@ -8014,6 +9022,18 @@ ipcMain.handle('settings:set', (_e, partial) => {
   settings.freezeDelayMin = clampNum(settings.freezeDelayMin, 1, 60, 3);
   settings.discardRamMB = clampNum(settings.discardRamMB, 0, 16384, 1024);
   settings.frozenTabCap = clampNum(settings.frozenTabCap, 0, 500, 12);
+  // Download acceleration numbers (Download settings on the Downloads
+  // page). Connections stay inside 1..32 (each connection is a plain
+  // ranged GET; the carve layer keeps them all busy without spamming the
+  // server beyond the budget), the split threshold 1..512 MB, retries
+  // 1..30 and the speed cap 0..1 GB/s in KB/s with 0 = unlimited.
+  // downloadAccelerator is a boolean: anything but an explicit false reads
+  // as on, so a hand-edited settings.json can't silently disable Turbo.
+  settings.downloadConnections = clampNum(settings.downloadConnections, 1, 32, 16);
+  settings.downloadSplitThreshold = clampNum(settings.downloadSplitThreshold, 1, 512, 1);
+  settings.downloadRetries = clampNum(settings.downloadRetries, 1, 30, 8);
+  settings.downloadSpeedCap = clampNum(settings.downloadSpeedCap, 0, 1048576, 0);
+  settings.downloadAccelerator = settings.downloadAccelerator !== false;
   saveSettings();
   refreshAdBlockSets();
   if (settings.adBlockEnabled !== adBlockWas) setAdBlockerActive();

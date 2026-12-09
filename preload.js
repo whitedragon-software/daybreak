@@ -164,6 +164,10 @@ contextBridge.exposeInMainWorld('api', {
   // built-in viewer) instead of handing it to the OS default app.
   openDownloadInDaybreak: (id) => ipcRenderer.invoke('downloads:openInDaybreak', id),
   showDownloadInFolder: (id) => ipcRenderer.invoke('downloads:showInFolder', id),
+  // Stop a running download (partials are cleaned up in the main process)
+  // and continue an interrupted one from where its bytes stand.
+  cancelDownload: (id) => ipcRenderer.invoke('downloads:cancel', id),
+  resumeDownload: (id) => ipcRenderer.invoke('downloads:resume', id),
   getDownloadFolder: () => ipcRenderer.invoke('downloads:getFolder'),
   chooseDownloadFolder: () => ipcRenderer.invoke('downloads:chooseFolder'),
   resetDownloadFolder: () => ipcRenderer.invoke('downloads:resetFolder'),

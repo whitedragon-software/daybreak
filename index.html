@@ -742,6 +742,7 @@
   }
   .dl-act button:hover { background: var(--border); color: var(--text); }
   .dl-act button.dl-act-folder:hover { color: var(--accent); }
+  .dl-act button.dl-act-cancel:hover { color: var(--danger); }
   .dl-act svg { width: 14px; height: 14px; display: block; }
   .dl-foot { display: flex; gap: 4px; padding: 8px 12px 11px; border-top: 1px solid var(--border); align-items: center; }
   .dl-foot button {
@@ -3813,14 +3814,24 @@
   var dlTimer = null;
   var DL_ACT_SVG = {
     daybreak: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 20.5a8.5 8.5 0 0 0 0-17"/></svg>',
-    folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19A1.5 1.5 0 0 1 20.5 8.5v9A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/></svg>'
+    folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19A1.5 1.5 0 0 1 20.5 8.5v9A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/></svg>',
+    stop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>'
   };
+  function dlFmtBytes(n) {
+    if (!n || n <= 0) return '0 B';
+    var units = ['B', 'KB', 'MB', 'GB']; var i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return n.toFixed(i === 0 ? 0 : 1) + ' ' + units[i];
+  }
   function dlStateOf(d) {
     if (d.state === 'completed') return { text: 'Done', cls: 'done' };
     if (d.state === 'cancelled') return { text: 'Cancelled', cls: '' };
     if (d.state === 'interrupted') return { text: 'Failed', cls: 'err' };
-    var pct = d.total ? Math.round((d.received / d.total) * 100) : 0;
-    return { text: pct + '%', cls: '' };
+    var pct = d.total > 0 ? Math.min(100, Math.round((d.received / d.total) * 100)) : 0;
+    // Live speed rides along so the tray reads like a download manager,
+    // not just a number counting up.
+    var speed = d.speed > 0 ? ' · ' + dlFmtBytes(d.speed) + '/s' : '';
+    return { text: pct + '%' + speed, cls: '' };
   }
   function renderDlPop() {
     var listEl = document.getElementById('dlPopList');
@@ -3843,7 +3854,9 @@
           '<button class="dl-act-open" data-openid="' + escapeHtml(d.id) + '" title="Open in Daybreak" aria-label="Open in Daybreak">' + DL_ACT_SVG.daybreak + '</button>' +
           '<button class="dl-act-folder" data-showid="' + escapeHtml(d.id) + '" title="Show in folder" aria-label="Show in folder">' + DL_ACT_SVG.folder + '</button>' +
           '</span>'
-        : '';
+        : (d.state === 'progressing'
+          ? '<span class="dl-act"><button class="dl-act-cancel" data-cancelid="' + escapeHtml(d.id) + '" title="Cancel download" aria-label="Cancel download">' + DL_ACT_SVG.stop + '</button></span>'
+          : '');
       return '<div class="dl-item' + (d.state === 'completed' ? '' : ' row-static') + '" data-dlid="' + escapeHtml(d.id) + '" title="' + escapeHtml(d.filename) + '">' +
         '<div class="dl-main"><div class="dl-name">' + escapeHtml(d.filename) + '</div>' + bar + '</div>' +
         acts +
@@ -3870,6 +3883,12 @@
       btn.addEventListener('click', function (e) {
         e.stopPropagation();
         window.api.showDownloadInFolder(btn.getAttribute('data-showid'));
+      });
+    });
+    listEl.querySelectorAll('button[data-cancelid]').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        window.api.cancelDownload(btn.getAttribute('data-cancelid')).then(refreshDownloads);
       });
     });
   }
