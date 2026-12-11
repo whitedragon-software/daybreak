@@ -168,6 +168,9 @@ contextBridge.exposeInMainWorld('api', {
   // and continue an interrupted one from where its bytes stand.
   cancelDownload: (id) => ipcRenderer.invoke('downloads:cancel', id),
   resumeDownload: (id) => ipcRenderer.invoke('downloads:resume', id),
+  // Pause keeps every byte (sidecar + partial stay, sockets stop); Resume
+  // continues from the exact offset. Cancel deletes — these two never do.
+  pauseDownload: (id) => ipcRenderer.invoke('downloads:pause', id),
   getDownloadFolder: () => ipcRenderer.invoke('downloads:getFolder'),
   chooseDownloadFolder: () => ipcRenderer.invoke('downloads:chooseFolder'),
   resetDownloadFolder: () => ipcRenderer.invoke('downloads:resetFolder'),

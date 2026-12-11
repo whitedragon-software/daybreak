@@ -4020,6 +4020,9 @@ function downloadsPage() {
       .p-ctl button.secondary { font-size: 12px; padding: 5px 10px; }
       .p-row.dl-off { opacity: .55; }
       .dl-errline { color: var(--danger); font-size: 11.5px; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      /* The diagnostics line (plan §5.4): probe/first-byte/socket/retry
+         aggregates, dimmer than the progress line so it reads as metadata. */
+      .dl-diagline { color: var(--text-dim); font-size: 10.5px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .75; }
     </style>
     <section class="p-card" data-filtergroup>
       <div class="p-head">
@@ -4058,6 +4061,13 @@ function downloadsPage() {
             <option value="32">32 connections</option>
           </select>
         </div>
+      </div>
+      <div class="p-row" data-turbo-dep>
+        <div class="p-main">
+          <div class="p-title">Connection ramp-up — experimental</div>
+          <div class="p-sub">Start each download with half of its connection budget and add one connection every couple of seconds only while the total speed keeps climbing — kinder to servers and middleboxes that dislike connection bursts, and it stops on its own when more connections stop helping. Default off: every connection opens at once</div>
+        </div>
+        <div class="p-ctl"><label class="dl-switch"><input type="checkbox" id="dlRamp" aria-label="Connection ramp-up"><span class="track"></span></label></div>
       </div>
       <div class="p-row" data-turbo-dep>
         <div class="p-main">
@@ -4130,11 +4140,36 @@ function downloadsPage() {
       if (m < 60) return m + 'm ' + Math.round(sec % 60) + 's left';
       return Math.floor(m / 60) + 'h ' + (m % 60) + 'm left';
     }
+    function diagTxt(d) {
+      // Phase 1 (§5.4): the per-download measurement aggregates, as one dim
+      // line — first-byte and probe times, live/peak/average socket count
+      // (the number that settles the per-host ceiling question), retries,
+      // stalls, dynamic splits, and the slowest segment when it lags the
+      // median noticeably (the imbalance signal).
+      var g = d.diag;
+      if (!g) return '';
+      var parts = [];
+      if (g.ttfbMs != null && g.ttfbMs >= 0) parts.push('first byte ' + g.ttfbMs + ' ms');
+      if (g.probeMs != null && g.probeMs >= 0) parts.push('probe ' + g.probeMs + ' ms');
+      if (g.peak > 0) {
+        // A running download shows live/peak; a finished or failed one
+        // keeps the aggregates as its record.
+        parts.push(d.state === 'progressing'
+          ? (g.socks + '/' + g.peak + ' sockets live (avg ' + (g.avg || 0) + ')')
+          : ('peak ' + g.peak + ' sockets (avg ' + (g.avg || 0) + ')'));
+      }
+      if (g.retries > 0) parts.push('retries ' + g.retries);
+      if (g.stalls > 0) parts.push('stalls ' + g.stalls);
+      if (g.splits > 0) parts.push('splits ' + g.splits);
+      if (g.medBps > 0 && g.slowBps > 0 && g.medBps > g.slowBps * 1.5) parts.push('slowest segment ' + fmt(g.slowBps) + '/s');
+      return parts.join(' \\u00b7 ');
+    }
     function row(d) {
       var pct = d.total > 0 ? Math.min(100, Math.round((d.received / d.total) * 100)) : 0;
       var size = d.total > 0 ? (fmt(d.received) + ' of ' + fmt(d.total)) : fmt(d.received);
       var id = escapeHtml(d.id);
       var err = (d.state === 'interrupted' && d.error) ? '<div class="dl-errline">' + escapeHtml(d.error) + '</div>' : '';
+      var diag = diagTxt(d);
       var bar = '';
       var status;
       var line;
@@ -4144,6 +4179,12 @@ function downloadsPage() {
       } else if (d.state === 'cancelled') {
         status = 'Cancelled';
         line = '';
+      } else if (d.state === 'paused') {
+        // Pause means kept: the row shows exactly how much is on disk, and
+        // Resume continues from the exact offset (Cancel deletes).
+        status = 'Paused';
+        line = size;
+        bar = '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div>';
       } else if (d.state === 'interrupted') {
         status = 'Failed';
         line = size;
@@ -4160,7 +4201,13 @@ function downloadsPage() {
           '<button class="icon-btn" data-inapp="' + id + '">Open in Daybreak</button>' +
           '<button class="icon-btn" data-show="' + id + '">Show in folder</button>';
       } else if (d.state === 'progressing') {
-        actions = '<button class="icon-btn" data-cancel="' + id + '">Cancel</button>';
+        // Pause keeps bytes, Cancel deletes them — the copy makes the
+        // difference explicit.
+        actions = '<button class="icon-btn" data-pause="' + id + '">Pause</button>' +
+          '<button class="icon-btn" data-cancel="' + id + '">Cancel</button>';
+      } else if (d.state === 'paused') {
+        actions = (d.resumable ? '<button class="icon-btn" data-resume="' + id + '">Resume</button>' : '') +
+          '<button class="icon-btn" data-cancel="' + id + '">Cancel</button>';
       } else if (d.state === 'interrupted' && d.resumable) {
         actions = '<button class="icon-btn" data-resume="' + id + '">Resume</button>' +
           (d.savePath ? '<button class="icon-btn" data-show="' + id + '">Show partial</button>' : '');
@@ -4169,7 +4216,7 @@ function downloadsPage() {
       // download URL) — page-controlled, so escaped.
       return '<div class="p-row" data-filter><div class="p-main"><div class="p-title">' + escapeHtml(d.filename) + '</div><div class="p-sub">' + escapeHtml(d.url) + '</div>' +
         (line ? '<div style="font-size:11px;color:var(--text-dim);margin-top:2px">' + line + '</div>' : '') +
-        err + bar +
+        err + (diag ? '<div class="dl-diagline">' + escapeHtml(diag) + '</div>' : '') + bar +
         '</div><span class="p-meta">' + status + '</span>' + actions + '</div>';
     }
     function render(list) {
@@ -4189,6 +4236,9 @@ function downloadsPage() {
         });
         el.querySelectorAll('[data-cancel]').forEach(function (b) {
           b.addEventListener('click', function () { window.internalAPI.cancelDownload(b.getAttribute('data-cancel')); });
+        });
+        el.querySelectorAll('[data-pause]').forEach(function (b) {
+          b.addEventListener('click', function () { window.internalAPI.pauseDownload(b.getAttribute('data-pause')); });
         });
         el.querySelectorAll('[data-resume]').forEach(function (b) {
           b.addEventListener('click', function () { window.internalAPI.resumeDownload(b.getAttribute('data-resume')); });
@@ -4226,6 +4276,7 @@ function downloadsPage() {
       var splitEl = document.getElementById('dlSplit');
       var retryEl = document.getElementById('dlRetry');
       var capEl = document.getElementById('dlCap');
+      var rampEl = document.getElementById('dlRamp');
       var pick = function (el, v) {
         if (!el || !el.options) return;
         for (var i = 0; i < el.options.length; i++) {
@@ -4236,7 +4287,8 @@ function downloadsPage() {
       pick(splitEl, s.downloadSplitThreshold || 1);
       pick(retryEl, s.downloadRetries || 8);
       pick(capEl, s.downloadSpeedCap || 0);
-      [connEl, splitEl, retryEl, capEl].forEach(function (el) { if (el) el.disabled = !accel; });
+      if (rampEl) rampEl.checked = s.downloadRampUp === true;
+      [connEl, splitEl, retryEl, capEl, rampEl].forEach(function (el) { if (el) el.disabled = !accel; });
       document.querySelectorAll('[data-turbo-dep]').forEach(function (r) { r.classList.toggle('dl-off', !accel); });
     }
     function save(patch) {
@@ -4249,6 +4301,9 @@ function downloadsPage() {
     });
     document.getElementById('dlConn').addEventListener('change', function () {
       save({ downloadConnections: parseInt(this.value, 10) || 16 });
+    });
+    document.getElementById('dlRamp').addEventListener('change', function () {
+      save({ downloadRampUp: this.checked });
     });
     document.getElementById('dlSplit').addEventListener('change', function () {
       save({ downloadSplitThreshold: parseInt(this.value, 10) || 1 });

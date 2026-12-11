@@ -1,4 +1,4 @@
-const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Menu, clipboard, dialog, safeStorage, screen, nativeImage, net, Notification, nativeTheme } = require('electron');
+const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Menu, clipboard, dialog, safeStorage, screen, nativeImage, net, Notification, nativeTheme, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -610,7 +610,7 @@ let settings = Object.assign(
   // downloadRetries is the auto-retry budget per connection / per download;
   // downloadSpeedCap (KB/s, 0 = unlimited) throttles all of one download's
   // connections together.
-  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 1024, frozenTabCap: 12, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [], downloadAccelerator: true, downloadConnections: 16, downloadSplitThreshold: 1, downloadRetries: 8, downloadSpeedCap: 0 },
+  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 1024, frozenTabCap: 12, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [], downloadAccelerator: true, downloadConnections: 16, downloadSplitThreshold: 1, downloadRetries: 8, downloadSpeedCap: 0, downloadRampUp: false },
   loadJSON('settings.json', {})
 );
 
@@ -4221,6 +4221,24 @@ function downloadFolderFor(url) {
 // doesn't fully trust keep using the native path, which gets its own
 // auto-resume instrumentation below — the two paths write the same entry
 // fields, so the UI is identical for both.
+//
+// Phase 1 of the download improvement plan adds on top, without touching
+// the correctness machinery (resume, If-Range, the completion gate):
+//   * stream-while-probing — Electron's item keeps streaming while the
+//     probe decides, so the probe deadline stops being a start-up latency
+//     floor (§5.1);
+//   * a true Pause — flushes the chains, writes the sidecar, closes the
+//     file, stops the sockets; Resume continues from the exact offsets
+//     (Pause keeps bytes, Cancel deletes them) (§5.2);
+//   * network-aware healing — a connectivity watcher holds live engines
+//     offline without burning retry budget and resumes them the moment the
+//     network is back (§5.3);
+//   * per-download diagnostics — probe duration, time to first byte, live/
+//     peak/average sockets, per-segment throughput, retry/stall/split
+//     counts, surfaced on the downloads page and logged (§5.4);
+//   * connection ramp-up — an experimental, default-off pacing that opens
+//     half the budget and climbs only while aggregate throughput climbs
+//     (§5.5).
 
 const fsp = fs.promises;
 const DL_FLUSH_BYTES = 256 * 1024;   // buffered bytes before one positional write
@@ -4247,7 +4265,10 @@ function dlCfg() {
     connections: clamp(settings.downloadConnections, 1, 32, 16),
     splitMB: clamp(settings.downloadSplitThreshold, 1, 512, 1),
     retries: clamp(settings.downloadRetries, 1, 30, 8),
-    capKBps: clamp(settings.downloadSpeedCap, 0, 1048576, 0)
+    capKBps: clamp(settings.downloadSpeedCap, 0, 1048576, 0),
+    // Connection ramp-up (plan §5.5, experiment): default OFF — see the
+    // settings normalization above.
+    ramp: settings.downloadRampUp === true
   };
 }
 
@@ -4347,7 +4368,38 @@ function dlTurbo(entry, job, restored) {
     // relaunched engine (auto-resume, a carve) can never leave an orphaned
     // loop streaming the same range alongside the new one — two writers on
     // one segment buffer would splice chunks together and corrupt the file.
-    loopSeq: 0
+    loopSeq: 0,
+    // Phase 1 (§5.2): a deliberate Pause — chains flushed, sidecar written,
+    // handle closed, sockets stopped — that keeps every byte. Resume reuses
+    // the interrupted path's relaunch. Paused loops die on this flag.
+    paused: false,
+    // Phase 1 (§5.3): the offline flip parked this engine on purpose. A
+    // failState racing the hold sees this and skips the budget/backoff —
+    // the connectivity watcher owns the recovery.
+    netHeld: false,
+    // Phase 1 (§5.5): connection ramp-up target (0 = no ramping). A fresh
+    // download with the experiment on opens half its budget and climbs to
+    // this many connections while aggregate throughput keeps climbing.
+    rampTarget: 0,
+    rampCheck: 0,
+    rampSpeed: 0,
+    // Phase 1 (§5.4) diagnostics: sampled once per tick, mirrored onto the
+    // entry as plain numbers for the downloads page's diagnostics line and
+    // the one-line-per-download log entry.
+    diag: {
+      t0: Date.now(),
+      probeMs: job.probeMs != null ? job.probeMs : null,
+      ttfbMs: null,
+      retries: 0,
+      stalls: 0,
+      splits: 0,
+      socksLive: 0,
+      socksPeak: 0,
+      socksSum: 0,
+      socksN: 0,
+      slowBps: 0,
+      medBps: 0
+    }
   };
   const sidecarPath = job.savePath + '.daybreak-dl.json';
   const segSpan = (s) => s.end - s.start + 1;
@@ -4412,7 +4464,7 @@ function dlTurbo(entry, job, restored) {
   // The sidecar is what makes a resume possible after an app restart: the
   // segment table, the URL the bytes came from and the validators (ETag /
   // Last-Modified) that let every later request notice a changed file.
-  function writeSidecar() {
+  function writeSidecar(sync) {
     if (!ctl.segs) return;
     try {
       const payload = {
@@ -4425,7 +4477,14 @@ function dlTurbo(entry, job, restored) {
         timestamp: Date.now(),
         segs: ctl.segs.map((s) => ({ s: s.start, e: s.end, r: s.received }))
       };
-      fs.writeFile(sidecarPath, JSON.stringify(payload), () => {});
+      if (sync) {
+        // State transitions (Pause, the offline hold) write the sidecar
+        // synchronously: the moment the entry parks, its resume point must
+        // already match what is on disk — no debounce window to crash into.
+        fs.writeFileSync(sidecarPath, JSON.stringify(payload));
+      } else {
+        fs.writeFile(sidecarPath, JSON.stringify(payload), () => {});
+      }
     } catch (err) { /* the sidecar is best-effort */ }
   }
   function writeSidecarSoon() {
@@ -4433,8 +4492,76 @@ function dlTurbo(entry, job, restored) {
     ctl.sidecarTimer = setTimeout(() => { ctl.sidecarTimer = null; writeSidecar(); }, 1000);
   }
 
+  // ---- Phase 1 (§5.4) diagnostics: one sample per tick ----
+  // Live sockets right now (every in-flight ranged request — the number
+  // that shows whether the configured budget is actually parallel), the
+  // peak and running average of that number (avg vs peak over a whole
+  // download is what settles the per-host socket-ceiling hypothesis), and
+  // per-segment throughput for this tick (median + slowest — the imbalance
+  // signal the Phase 2 rebalancer will key on). Everything lands on the
+  // entry as plain numbers, so the downloads page renders a diagnostics
+  // line without knowing any of this machinery.
+  function dlSampleDiag(dt) {
+    const g = ctl.diag;
+    g.socksLive = ctl.reqs.size;
+    if (g.socksLive > g.socksPeak) g.socksPeak = g.socksLive;
+    if (dt > 0) { g.socksSum += g.socksLive; g.socksN++; }
+    const rates = [];
+    for (const s of ctl.segs) {
+      const finished = s.received >= segSpan(s);
+      if (dt > 0 && !finished) {
+        const delta = s.received - (s.lastDiag || 0);
+        if (delta > 0) rates.push(delta / dt);
+      }
+      s.lastDiag = s.received;
+    }
+    if (rates.length) {
+      rates.sort((a, b) => a - b);
+      g.medBps = rates[Math.floor(rates.length / 2)];
+      g.slowBps = rates[0];
+    }
+    entry.diag = {
+      probeMs: g.probeMs,
+      ttfbMs: g.ttfbMs,
+      retries: g.retries,
+      stalls: g.stalls,
+      splits: g.splits,
+      socks: g.socksLive,
+      peak: g.socksPeak,
+      avg: g.socksN ? Math.round((g.socksSum / g.socksN) * 10) / 10 : 0,
+      slowBps: Math.round(g.slowBps),
+      medBps: Math.round(g.medBps)
+    };
+  }
+
+  // ---- Phase 1 (§5.5) connection ramp-up (experiment, default off) ----
+  // With downloadRampUp on, a fresh download opened HALF its budget; this
+  // step, every 2 s, adds one more connection while the aggregate speed is
+  // still climbing (≥ +10% over the previous window). A window that fails
+  // to grow ends the ramp: the server or the pipe is the ceiling, not the
+  // connection count, and extra sockets would only add queue depth.
+  // Budget, carve floor and split-safety rules are all the existing
+  // carveFrom machinery — ramping just paces it.
+  function dlRampStep(now) {
+    if (!ctl.rampTarget || ctl.paused || ctl.cancelled || ctl.finishing) return;
+    if (now - (ctl.rampCheck || 0) < 2000) return;
+    const prev = ctl.rampSpeed || 0;
+    const cur = entry.speed || 0;
+    ctl.rampCheck = now;
+    ctl.rampSpeed = cur;
+    const active = ctl.segs.filter((s) => s.received < segSpan(s)).length;
+    if (active >= ctl.rampTarget) { ctl.rampTarget = 0; return; } // fully ramped
+    if (!prev || cur >= prev * 1.1) {
+      // Ramp adds use the split rule's own per-piece floor (splitMB), not
+      // the 2 MB endgame floor — otherwise medium files could never climb
+      // past the halved initial split.
+      carveFrom(Math.max(dlCfg().splitMB * 1024 * 1024, DL_FLUSH_BYTES * 2));
+    }
+    else ctl.rampTarget = active; // plateau — stop where we are
+  }
+
   function tick() {
-    if (!ctl.segs || ctl.cancelled || ctl.finishing) return;
+    if (!ctl.segs || ctl.cancelled || ctl.finishing || ctl.paused) return;
     const now = Date.now();
     const got = dlReceived();
     const dt = (now - ctl.lastTick) / 1000;
@@ -4445,6 +4572,8 @@ function dlTurbo(entry, job, restored) {
     ctl.lastBytes = got;
     ctl.lastTick = now;
     entry.received = got;
+    dlSampleDiag(dt);
+    dlRampStep(now);
     writeSidecarSoon();
     saveDownloads(); // debounced write + debounced broadcast
   }
@@ -4473,7 +4602,10 @@ function dlTurbo(entry, job, restored) {
     // calls failState, but only the first schedules a cycle (the rest find
     // ctl.resumeTimer already pending) — 16 segments failing together must
     // not burn 16 cycles of the budget.
-    if (!ctl.resumeTimer) {
+    // A network hold (the offline flip parked this engine on purpose) owns
+    // the recovery: no budget burn, no backoff timer — the connectivity
+    // watcher resumes the engine the moment the network is back (§5.3).
+    if (!ctl.resumeTimer && !ctl.netHeld) {
       entry.autoResumes = (entry.autoResumes || 0) + 1;
       saveDownloads();
       const outerBudget = Math.max(12, job.cfg.retries * 2);
@@ -4530,10 +4662,11 @@ function dlTurbo(entry, job, restored) {
         else if (job.lastModified) req.setHeader('If-Range', job.lastModified);
       } catch (err) { done(err); return; }
       // Stall watchdog: a silent connection is dropped long before a human
-      // would notice anything is wrong.
+      // would notice anything is wrong. Each hit is counted for the
+      // diagnostics line (§5.4).
       const watch = setInterval(() => {
         if (inp && ctl.waiting.includes(inp)) { lastData = Date.now(); return; } // paused by the cap, not stalled
-        if (Date.now() - lastData > DL_STALL_MS) done(new Error('Connection stalled'));
+        if (Date.now() - lastData > DL_STALL_MS) { ctl.diag.stalls++; done(new Error('Connection stalled')); }
       }, 4000);
       req.on('response', (im) => {
         inp = im;
@@ -4556,6 +4689,10 @@ function dlTurbo(entry, job, restored) {
         }
         im.on('data', (chunk) => {
           lastData = Date.now();
+          // Time to first byte (§5.4): the engine's start-up cost, measured
+          // from the take-over — the number the stream-while-probing change
+          // (§5.1) is judged by.
+          if (ctl.diag.ttfbMs == null) ctl.diag.ttfbMs = Date.now() - ctl.diag.t0;
           // Token re-check before every write: after a carve the old socket
           // may deliver one straggler chunk — it must not land in the
           // buffer the new owner is already filling.
@@ -4610,22 +4747,30 @@ function dlTurbo(entry, job, restored) {
   // DL_CARVE_MIN bytes on both sides; the halved segment's loop token is
   // invalidated and its live socket aborted first (seg.halt), so the two
   // halves can never overlap or double-write.
-  function carveFrom() {
-    if (ctl.cancelled || ctl.finishing || !ctl.segs) return;
+  function carveFrom(minHalf) {
+    if (ctl.cancelled || ctl.finishing || ctl.paused || !ctl.segs) return;
     const cfg = dlCfg();
     // The budget counts LIVE connections — a finished piece isn't using
     // one anymore, so its slot returns to the pool and a carve may take
     // it. Without this, a download split into exactly cfg.connections
     // pieces (the default shape) could never carve at all.
+    // The ramping experiment (§5.5) may hold the ceiling below the user's
+    // configured maximum while it watches the aggregate climb.
     const active = ctl.segs.filter((s) => s.received < segSpan(s)).length;
-    if (active >= cfg.connections) return;
+    if (active >= Math.min(cfg.connections, ctl.rampTarget || cfg.connections)) return;
     let best = null;
     let bestRem = 0;
     for (const s of ctl.segs) {
       const rem = s.end - (s.start + s.received) + 1;
       if (rem > bestRem) { bestRem = rem; best = s; }
     }
-    if (!best || bestRem < DL_CARVE_MIN * 2) return;
+    // Piece floor: endgame carves keep DL_CARVE_MIN bytes per half (the
+    // classic 2 MB tail guard); ramp-driven adds may go down to the SAME
+    // per-piece minimum the initial split rule already accepts
+    // (splitMB) — never below it, and always far above DL_FLUSH_BYTES, so
+    // the tail still starts beyond anything the old stream has buffered.
+    const floor = Math.max(DL_FLUSH_BYTES * 2, minHalf || DL_CARVE_MIN);
+    if (!best || bestRem < floor * 2) return;
     // half ≥ DL_CARVE_MIN > DL_FLUSH_BYTES ≥ wn, so the tail always starts
     // beyond anything the old stream still has buffered.
     const half = Math.floor(bestRem / 2);
@@ -4635,6 +4780,7 @@ function dlTurbo(entry, job, restored) {
     const tail = { start: newStart, end: best.end, received: 0, wn: 0, wb: Buffer.allocUnsafe(DL_FLUSH_BYTES), chain: Promise.resolve() };
     best.end = newStart - 1;
     ctl.segs.push(tail);
+    ctl.diag.splits++;
     entry.connections = ctl.segs.filter((s) => s.received < segSpan(s)).length;
     writeSidecar();
     runSeg(best);
@@ -4668,6 +4814,30 @@ function dlTurbo(entry, job, restored) {
       entry.error = '';
       entry.resumable = false;
       entry.autoResumes = 0;
+      // Final diagnostics snapshot for the entry (live sockets are done —
+      // the aggregates stay as the download's record on the page).
+      entry.diag = {
+        probeMs: ctl.diag.probeMs,
+        ttfbMs: ctl.diag.ttfbMs,
+        retries: ctl.diag.retries,
+        stalls: ctl.diag.stalls,
+        splits: ctl.diag.splits,
+        socks: 0,
+        peak: ctl.diag.socksPeak,
+        avg: ctl.diag.socksN ? Math.round((ctl.diag.socksSum / ctl.diag.socksN) * 10) / 10 : 0,
+        slowBps: Math.round(ctl.diag.slowBps),
+        medBps: Math.round(ctl.diag.medBps)
+      };
+      // Phase 1 (§5.4): one scoreboard line per finished download — every
+      // later throughput claim in the improvement plan is checked against
+      // lines like this one.
+      const secs = Math.max(1, Math.round((Date.now() - ctl.diag.t0) / 1000));
+      const mb = Math.round(got / 10485.76) / 100;
+      console.log('[downloads] completed "' + entry.filename + '" — ' + mb + ' MB in ' + secs + 's' +
+        ' (' + (Math.round((mb / secs) * 100) / 100) + ' MB/s avg), peak ' + ctl.diag.socksPeak + ' sockets, retries ' +
+        ctl.diag.retries + ', stalls ' + ctl.diag.stalls + ', splits ' + ctl.diag.splits +
+        (ctl.diag.probeMs != null ? ', probe ' + ctl.diag.probeMs + ' ms' : '') +
+        (ctl.diag.ttfbMs != null ? ', first byte ' + ctl.diag.ttfbMs + ' ms' : ''));
       fs.unlink(sidecarPath, () => {});
       dlControllers.delete(entry.id);
       saveDownloads();
@@ -4693,9 +4863,10 @@ function dlTurbo(entry, job, restored) {
       // belongs to another loop, and a second live stream on the same
       // buffer would splice two responses together into corrupted bytes.
       // The state check retires loops while the engine is down (interrupted
-      // during failState): the file handle is closed then, a retry here
-      // could only write into a closed file and poison the next launch.
-      if (seg.loop !== myLoop || ctl.cancelled || ctl.finishing || entry.state === 'interrupted') return;
+      // by a failure or the network hold, paused by the user): the file
+      // handle is closed then, a retry here could only write into a closed
+      // file and poison the next launch.
+      if (seg.loop !== myLoop || ctl.cancelled || ctl.finishing || ctl.paused || entry.state === 'interrupted' || entry.state === 'paused') return;
       if (seg.received >= span) { segDone(); return; }
       // Drop bytes that are still only in the scratch buffer: the retry
       // re-requests from the flushed offset, and a fresh stream writing
@@ -4704,16 +4875,17 @@ function dlTurbo(entry, job, restored) {
       // buffer's worth per failure.
       if (seg.wn) seg.wn = 0;
       attempt++;
+      if (attempt > 1) ctl.diag.retries++;
       if (attempt > maxAttempts) {
         failState('The download kept dropping after ' + maxAttempts + ' retries.');
         return;
       }
       streamSeg(seg).then(() => {
-        if (seg.loop !== myLoop || entry.state === 'interrupted') return;
+        if (seg.loop !== myLoop || ctl.paused || entry.state === 'interrupted' || entry.state === 'paused') return;
         if (seg.received >= span) segDone();
         else next();
       }).catch((err) => {
-        if (seg.loop !== myLoop || ctl.cancelled || ctl.finishing || entry.state === 'interrupted') return;
+        if (seg.loop !== myLoop || ctl.cancelled || ctl.finishing || ctl.paused || entry.state === 'interrupted' || entry.state === 'paused') return;
         if (ctl.writeErr) {
           failState('Could not save the file: ' + (ctl.writeErr.message || 'write error'));
           return;
@@ -4751,6 +4923,17 @@ function dlTurbo(entry, job, restored) {
       // chosen maximum.
       let n = Math.min(cfg.connections, Math.max(1, Math.floor(total / (cfg.splitMB * 1024 * 1024))));
       if (!Number.isFinite(n) || n < 1) n = 1;
+      // Connection ramp-up (§5.5, default off): a FRESH download with the
+      // experiment enabled opens HALF its budget and climbs toward the full
+      // n only while the aggregate keeps improving (dlRampStep). Restored
+      // resumes never ramp — their segment table is already the shape the
+      // first launch chose for them.
+      if (fresh && cfg.ramp && n > 2) {
+        ctl.rampTarget = n;
+        n = Math.max(2, Math.ceil(n / 2));
+      } else if (fresh) {
+        ctl.rampTarget = 0;
+      }
       if (fresh || !ctl.segs) {
         const base = Math.floor(total / n);
         ctl.segs = [];
@@ -4840,6 +5023,12 @@ function dlTurbo(entry, job, restored) {
   ctl.resume = () => {
     if (ctl.cancelled || ctl.finishing) return;
     if (ctl.resumeTimer) { clearTimeout(ctl.resumeTimer); ctl.resumeTimer = null; }
+    // A resume from Pause or from the network hold clears those flags —
+    // the engine owns itself again (a later failure budgets normally).
+    ctl.paused = false;
+    ctl.netHeld = false;
+    ctl.rampCheck = 0;
+    ctl.rampSpeed = 0;
     entry.state = 'progressing';
     entry.error = '';
     entry.resumable = false;
@@ -4848,8 +5037,144 @@ function dlTurbo(entry, job, restored) {
     launch(false); // continue from exactly where the segments stand
   };
 
+  // ---- Pause (plan §5.2): a deliberate stop that keeps every byte ----
+  // Cancel means gone (partial + sidecar deleted, see ctl.cancel); Pause
+  // means kept. Every in-flight request is aborted, the segment chains
+  // settle, the sidecar is written NOW (not on the one-second debounce),
+  // the file handle closes and the entry parks as "paused". Resume reuses
+  // the exact relaunch path an interrupted download takes — from the
+  // offsets the sidecar just confirmed. Paused loops die on ctl.paused /
+  // the paused state check, so nothing keeps streaming behind the pause.
+  ctl.pause = () => {
+    if (ctl.cancelled || ctl.finishing || ctl.paused) return;
+    ctl.paused = true;
+    if (ctl.resumeTimer) { clearTimeout(ctl.resumeTimer); ctl.resumeTimer = null; }
+    if (ctl.sidecarTimer) { clearTimeout(ctl.sidecarTimer); ctl.sidecarTimer = null; }
+    if (ctl.tickTimer) { clearInterval(ctl.tickTimer); ctl.tickTimer = null; }
+    stopRequests();
+    stopRefill();
+    // Let pending per-segment chains settle: a flush queued when the pause
+    // landed will find the handle closed and fail — swallow that here (the
+    // bytes it carried are re-requested on resume) instead of leaving an
+    // unhandled rejection behind.
+    for (const s of ctl.segs || []) { s.chain.catch(() => {}); }
+    // The row now shows the DISK-CONFIRMED count, not the last tick's
+    // buffered figure — Pause is the honesty point of the byte budget.
+    entry.received = ctl.segs ? ctl.segs.reduce((a, s) => a + s.received, 0) : entry.received;
+    entry.state = 'paused';
+    entry.speed = 0;
+    entry.resumable = true;
+    entry.error = '';
+    writeSidecar(true);
+    closeFile();
+    saveDownloads();
+  };
+
+  // ---- Network hold (plan §5.3): the offline flip parks a live engine
+  // WITHOUT burning any retry budget — no autoResumes increment, no
+  // backoff timer, just a controlled stop with the sidecar written. The
+  // connectivity watcher (dlNetFlip below) resumes the engine the moment
+  // the network is back. A failState that races this hold (its sockets
+  // dying underneath it) sees ctl.netHeld and skips the budget entirely.
+  ctl.netHold = () => {
+    if (ctl.cancelled || ctl.finishing || ctl.paused) return;
+    if (entry.state !== 'progressing') return; // already down — its own path owns recovery
+    ctl.netHeld = true;
+    stopRequests();
+    stopRefill();
+    if (ctl.tickTimer) { clearInterval(ctl.tickTimer); ctl.tickTimer = null; }
+    for (const s of ctl.segs || []) { s.chain.catch(() => {}); } // settle queued flushes — same as Pause
+    entry.received = ctl.segs ? ctl.segs.reduce((a, s) => a + s.received, 0) : entry.received;
+    entry.state = 'interrupted';
+    entry.error = 'Waiting for the network…';
+    entry.speed = 0;
+    entry.resumable = true;
+    writeSidecar(true);
+    closeFile();
+    saveDownloads();
+  };
+
   launch(!restored);
   return ctl;
+}
+
+// ---- Network-aware healing (plan §5.3) ----
+//
+// The auto-resume backoff (2 s → 15 s) rides out outages, but it waits out
+// its timer blindly: a network that returns after one second still waits
+// five. The watcher below makes healing event-driven. Chromium already
+// tracks connectivity for every renderer (navigator.onLine) — net.isOnline()
+// reads the same signal in the main process, polled once a second purely to
+// catch the FLIP. On offline, live engines take a controlled hold that
+// burns no retry budget; on online, every held or mid-backoff engine
+// resumes at once. The per-entry auto-resume budget still counts each
+// healing cycle, so a router flapping every few seconds cannot loop
+// forever — it just settles as Failed with a Resume button, exactly as
+// before. Sleep/wake gets the same instant-heal path via powerMonitor.
+let dlNetUp = true;
+let dlNetWatcher = null;
+function dlNetFlip(up) {
+  if (!up) {
+    // Offline: park every live turbo engine deliberately. A held engine's
+    // failState (its sockets dying underneath it) finds ctl.netHeld set and
+    // skips the budget + backoff scheduling entirely. An engine already
+    // mid-backoff is waiting to retry INTO the dead network — stop its
+    // timer; the reconnect flip owns it now. Native items need no hold
+    // here: their retry path checks dlNetUp and parks itself the same way.
+    for (const d of downloads) {
+      if (!d) continue;
+      const ctl = dlControllers.get(d.id);
+      if (!ctl) continue;
+      if (d.state === 'progressing' && typeof ctl.netHold === 'function') ctl.netHold();
+      else if (ctl.resumeTimer && d.state === 'interrupted') { clearTimeout(ctl.resumeTimer); ctl.resumeTimer = null; }
+    }
+    saveDownloads();
+    return;
+  }
+  // Online: instant healing. One count per outage either way — an engine
+  // whose failState already budgeted during the drop (it left a timer
+  // behind) is resumed WITHOUT a second increment; a held engine gets
+  // exactly one here. Engines that failed for non-network reasons (no
+  // timer, no hold) are not the watcher's call — the Resume button stays.
+  const budget = Math.max(12, dlCfg().retries * 2);
+  let touched = false;
+  for (const d of downloads) {
+    if (!d || d.state !== 'interrupted') continue;
+    const ctl = dlControllers.get(d.id);
+    if (!ctl || ctl.cancelled || ctl.finishing) continue;
+    const scheduled = !!ctl.resumeTimer;
+    const held = ctl.netHeld === true;
+    if (!scheduled && !held) continue;
+    if (!scheduled) d.autoResumes = (d.autoResumes || 0) + 1;
+    if ((d.autoResumes || 0) > budget) continue; // flap-storm guard — the Resume button remains
+    touched = true;
+    try {
+      if (typeof ctl.resumeAuto === 'function') ctl.resumeAuto(); // native: budgeted auto path
+      else ctl.resume(); // turbo: the same relaunch path everything else uses
+    } catch (err) { /* the next poll or the user's Resume button */ }
+  }
+  if (touched) saveDownloads();
+}
+function dlStartNetWatcher() {
+  if (dlNetWatcher) return;
+  try { dlNetUp = net.isOnline(); } catch (err) { dlNetUp = true; }
+  dlNetWatcher = setInterval(() => {
+    let up;
+    try { up = net.isOnline(); } catch (err) { return; }
+    if (up !== dlNetUp) {
+      dlNetUp = up;
+      try { dlNetFlip(up); } catch (err) { /* never let the watcher take the app down */ }
+    }
+  }, 1000);
+  // Wake from sleep: sockets died under the app while it was suspended.
+  // Heal exactly like a reconnect (budgeted) instead of waiting out the
+  // longest backoff step.
+  try {
+    powerMonitor.on('resume', () => {
+      try { dlNetUp = net.isOnline(); } catch (err) { /* keep last known */ }
+      try { dlNetFlip(true); } catch (err) { /* guarded */ }
+    });
+  } catch (err) { /* powerMonitor unavailable in this environment */ }
 }
 
 // The will-download path for one session (the default session and the
@@ -4857,6 +5182,7 @@ function dlTurbo(entry, job, restored) {
 // here; the probe then decides whether the turbo engine or the instrumented
 // native path carries it.
 function setupDownloadsFor(ses, priv) {
+  dlStartNetWatcher(); // the §5.3 connectivity watcher starts once, idempotent
   ses.on('will-download', (_event, item, wc) => {
     // The page that started this download. Electron's DownloadItem has no
     // referrer API — the previous build called item.getReferrer() here,
@@ -4904,6 +5230,7 @@ function setupDownloadsFor(ses, priv) {
       entry.resumable = false;
       entry.autoResumes = 0;
       entry.timestamp = Date.now();
+      entry.diag = { probeMs: null, ttfbMs: null, retries: 0 };
     } else {
       entry = {
         id: randomUUID(),
@@ -4919,7 +5246,11 @@ function setupDownloadsFor(ses, priv) {
         connections: 0,
         resumable: false,
         error: '',
-        autoResumes: 0
+        autoResumes: 0,
+        // Phase 1 (§5.4): both paths record the same core numbers — probe
+        // duration, time to first byte and the retry count — while the
+        // turbo engine adds the socket/segment aggregates on top.
+        diag: { probeMs: null, ttfbMs: null, retries: 0 }
       };
       downloads.push(entry);
       if (downloads.length > DOWNLOADS_MAX) downloads = downloads.slice(downloads.length - DOWNLOADS_MAX);
@@ -4936,6 +5267,7 @@ function setupDownloadsFor(ses, priv) {
     let takenOver = false;
     let nativeRetries = 0;
     let nativeResuming = false;
+    let nativePaused = false; // §5.2: the user's deliberate Pause on a native item
     let lastRec = entry.received;
     let lastTs = Date.now();
     const nativeFail = (msg) => {
@@ -4948,9 +5280,23 @@ function setupDownloadsFor(ses, priv) {
     };
     const nativeRetry = () => {
       if (entry.state === 'cancelled' || entry.state === 'completed') return;
+      if (nativePaused) return;
+      // Offline (plan §5.3): hold without burning any budget — no retry is
+      // scheduled, the entry parks with its bytes until the connectivity
+      // watcher resumes it the moment the network is back.
+      if (!dlNetUp) {
+        nativeController.netHeld = true;
+        entry.state = 'interrupted';
+        entry.error = 'Waiting for the network…';
+        entry.speed = 0;
+        entry.resumable = true;
+        saveDownloads();
+        return;
+      }
       if (nativeResuming) return;
       if (nativeRetries >= dlCfg().retries) { nativeFail(); return; }
       nativeRetries++;
+      if (entry.diag) entry.diag.retries = nativeRetries;
       nativeResuming = true;
       const backoff = Math.min(800 * nativeRetries, 4000);
       setTimeout(() => {
@@ -4988,11 +5334,14 @@ function setupDownloadsFor(ses, priv) {
       } catch (err) { nativeFail('This download could not be restarted.'); }
     };
     const nativeController = {
+      netHeld: false, // §5.3: set while the offline hold owns this entry
       cancel: () => {
         entry.state = 'cancelled';
         try { item.cancel(); } catch (err) { /* already done */ }
       },
       resume: () => {
+        nativeController.netHeld = false;
+        nativePaused = false; // a paused item resuming manually streams again
         try {
           if (item.canResume()) {
             entry.state = 'progressing';
@@ -5002,15 +5351,52 @@ function setupDownloadsFor(ses, priv) {
             item.resume();
           } else nativeReissue(false); // manual — resets the automatic budget
         } catch (err) { nativeReissue(false); }
+      },
+      // Pause (plan §5.2): Electron's own item pause keeps the partial on
+      // disk; the existing Resume path continues it. Same rule as the
+      // engine: Pause means kept, Cancel means gone.
+      pause: () => {
+        if (nativePaused) return;
+        if (entry.state !== 'progressing') return;
+        nativePaused = true;
+        try { item.pause(); } catch (err) { /* item already stopped */ }
+        entry.state = 'paused';
+        entry.speed = 0;
+        entry.error = '';
+        entry.resumable = true;
+        saveDownloads();
+      },
+      // Auto-heal (plan §5.3): the reconnect flip's entry point. Resumes
+      // the item itself when it can; a dead item goes through the BUDGETED
+      // automatic reissue — never the manual path, which resets the budget
+      // and would let a flapping network loop forever.
+      resumeAuto: () => {
+        if (entry.state === 'cancelled' || entry.state === 'completed') return;
+        nativeController.netHeld = false;
+        nativePaused = false;
+        try {
+          if (item.canResume()) {
+            entry.state = 'progressing';
+            entry.error = '';
+            entry.speed = 0;
+            entry.resumable = false;
+            saveDownloads();
+            item.resume();
+          } else nativeReissue(true);
+        } catch (err) { nativeReissue(true); }
       }
     };
     dlControllers.set(entry.id, nativeController);
     item.on('updated', (_e2, state) => {
       if (takenOver) return; // the turbo engine owns this entry now
+      if (nativePaused) return; // paused rows freeze on purpose (§5.2)
       if (entry.state === 'cancelled' || entry.state === 'completed') return;
       const rec = item.getReceivedBytes();
       const now = Date.now();
       const dt = now - lastTs;
+      // Time to first byte (§5.4): the native path's start-up cost, from
+      // entry creation to the first progress tick that carries bytes.
+      if (entry.diag && entry.diag.ttfbMs == null && rec > 0) entry.diag.ttfbMs = now - entry.timestamp;
       if (dt > 300 && rec >= lastRec) {
         const inst = ((rec - lastRec) / dt) * 1000;
         entry.speed = entry.speed ? (entry.speed * 0.5 + inst * 0.5) : inst;
@@ -5038,6 +5424,9 @@ function setupDownloadsFor(ses, priv) {
         entry.speed = 0;
         entry.error = '';
         entry.resumable = false;
+        console.log('[downloads] completed "' + entry.filename + '" — native path' +
+          (entry.diag && entry.diag.ttfbMs != null ? ', first byte ' + entry.diag.ttfbMs + ' ms' : '') +
+          (entry.diag && entry.diag.retries ? ', retries ' + entry.diag.retries : ''));
         saveDownloads();
         return;
       }
@@ -5063,7 +5452,10 @@ function setupDownloadsFor(ses, priv) {
       if (settled) return;
       settled = true;
       if (entry.state === 'cancelled') { try { item.cancel(); } catch (err) { /* gone */ } return; }
-      // Hand the stream back to Electron untouched.
+      // Stream-while-probing (plan §5.1): the item was never held back, so
+      // the bytes it streamed during the probe window are the download's
+      // real first kilobytes — nothing to hand back. resume() stays as a
+      // no-op safety net for any path that did pause the item.
       try { item.resume(); } catch (err) { /* was never paused */ }
     };
     const takeOver = (probe) => {
@@ -5073,11 +5465,17 @@ function setupDownloadsFor(ses, priv) {
       if (entry.state === 'cancelled') return;
       dlControllers.delete(entry.id); // the native controller is obsolete
       try { item.cancel(); } catch (err) { /* already stopped */ }
-      // The pause window can leave an Electron partial at the save path —
-      // clear it (and any stale sidecar) so the engine starts clean.
+      // Stream-while-probing leaves the probe window's kilobytes in
+      // Electron's partial at the save path — clear it (and any stale
+      // sidecar) so the engine starts clean; the engine's own 'w+' open
+      // truncates as the backstop. The wasted bytes are the probe round
+      // trip — the price of never holding the stream back.
       const partial = item.getSavePath();
       if (partial && partial !== savePath) fs.unlink(partial, () => {});
+      fs.unlink(savePath, () => {});
       fs.unlink(savePath + '.daybreak-dl.json', () => {});
+      console.log('[downloads] turbo take-over: "' + entry.filename + '" (' + probe.total + ' bytes' +
+        (probeMs != null ? ', probe ' + probeMs + ' ms' : '') + ')');
       dlTurbo(entry, {
         ses,
         url: entry.url,
@@ -5086,20 +5484,33 @@ function setupDownloadsFor(ses, priv) {
         etag: probe.etag || '',
         lastModified: probe.lastModified || '',
         savePath,
+        probeMs,
         cfg: dlCfg()
       });
     };
-    // Hold Electron's stream while the probe decides. The pause keeps the
-    // native partial at ~zero; resume() hands it back untouched whenever
-    // the probe stands down.
-    try { item.pause(); } catch (err) { /* keep flowing — probe still decides */ }
+    // Stream-while-probing (plan §5.1): Electron's item KEEPS STREAMING
+    // while the probe decides. The old code paused it here, which made the
+    // probe deadline a start-up latency floor — a slow-responding host
+    // stopped bytes for up to 9.5 s before the fallback even began. Now a
+    // probe hit costs only the round trip's kilobytes (cancelled and
+    // truncated on take-over); a probe miss continues the native stream
+    // with nothing lost at all. The 9.5 s deadline stays purely as the
+    // safety net for a hung probe.
+    const probeT0 = Date.now();
+    let probeMs = null;
     const probeDeadline = setTimeout(settleNative, 9500);
     dlProbe(ses, entry.url, initiatorUrl).then((probe) => {
       clearTimeout(probeDeadline);
+      probeMs = Date.now() - probeT0;
+      if (entry.diag) entry.diag.probeMs = probeMs;
       const cfg3 = dlCfg();
       const big = probe.total >= cfg3.splitMB * 1024 * 1024;
       if (probe.ok && probe.ranges && big) takeOver(probe);
-      else settleNative();
+      else {
+        console.log('[downloads] native path (' + (probe.reason ||
+          (probe.ranges ? 'below split threshold' : 'no byte ranges')) + '): "' + entry.filename + '"');
+        settleNative();
+      }
     });
   });
 }
@@ -8131,6 +8542,30 @@ ipcMain.handle('downloads:cancel', (_e, id) => {
   return { ok: true };
 });
 
+// Pause: a live engine (turbo or native) stops its sockets and keeps every
+// byte — segment chains flushed, sidecar written, file handle closed — and
+// Resume continues from exactly those offsets. Pause means kept; Cancel
+// (the handler above) means gone: it deletes the partial + sidecar by
+// design, which is why the two buttons sit apart on the downloads page.
+ipcMain.handle('downloads:pause', (_e, id) => {
+  const ctl = dlControllers.get(id);
+  if (ctl && typeof ctl.pause === 'function') {
+    ctl.pause();
+    return { ok: true };
+  }
+  // No live engine: a stale row can only be parked honestly (it keeps its
+  // bytes and shows Resume), never "frozen mid-flight".
+  const d = downloads.find((x) => x.id === id);
+  if (d && d.state === 'progressing') {
+    d.state = 'paused';
+    d.speed = 0;
+    d.error = '';
+    d.resumable = !!d.savePath || /^https?:\/\//i.test(d.url || '');
+    saveDownloads();
+  }
+  return { ok: true };
+});
+
 // Resume an interrupted download. Priority order: a live controller resumes
 // in place; a turbo sidecar restores the segment table and continues from
 // the exact bytes on disk (even after an app restart); anything else — the
@@ -9034,6 +9469,11 @@ ipcMain.handle('settings:set', (_e, partial) => {
   settings.downloadRetries = clampNum(settings.downloadRetries, 1, 30, 8);
   settings.downloadSpeedCap = clampNum(settings.downloadSpeedCap, 0, 1048576, 0);
   settings.downloadAccelerator = settings.downloadAccelerator !== false;
+  // Connection ramp-up (the Download settings section's experimental row):
+  // a strict boolean, default OFF — the default path must stay
+  // deterministic (every connection opens at once), and only an explicit
+  // true in settings.json enables the paced ramp.
+  settings.downloadRampUp = settings.downloadRampUp === true;
   saveSettings();
   refreshAdBlockSets();
   if (settings.adBlockEnabled !== adBlockWas) setAdBlockerActive();

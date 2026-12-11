@@ -3827,6 +3827,10 @@
     if (d.state === 'completed') return { text: 'Done', cls: 'done' };
     if (d.state === 'cancelled') return { text: 'Cancelled', cls: '' };
     if (d.state === 'interrupted') return { text: 'Failed', cls: 'err' };
+    // Paused rows keep their bytes on disk — the tray labels them instead
+    // of pretending they are still moving; the full Pause/Resume controls
+    // live on the Downloads page.
+    if (d.state === 'paused') return { text: 'Paused', cls: '' };
     var pct = d.total > 0 ? Math.min(100, Math.round((d.received / d.total) * 100)) : 0;
     // Live speed rides along so the tray reads like a download manager,
     // not just a number counting up.
@@ -3846,7 +3850,7 @@
     listEl.innerHTML = recent.map(function (d) {
       var stt = dlStateOf(d);
       var pct = d.total ? Math.round((d.received / d.total) * 100) : 0;
-      var bar = d.state === 'progressing'
+      var bar = (d.state === 'progressing' || d.state === 'paused')
         ? '<div class="dl-track"><div class="dl-fill" style="width:' + pct + '%"></div></div>' : '';
       // filename/url come from the remote server — escaped, never markup.
       var acts = d.state === 'completed'

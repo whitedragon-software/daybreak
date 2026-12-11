@@ -1613,7 +1613,8 @@ downloads can never break. Stability rides on top of speed:
   plus a sidecar file (`<savePath>.daybreak-dl.json`) describing every
   segment; resume continues from exactly those bytes, automatically with
   a budget or from the Resume button, including after an app restart.
-  Failed rows offer Resume and Show partial; running rows offer Cancel.
+  Failed rows offer Resume and Show partial; running rows offer Pause and
+  Cancel.
 - **Verified completion** — a download only reads "Completed" after its
   byte count matches the server's Content-Length; a truncated file can
   never masquerade as finished.
@@ -1621,10 +1622,37 @@ downloads can never break. Stability rides on top of speed:
   no-range servers) get the same auto-resume instrumentation, so a
   network hiccup heals itself instead of surfacing "Failed".
 
+Phase 1 of the download improvement plan refines the start and the
+controls without touching any of the correctness machinery above:
+
+- **Stream while probing** — Electron's item keeps streaming while the
+  ranged probe decides, so a slow-responding server no longer delays the
+  first byte (the old probe window could hold bytes for up to ~9.5 s). A
+  probe hit costs only the round trip's kilobytes; a miss continues
+  natively with nothing lost.
+- **A true Pause** — Pause keeps bytes, Cancel deletes them. Pausing
+  flushes the segment chains, writes the sidecar, closes the file and
+  stops the sockets; Resume continues from the exact offsets on disk.
+- **Instant, network-aware healing** — a connectivity watcher holds live
+  engines while offline without burning any retry budget and resumes them
+  the moment the network is back (sleep/wake included), instead of
+  waiting out the exponential backoff. The existing budget still guards
+  against a router flapping every few seconds.
+- **Per-download diagnostics** — each row shows a dim line with the time
+  to first byte, the probe duration, live/peak/average socket count,
+  retries, stalls, dynamic splits and the slowest segment; the main
+  process logs one scoreboard line per finished download. This is the
+  measurement layer the rest of the plan is checked against.
+- **Connection ramp-up (experimental, default off)** — a Download
+  settings switch: start a fresh download with half its connection budget
+  and add one connection every couple of seconds only while the total
+  speed keeps climbing.
+
 The **Download settings section** on the Downloads page
 (`daybreak://downloads`) holds the whole configuration where downloads
 live: the Turbo master switch, the parallel connections per download
-(1–16), the split threshold (files below 1/2/5/10/20 MB use one
+(1–16), the experimental connection ramp-up switch (default off), the
+split threshold (files below 1/2/5/10/20 MB use one
 connection — splitting tiny files costs more than it saves), the
 auto-retry attempts (3/8/16/30), the speed limit (Unlimited up to
 10 MB/s — a cap over one download's connections combined, applied with a

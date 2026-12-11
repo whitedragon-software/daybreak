@@ -615,6 +615,9 @@ if (window.location.protocol === 'daybreak:') {
     // stand — the Download settings section on the same page tunes how.
     cancelDownload: (id) => ipcRenderer.invoke('downloads:cancel', id),
     resumeDownload: (id) => ipcRenderer.invoke('downloads:resume', id),
+    // Pause keeps every byte (sidecar + partial stay, sockets stop); Resume
+    // continues from the exact offset. Cancel deletes — these two never do.
+    pauseDownload: (id) => ipcRenderer.invoke('downloads:pause', id),
     // The download folder (Settings → Downloads → Location). choose opens
     // the native directory picker in the main process; the page only ever
     // sees the folder path for display.
