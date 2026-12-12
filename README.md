@@ -249,8 +249,12 @@ second with a tame mechanical tick, no overshoot bounce) or **flip** (a
 split-flap clock: the full six-card HH:MM:SS board — the seconds flip
 in real cards too, one size quieter than the hour/minute pair — with
 every card's two halves animation-locked in sync so the top and bottom
-never drift onto different digits, and the date + AM/PM beside it as
-the quiet column). The little
+never drift onto different digits — locked even across freezes and
+hidden-tab pauses: a page parked mid-flip repaints the pair on its very
+next tick — with a crisp ~0.26 s flap so the card rests showing ONE
+digit most of every second instead of reading half-changed, and with a
+row that can never overflow the widget: the clock keeps its size while
+the date + AM/PM column flexes down with an ellipsis). The little
 switch button on the card header (and the same toggle in the Time app)
 flips between them; the choice persists and applies to BOTH the widget
 and the Time app — flipping it in either place re-styles the other
@@ -424,6 +428,20 @@ overlay's document, every tab relays a bare `mousedown` event through
 its reserved space is kept while it is open. Menus also cap their height
 to the real space below their anchor and scroll internally, so a very
 flat window scrolls them instead of clipping them.
+
+The same growth used to swallow scrolling too: wheel events over the
+grown strip hit the overlay and went nowhere, so the page could not be
+scrolled while a menu was open. The overlay now forwards every wheel
+that is NOT over an open menu back through main.js
+(`ui:forwardWheel`), which re-emits it as a real mouse-wheel input into
+the view under the cursor — split-screen aware, with the toolbar strip
+excluded — so the page scrolls under an open menu just like in a normal
+browser, and the menu stays open. And because several popovers re-render
+while open (the downloads tray's async refresh and progress tick, the
+shield popup's state fetch), each one re-measures and re-reserves its
+overlay strip after every re-render (`syncMenuSize`) instead of the
+one-time open measurement — a list that grows after opening can no
+longer have its bottom half clipped by the stale bounds.
 
 ### Dragging and resizing
 
@@ -1125,7 +1143,11 @@ reminder tool, three panels deep:
   six cards (HH:MM:SS), each a physical-looking tile with a gradient face,
   a hairline seam and a soft shadow, whose top half swings down when its
   digit changes; the animation is self-healing, so an interrupted flip can
-  never leave the card's top and bottom halves showing different digits,
+  never leave the card's top and bottom halves showing different digits —
+  including a flip interrupted by the page being frozen or hidden: the
+  card repaints itself on the next tick — and the flap is tuned crisp
+  (~0.13 s fold + 0.13 s rise) so a per-second flip reads as one quick
+  flick rather than a card that sits half-changed for half the second,
   and the AM/PM chip and the full weekday/date line sit under
   the board. The choice persists in the same shared-store key the New
   Tab's Time widget reads, so switching here re-styles the home-screen
@@ -1455,11 +1477,17 @@ swept every 15 seconds:
    frozen through the DevTools protocol: JavaScript pauses while the DOM,
    the typed values and the whole heap stay in RAM. Switching back resumes
    it instantly — no reload, nothing lost.
-3. **Discard — only under real pressure.** The renderer is killed (the tab
-   reloads on revisit) only when system free RAM drops under the threshold
-   (1024 MB by default, any value from 0 — never discard — to 16384 MB) or
-   when more tabs sit frozen than the frozen-tab cap allows (12 by default,
-   0–500). Frozen tabs go first, and a burst cap keeps one sweep from
+3. **Discard — only under real pressure, and OFF by default.** The renderer
+   is killed (the tab reloads on revisit) only when system free RAM drops
+   under the threshold or when more tabs sit frozen than the frozen-tab cap
+   allows — and since 1.5.0 BOTH thresholds ship at 0, which disables the
+   tier entirely: Memory Saver must never force a reload, so by default a
+   tab keeps its state no matter how long it sits in the background, and
+   the lifecycle is throttle + freeze only. Settings values left at the old
+   shipped defaults (1024 MB / 24 tabs) migrate to 0 automatically; a value
+   you set yourself is kept, so desks that want the old trade can re-arm
+   either tier (any value from 0 — never discard — to 16384 MB, cap 0–500).
+   Frozen tabs would go first, and a burst cap keeps one sweep from
    emptying the window.
 
 All three thresholds are free-form numbers in Settings → Performance —
@@ -1648,10 +1676,10 @@ the engine and keeps the standard Electron path untouched, so unusual
 downloads can never break. Stability rides on top of speed:
 
 - **Retries and a stall watchdog** — every connection carries its own
-  retry budget with backoff, and a connection silent for 10 seconds is
+  retry budget with backoff, and a connection silent for 8 seconds is
   dropped and re-requested from its own offset instead of blocking the
   file forever; a request that dials but never receives its response
-  headers within 10 seconds (a network that reconnected but is not
+  headers within 7 seconds (a network that reconnected but is not
   actually routing yet) is dropped the same way instead of sitting until
   the multi-minute connect timeout. If-Range (ETag, else Last-Modified)
   rides on every ranged
@@ -1671,7 +1699,25 @@ downloads can never break. Stability rides on top of speed:
   the row reads **"Finishing…"** from the moment the last socket is done
   until the verification lands, and the disk flush runs in the background
   after the Completed flip (the bytes are already complete in the OS
-  cache) — no more silent sit at 100%.
+  cache) — no more silent sit at 100%. Two further tails are trimmed on
+  top: a segment whose FINAL byte just landed flushes and finishes
+  immediately instead of waiting for the server to close the connection
+  (a hung keep-alive socket used to park the last segment until the stall
+  watchdog's whole silence window), and every state flip — Finishing,
+  Completed, Failed, Paused, held for the network — broadcasts to every
+  window IMMEDIATELY instead of riding the debounced store write, so the
+  gap from 100% to Done is the file close, not a silence.
+- **Failed shows fast when the internet dies** — the OS connectivity flag
+  can stay "online" while the actual route is dead (router up, WAN down,
+  a captive portal, a VPN tunnel that dropped inside a still-connected
+  socket), and a download in that state used to sit at a frozen percentage
+  for up to a minute before any word of failure. A dead-pipe watchdog
+  now trips when a running download receives ZERO bytes for 12 seconds
+  while its sockets should be streaming: the engine parks exactly like
+  an offline flip, the row flips to **Failed — "No internet connection —
+  it resumes automatically when the network is back"** with Continue and
+  Retry buttons within seconds, and the probe-hold auto-resumes it the
+  moment traffic actually flows.
 - **Native-path resilience** — downloads that stay native (small files,
   no-range servers) get the same auto-resume instrumentation, so a
   network hiccup heals itself instead of surfacing "Failed".

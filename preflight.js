@@ -206,12 +206,19 @@ check(/function wakeRound\(/.test(mainSrc), 'memory saver: wakeRound escalation 
 check(/_frozenAt/.test(mainSrc), 'memory saver: park timestamp recorded');
 check(!/DevTools owns the protocol client[\s\S]{0,400}wc\.reload\(\); \} catch \(e2\)/.test(mainSrc),
   'memory saver: DevTools-owns-client path no longer reloads immediately');
-check(/frozenTabCap: 24/.test(mainSrc), 'memory saver: frozenTabCap default raised to 24');
-// Downloads: retry + finishing + probe hold + speed switch
+check(/discardRamMB: 0, frozenTabCap: 0/.test(mainSrc), 'memory saver: pressure-discard tiers default OFF (never forces a reload)');
+check(/clampNum\(settings\.discardRamMB, 0, 16384, 0\)/.test(mainSrc), 'memory saver: unset discard threshold falls back to disabled');
+// Downloads: retry + finishing + probe hold + dead-pipe watchdog + speed
 check(mainChannels.has('downloads:retry'), 'downloads: retry handler registered');
 check(/state = 'finishing'/.test(mainSrc), 'downloads: finishing state before finalization');
 check(/startProbeHold/.test(mainSrc), 'downloads: connectivity probe-hold present');
 check(/DL_FIRSTBYTE_MS/.test(mainSrc), 'downloads: dial deadline constant present');
+check(/DL_DEAD_MS/.test(mainSrc), 'downloads: dead-pipe watchdog threshold present');
+check(/function parkDeadPipe\(/.test(mainSrc), 'downloads: dead-pipe park (fast Failed on no internet) present');
+check(/saveDownloadsNow/.test(mainSrc), 'downloads: immediate broadcast on state flips present');
+check(/Early end: this segment's LAST byte/.test(mainSrc), 'downloads: last-byte early-complete (no wait for socket end) present');
+check(/DL_STALL_MS = 8 \* 1000/.test(mainSrc), 'downloads: stall watchdog trimmed to 8s');
+check(/DL_FIRSTBYTE_MS = 7 \* 1000/.test(mainSrc), 'downloads: dial deadline trimmed to 7s');
 check(/max-connections-per-host/.test(mainSrc), 'downloads: per-host socket ceiling raised');
 for (const file of [['tab-preload.js', tabPreloadSrc], ['preload.js', preloadSrc]]) {
   check(file[1].includes('retryDownload'), file[0] + ': retryDownload bridged');
@@ -232,13 +239,23 @@ check(mainChannels.has('downloads:setSiteFolderEnabled'), 'main: downloads:setSi
 check(pages && pages.downloadsPage().includes('data-retry'), 'downloads page: Retry buttons wired');
 check(pages && pages.downloadsPage().includes("'finishing'"), 'downloads page: Finishing… state rendered');
 check(indexSrc.includes('data-resumeid') && indexSrc.includes('data-retryid'), 'tray: failed rows carry Continue + Retry');
-// Clocks: flip seconds + sync + round clock polish
+// Clocks: flip seconds + sync + freeze repair + round clock polish
 const nt = pages ? pages.newTabPage() : '';
 const tp = pages ? pages.timePage() : '';
 check(nt.includes('fk-sec'), 'new tab: seconds render as real flip cards');
 check(tp.includes('_settleFn') && nt.includes('_settleFn'), 'clocks: setFlipCard sync fix present in both views');
+check(tp.includes('_settled') && nt.includes('_settled'), 'clocks: freeze-interruption repair present in both views');
+check(tp.includes('parkHalves') && nt.includes('parkHalves'), 'clocks: consistent resting-state park present in both views');
+check(/\.13s cubic-bezier/.test(nt) && /\.13s cubic-bezier/.test(tp), 'clocks: crisp 0.13s+0.13s flap timing in both views');
+check(nt.includes('tmw-fliprow') && /#tmwFlipClock \{ min-width:0; flex-shrink:0; \}/.test(nt), 'widget clock: flip row can never overflow its card');
+check(nt.includes('text-overflow:ellipsis') && /tmw-secline \{[^}]*text-overflow:ellipsis/.test(nt), 'widget clock: date column ellipsizes instead of pushing the time out');
 check(nt.includes('dbHandShadow') && tp.includes('dbHandShadow'), 'round clocks: hand-shadow depth present in both views');
 check(!/cubic-bezier\(\.3, 1\.9, \.5, \.9\)/.test(nt + tp), 'round clocks: wild second-hand overshoot easing removed');
+// Floating popovers: re-reserved overlay strip + page scroll while open
+check(indexSrc.includes('function syncMenuSize') && indexSrc.includes('_menuTop'), 'overlay: open popovers re-reserve the overlay strip after async renders');
+check(indexSrc.includes("window.addEventListener('wheel'") && indexSrc.includes('forwardWheel'), 'overlay: wheel outside an open menu is forwarded to the page');
+check(mainChannels.has('ui:forwardWheel'), 'main: ui:forwardWheel handler registered');
+check(preloadSrc.includes('forwardWheel'), 'preload: forwardWheel bridged');
 // Error pages
 check(pages && pages.errorPage({ url: 'https://x.com', code: '-106' }).includes('erNetWatch'), 'error pages: offline net-watcher present');
 check(pages && pages.errorPage({ url: 'https://x.com', code: '-105' }).includes('er-try'), 'error pages: "what you can try" list present');
@@ -283,7 +300,7 @@ check(mainSrc.includes("'paused'") && mainSrc.includes('ctl.pause'), 'turbo engi
 section('Docs  README + CHANGELOG + CHECKLIST present');
 for (const f of ['README.md', 'CHANGELOG.md', 'CHECKLIST.md']) {
   const c = read(f);
-  check(c != null && c.length > 5000, f + ' exists (' + c ? ((c.length / 1024).toFixed(0) + ' KB') : 'missing' + ')');
+  check(c != null && c.length > 5000, f + ' exists (' + (c ? ((c.length / 1024).toFixed(0) + ' KB') : 'missing') + ')');
 }
 const changelog = read('CHANGELOG.md') || '';
 check(/## 1\.5\.0/.test(changelog), 'CHANGELOG has a 1.5.0 section');

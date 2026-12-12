@@ -2819,6 +2819,20 @@
     if (avail < 120) avail = 120;
     el.style.maxHeight = Math.ceil(avail) + 'px';
   }
+  // Re-measure an open menu and re-reserve the overlay space around it.
+  // Several popovers re-render while they are open (the downloads tray's
+  // async refresh, the 1 s progress tick, the shield's state fetch) — a
+  // render that lands AFTER open time can be taller than what growToFit
+  // measured at open time, and the overlay's stale bounds then clipped the
+  // bottom half of the menu (the downloads tray's "cut off by half" report).
+  // Every async re-render of an open menu ends with this call, so the
+  // reserved strip always matches what is actually on screen. Each open
+  // path stores its anchor row in el._menuTop for the height cap.
+  function syncMenuSize(el) {
+    if (!el || !el.classList.contains('show')) return;
+    capMenuHeight(el, typeof el._menuTop === 'number' ? el._menuTop : 0);
+    growToFit(el);
+  }
 
   function openMenu() {
     closeAllMenus();
@@ -2827,6 +2841,7 @@
     menuDropdown.style.top = top + 'px';
     menuDropdown.style.right = '8px';
     menuDropdown.style.left = '';
+    menuDropdown._menuTop = top;
     capMenuHeight(menuDropdown, top);
     menuDropdown.classList.add('show');
     growToFit(menuDropdown);
@@ -3810,7 +3825,7 @@
       siteInfoUrl = cur.url; // keep the popup pinned to the live URL
       siteInfoState = st;
       renderSiteInfoPop();
-      growToFit(siteInfoPop);
+      syncMenuSize(siteInfoPop);
     }).catch(function () { closeAllMenus(); });
   }
 
@@ -3839,6 +3854,7 @@
     document.getElementById('siteInfoBody').innerHTML = '<div class="si-note">Loading&#8230;</div>';
     document.getElementById('siteInfoFoot').classList.add('hidden');
     document.getElementById('siteInfoReset').disabled = true;
+    siteInfoPop._menuTop = top;
     capMenuHeight(siteInfoPop, top);
     siteInfoPop.classList.add('show');
     growToFit(siteInfoPop);
@@ -3974,6 +3990,11 @@
         window.api.retryDownload(btn.getAttribute('data-retryid')).then(refreshDownloads);
       });
     });
+    // The tray re-rendered while open (async refresh, the 1 s progress
+    // tick): re-reserve the overlay strip around the NEW size, or a list
+    // that grew after open time gets its bottom half clipped by the old
+    // overlay bounds.
+    syncMenuSize(dlPop);
   }
   function refreshDownloads() {
     window.api.getDownloads().then(function (list) {
@@ -4009,6 +4030,7 @@
     dlPop.style.top = top + 'px';
     dlPop.style.right = Math.max(8, window.innerWidth - Math.round(rect.right)) + 'px';
     dlPop.style.left = '';
+    dlPop._menuTop = top;
     capMenuHeight(dlPop, top);
     dlPop.classList.add('show');
     growToFit(dlPop);
@@ -4103,6 +4125,9 @@
     if (enable) enable.addEventListener('click', function () {
       window.api.setSettings({ adBlockEnabled: true }).then(function () { refreshShieldState(); });
     });
+    // Re-rendered while open (the async state fetch landed): re-reserve the
+    // overlay strip around the new height, same as the downloads tray.
+    syncMenuSize(shieldPop);
   }
   adShieldBtn.addEventListener('click', function (e) {
     e.stopPropagation();
@@ -4114,6 +4139,7 @@
       shieldPop.style.top = top + 'px';
       shieldPop.style.right = Math.max(8, window.innerWidth - Math.round(rect.right)) + 'px';
       shieldPop.style.left = '';
+      shieldPop._menuTop = top;
       capMenuHeight(shieldPop, top);
       shieldPop.classList.add('show');
       growToFit(shieldPop);
@@ -4145,6 +4171,22 @@
   window.api.onUiClickAway(function () {
     if (anyMenuOpen()) closeAllMenus();
   });
+
+  // While a floating menu (or the find bar / a prompt bar) holds extra
+  // overlay height over the page, wheel events over that strip used to be
+  // swallowed by the overlay — the page could not scroll until the menu
+  // closed. Forward every wheel that is NOT over an open menu to the active
+  // tab: main.js converts the window coordinates to the view's and feeds
+  // them to the page as a real mouse-wheel input, so the page scrolls
+  // under the open menu just like in a normal browser (the menu itself
+  // stays open, which is what Chrome does too).
+  window.addEventListener('wheel', function (e) {
+    var grown = anyMenuOpen() || findBar.classList.contains('show') ||
+                pwBar.classList.contains('show') || permBar.classList.contains('show');
+    if (!grown) return;
+    if (e.target && e.target.closest && e.target.closest('.floating-menu')) return; // a menu scrolls itself
+    window.api.forwardWheel({ x: Math.round(e.clientX), y: Math.round(e.clientY), dx: e.deltaX, dy: e.deltaY });
+  }, { passive: true });
 
   // ---- find in page ----
   var lastFindQuery = '';

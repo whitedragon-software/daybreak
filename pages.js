@@ -874,10 +874,15 @@ function newTabPage() {
       .tmw-time { font-size:21px; font-weight:600; letter-spacing:-.01em; color:var(--text); line-height:1.1; font-variant-numeric:tabular-nums; }
       .tmw-time .tmw-sec { font-size:12px; font-weight:500; color:var(--text-dim); }
       .tmw-date { font-size:11px; color:var(--text-dim); margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      /* flip mode, widget size: six flip cards (HH:MM:SS) + a small date/AM-PM column */
-      .tmw-fliprow { display:flex; align-items:center; gap:12px; }
-      .tmw-side { min-width:0; }
-      .tmw-secline { font-size:12px; color:var(--text-dim); font-weight:600; line-height:1.2; white-space:nowrap; }
+      /* flip mode, widget size: six flip cards (HH:MM:SS) + a small date/AM-PM column.
+         The row must NEVER overflow its card: the clock keeps its natural size
+         (flex-shrink:0) and the date/AM-PM column flexes down with an ellipsis —
+         the old fixed-width column pushed the time past the card edge and the
+         overflow:hidden card clipped it (the "time expands over the widget" report). */
+      .tmw-fliprow { display:flex; align-items:center; gap:10px; min-width:0; max-width:100%; }
+      #tmwFlipClock { min-width:0; flex-shrink:0; }
+      .tmw-side { flex:1 1 auto; min-width:0; overflow:hidden; }
+      .tmw-secline { font-size:12px; color:var(--text-dim); font-weight:600; line-height:1.2; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .tmw-ampmline { font-size:9px; font-weight:700; letter-spacing:.07em; color:var(--accent); margin-top:3px; }
       /* shared flip-card mechanics (same look as the Time app, scaled) */
       .fk { display:flex; align-items:center; gap:4px; flex-shrink:0; }
@@ -961,7 +966,15 @@ function newTabPage() {
         .nb-brandmark { width:30px; height:30px; border-width:2.5px; margin-bottom:9px; }
         .nb-wordmark { font-size:21px; }
         .wx-strip { gap:4px; }
-        .tmw-now, .tmw-fliprow { gap:10px; }
+        .tmw-now, .tmw-fliprow { gap:8px; }
+        /* the flip pair steps down once more here: at two-grid columns a
+           long date plus full-size cards could still crowd the row */
+        .fk-card { width:18px; height:26px; font-size:14px; }
+        .fk-card .fk-half span { font-size:14px; }
+        .fk-card.fk-sec { width:14px; height:21px; font-size:12px; }
+        .fk-card.fk-sec .fk-half span { font-size:12px; }
+        .fk-colon { font-size:14px; }
+        .fk-colon.fk-colon-sec { font-size:12px; }
       }
     </style>
 
@@ -2230,26 +2243,53 @@ function newTabPage() {
       tmwFlipCards = [c1, c2, c3, c4, c5, c6];
       host.appendChild(wrap);
     })();
+    // parkHalves writes ONE consistent resting state: both static halves and
+    // both flaps read v, the falling flap rests at 0deg over the top half,
+    // the rising flap rests folded at 90deg. Every path that leaves the card
+    // at rest (first paint, settle, freeze repair) goes through here.
+    function parkHalves(card, v) {
+      card.children[0].firstChild.textContent = v;
+      card.children[1].firstChild.textContent = v;
+      card.children[2].firstChild.textContent = v;
+      card.children[3].firstChild.textContent = v;
+      card.children[2].style.transition = 'none';
+      card.children[2].style.transform = 'rotateX(0deg)';
+      card.children[3].style.transition = 'none';
+      card.children[3].style.transform = 'rotateX(90deg)';
+    }
     function setFlipCard(card, v) {
-      if (card._cur === v) return;
-      var old = card._cur;
-      card._cur = v;
       var staticTop = card.children[0], staticBot = card.children[1];
       var flipTop = card.children[2], flipBot = card.children[3];
-      // Tear down ANY animation still in flight from the previous flip (a
-      // fast-follow change, a throttled tick catching up): its listener and
-      // timer are cancelled, and the resting halves are snapped to a
-      // consistent old→v pair BEFORE the new flip arms. This is the sync
-      // fix — the old version let an interrupted flip leave the top half
-      // stuck on the previous digit while the bottom already showed the
-      // next one, and the card stayed that way forever.
-      if (card._settleFn) { flipBot.removeEventListener('transitionend', card._settleFn); card._settleFn = null; }
+      // Teardown FIRST: a flip still in flight (a fast-follow change, or a
+      // page that was hidden/frozen mid-flip) has its listener removed and
+      // its settle body run SYNCHRONOUSLY, parking all four halves at the
+      // previous target. The resting state is now always consistent before
+      // anything below arms a new animation.
+      if (card._settleFn) {
+        flipBot.removeEventListener('transitionend', card._settleFn);
+        var stale = card._settleFn;
+        card._settleFn = null;
+        stale();
+      }
       if (card._t2) { clearTimeout(card._t2); card._t2 = null; }
+      // The freeze repair: a page paused (Memory Saver, a hidden tab, a
+      // throttled renderer) mid-flip resumes with _cur ALREADY equal to the
+      // new value while the card still paints top=old / bottom=new. Without
+      // this the early return below used to keep that mismatched card on
+      // screen until the digit changed again — up to an hour for the hour
+      // and minute cards, and it is the exact "first half is four, second
+      // half is five" report. _settled says whether the resting halves
+      // really show _cur; any mismatch is repainted in place.
+      if (card._cur === v) {
+        if (!card._settled) parkHalves(card, v);
+        return;
+      }
+      var old = card._cur;
+      card._cur = v;
+      card._settled = false;
       if (old === null) { // first paint: no animation
-        staticTop.firstChild.textContent = v;
-        staticBot.firstChild.textContent = v;
-        flipTop.firstChild.textContent = v;
-        flipBot.firstChild.textContent = v;
+        card._settled = true;
+        parkHalves(card, v);
         return;
       }
       staticTop.firstChild.textContent = old;
@@ -2261,8 +2301,14 @@ function newTabPage() {
       flipBot.style.transition = 'none';
       flipBot.style.transform = 'rotateX(90deg)';
       void card.offsetWidth; // flush before the flip transition arms
-      flipTop.style.transition = 'transform .24s cubic-bezier(.42,.05,.68,.5)';
-      flipBot.style.transition = 'transform .24s cubic-bezier(.2,.6,.35,1) .24s';
+      // The old choreography (0.24s fold + 0.24s pause + 0.24s rise, settled
+      // at 560 ms) kept the card reading top=old / bottom=new for over HALF
+      // of every second — with seconds flipping every second, the clock
+      // looked permanently half-changed. The flap now folds .13s and rises
+      // .13s right behind it: the mismatched frame lasts ~0.26s, one crisp
+      // flick, and the card rests matched for the rest of the second.
+      flipTop.style.transition = 'transform .13s cubic-bezier(.42,.05,.68,.5)';
+      flipBot.style.transition = 'transform .13s cubic-bezier(.2,.6,.35,1) .13s';
       flipTop.style.transform = 'rotateX(-90deg)';
       flipBot.style.transform = 'rotateX(0deg)';
       // Completion: the rising flap's transitionend is the natural end; the
@@ -2273,20 +2319,15 @@ function newTabPage() {
       var settle = function () {
         if (settled) return;
         settled = true;
+        flipBot.removeEventListener('transitionend', settle);
         card._settleFn = null;
         card._t2 = null;
-        staticTop.firstChild.textContent = v;
-        staticBot.firstChild.textContent = v;
-        flipTop.firstChild.textContent = v;
-        flipBot.firstChild.textContent = v;
-        flipTop.style.transition = 'none';
-        flipTop.style.transform = 'rotateX(0deg)';
-        flipBot.style.transition = 'none';
-        flipBot.style.transform = 'rotateX(90deg)';
+        card._settled = true;
+        parkHalves(card, v);
       };
       card._settleFn = settle;
       flipBot.addEventListener('transitionend', settle);
-      card._t2 = setTimeout(settle, 560);
+      card._t2 = setTimeout(settle, 340);
     }
     function tmwApplyStyle(style) {
       var isFlip = style === 'flip';
@@ -3637,8 +3678,8 @@ function settingsPage() {
       // junk stored value lands on the shipped default, a real number is
       // clamped to its legal range (mirroring main.js's settings:set).
       document.getElementById('freezeDelayMin').value = String(clampNum(s.freezeDelayMin, 1, 60, 3));
-      document.getElementById('discardRamMB').value = String(clampNum(s.discardRamMB, 0, 16384, 1024));
-      document.getElementById('frozenTabCap').value = String(clampNum(s.frozenTabCap, 0, 500, 12));
+      document.getElementById('discardRamMB').value = String(clampNum(s.discardRamMB, 0, 16384, 0));
+      document.getElementById('frozenTabCap').value = String(clampNum(s.frozenTabCap, 0, 500, 0));
       document.getElementById('neverDiscardSites').value = s.neverDiscardSites || '';
       document.getElementById('savePasswords').checked = s.savePasswords !== false;
       document.getElementById('autoFillPasswords').checked = s.autoFillPasswords !== false;
@@ -4064,8 +4105,8 @@ function settingsPage() {
         if (activeId !== 'freezeDelayMin') {
           document.getElementById('freezeDelayMin').value = String(clampNum(s.freezeDelayMin, 1, 60, 3));
         }
-        if (activeId !== 'discardRamMB') document.getElementById('discardRamMB').value = String(clampNum(s.discardRamMB, 0, 16384, 1024));
-        if (activeId !== 'frozenTabCap') document.getElementById('frozenTabCap').value = String(clampNum(s.frozenTabCap, 0, 500, 12));
+        if (activeId !== 'discardRamMB') document.getElementById('discardRamMB').value = String(clampNum(s.discardRamMB, 0, 16384, 0));
+        if (activeId !== 'frozenTabCap') document.getElementById('frozenTabCap').value = String(clampNum(s.frozenTabCap, 0, 500, 0));
         if (activeId !== 'neverDiscardSites') document.getElementById('neverDiscardSites').value = s.neverDiscardSites || '';
         if (activeId !== 'savePasswords') document.getElementById('savePasswords').checked = s.savePasswords !== false;
         if (activeId !== 'autoFillPasswords') document.getElementById('autoFillPasswords').checked = s.autoFillPasswords !== false;
@@ -10953,26 +10994,53 @@ function timePage() {
       flipCards = [c1, c2, c3, c4, c5, c6];
       host.appendChild(wrap);
     })();
+    // parkHalves writes ONE consistent resting state: both static halves and
+    // both flaps read v, the falling flap rests at 0deg over the top half,
+    // the rising flap rests folded at 90deg. Every path that leaves the card
+    // at rest (first paint, settle, freeze repair) goes through here.
+    function parkHalves(card, v) {
+      card.children[0].firstChild.textContent = v;
+      card.children[1].firstChild.textContent = v;
+      card.children[2].firstChild.textContent = v;
+      card.children[3].firstChild.textContent = v;
+      card.children[2].style.transition = 'none';
+      card.children[2].style.transform = 'rotateX(0deg)';
+      card.children[3].style.transition = 'none';
+      card.children[3].style.transform = 'rotateX(90deg)';
+    }
     function setFlipCard(card, v) {
-      if (card._cur === v) return;
-      var old = card._cur;
-      card._cur = v;
       var staticTop = card.children[0], staticBot = card.children[1];
       var flipTop = card.children[2], flipBot = card.children[3];
-      // Tear down ANY animation still in flight from the previous flip (a
-      // fast-follow change, a throttled tick catching up): its listener and
-      // timer are cancelled, and the resting halves are snapped to a
-      // consistent old→v pair BEFORE the new flip arms. This is the sync
-      // fix — the old version let an interrupted flip leave the top half
-      // stuck on the previous digit while the bottom already showed the
-      // next one, and the card stayed that way forever.
-      if (card._settleFn) { flipBot.removeEventListener('transitionend', card._settleFn); card._settleFn = null; }
+      // Teardown FIRST: a flip still in flight (a fast-follow change, or a
+      // page that was hidden/frozen mid-flip) has its listener removed and
+      // its settle body run SYNCHRONOUSLY, parking all four halves at the
+      // previous target. The resting state is now always consistent before
+      // anything below arms a new animation.
+      if (card._settleFn) {
+        flipBot.removeEventListener('transitionend', card._settleFn);
+        var stale = card._settleFn;
+        card._settleFn = null;
+        stale();
+      }
       if (card._t2) { clearTimeout(card._t2); card._t2 = null; }
+      // The freeze repair: a page paused (Memory Saver, a hidden tab, a
+      // throttled renderer) mid-flip resumes with _cur ALREADY equal to the
+      // new value while the card still paints top=old / bottom=new. Without
+      // this the early return below used to keep that mismatched card on
+      // screen until the digit changed again — up to an hour for the hour
+      // and minute cards, and it is the exact "first half is four, second
+      // half is five" report. _settled says whether the resting halves
+      // really show _cur; any mismatch is repainted in place.
+      if (card._cur === v) {
+        if (!card._settled) parkHalves(card, v);
+        return;
+      }
+      var old = card._cur;
+      card._cur = v;
+      card._settled = false;
       if (old === null) { // first paint: no animation
-        staticTop.firstChild.textContent = v;
-        staticBot.firstChild.textContent = v;
-        flipTop.firstChild.textContent = v;
-        flipBot.firstChild.textContent = v;
+        card._settled = true;
+        parkHalves(card, v);
         return;
       }
       staticTop.firstChild.textContent = old;
@@ -10984,8 +11052,14 @@ function timePage() {
       flipBot.style.transition = 'none';
       flipBot.style.transform = 'rotateX(90deg)';
       void card.offsetWidth; // flush before the flip transition arms
-      flipTop.style.transition = 'transform .24s cubic-bezier(.42,.05,.68,.5)';
-      flipBot.style.transition = 'transform .24s cubic-bezier(.2,.6,.35,1) .24s';
+      // The old choreography (0.24s fold + 0.24s pause + 0.24s rise, settled
+      // at 560 ms) kept the card reading top=old / bottom=new for over HALF
+      // of every second — with seconds flipping every second, the clock
+      // looked permanently half-changed. The flap now folds .13s and rises
+      // .13s right behind it: the mismatched frame lasts ~0.26s, one crisp
+      // flick, and the card rests matched for the rest of the second.
+      flipTop.style.transition = 'transform .13s cubic-bezier(.42,.05,.68,.5)';
+      flipBot.style.transition = 'transform .13s cubic-bezier(.2,.6,.35,1) .13s';
       flipTop.style.transform = 'rotateX(-90deg)';
       flipBot.style.transform = 'rotateX(0deg)';
       // Completion: the rising flap's transitionend is the natural end; the
@@ -10996,20 +11070,15 @@ function timePage() {
       var settle = function () {
         if (settled) return;
         settled = true;
+        flipBot.removeEventListener('transitionend', settle);
         card._settleFn = null;
         card._t2 = null;
-        staticTop.firstChild.textContent = v;
-        staticBot.firstChild.textContent = v;
-        flipTop.firstChild.textContent = v;
-        flipBot.firstChild.textContent = v;
-        flipTop.style.transition = 'none';
-        flipTop.style.transform = 'rotateX(0deg)';
-        flipBot.style.transition = 'none';
-        flipBot.style.transform = 'rotateX(90deg)';
+        card._settled = true;
+        parkHalves(card, v);
       };
       card._settleFn = settle;
       flipBot.addEventListener('transitionend', settle);
-      card._t2 = setTimeout(settle, 560);
+      card._t2 = setTimeout(settle, 340);
     }
     function applyHeroStyle(style) {
       var isFlip = style === 'flip';

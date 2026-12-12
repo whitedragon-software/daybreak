@@ -202,7 +202,11 @@ const MIN_HEIGHT = 360;
 //   3. DISCARD — the old Memory Saver behavior (renderer killed, tab
 //      reloads on revisit) happens ONLY under real pressure: system free
 //      RAM under settings.discardRamMB, or frozen-tab count above
-//      settings.frozenTabCap. A discarded tab's last snapshot (scroll +
+//      settings.frozenTabCap. BOTH TIERS SHIP DISABLED (0) since 1.5.0 —
+//      the user's standing request is that Memory Saver must never force
+//      a tab to reload, so a tab keeps its state no matter how long it
+//      sits in the background; only a value set deliberately in Settings
+//      re-arms these tiers. A discarded tab's last snapshot (scroll +
 //      form values, captured on visibilitychange) is restored after the
 //      reload.
 // Protected everywhere — never throttled, frozen or discarded: the active
@@ -622,7 +626,7 @@ let settings = Object.assign(
   // downloadRetries is the auto-retry budget per connection / per download;
   // downloadSpeedCap (KB/s, 0 = unlimited) throttles all of one download's
   // connections together.
-  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 1024, frozenTabCap: 24, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [], downloadAccelerator: true, downloadConnections: 16, downloadSplitThreshold: 1, downloadRetries: 8, downloadSpeedCap: 0, downloadRampUp: false },
+  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 0, frozenTabCap: 0, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [], downloadAccelerator: true, downloadConnections: 16, downloadSplitThreshold: 1, downloadRetries: 8, downloadSpeedCap: 0, downloadRampUp: false },
   loadJSON('settings.json', {})
 );
 
@@ -645,6 +649,16 @@ function saveDownloads() {
   // of a private window.
   saveJSONDebounced('downloads.json', () => downloads.filter((d) => !d.priv));
   broadcastStoreDebounced('downloads');
+}
+// The state-flip twin of saveDownloads(): progress ticks debounce fine, but
+// the moments that CHANGE what a row says — finishing, completed, failed,
+// paused, held for the network — must land in every renderer at once. The
+// debounced path waited out its 200 ms broadcast window on top of the
+// pages' own polling, which stretched the last percent and the Failed flip
+// by seconds of dead air (the "stuck at a hundred percent" tail).
+function saveDownloadsNow() {
+  saveJSON('downloads.json', () => downloads.filter((d) => !d.priv));
+  broadcastStore('downloads');
 }
 function saveSettings() {
   saveJSON('settings.json', settings);
@@ -2641,7 +2655,10 @@ function createTab(st, url, opts) {
 //      the renderer is killed and the tab reloads on revisit. Fires only
 //      when system free RAM drops under settings.discardRamMB or when the
 //      frozen-tab count exceeds settings.frozenTabCap — never just because
-//      a tab sat in the background.
+//      a tab sat in the background. Both thresholds SHIP AT 0 (both tiers
+//      disabled) since 1.5.0: Memory Saver must never force a reload, so
+//      by default nothing is ever discarded and a long-parked tab comes
+//      back exactly where the user left it.
 // Protected in EVERY tier (never throttled, frozen or discarded): the
 // active tab, pinned tabs, anything currently audible, a page using
 // WebRTC, a page the user typed into (form-dirty), a tab still loading,
@@ -4348,9 +4365,18 @@ function downloadFolderFor(url) {
 
 const fsp = fs.promises;
 const DL_FLUSH_BYTES = 256 * 1024;   // buffered bytes before one positional write
-const DL_STALL_MS = 10 * 1000;       // connection silent this long → drop and re-request
-const DL_FIRSTBYTE_MS = 10 * 1000;   // no response headers this long after dialing → drop and re-request
+const DL_STALL_MS = 8 * 1000;        // connection silent this long → drop and re-request
+                                     // (10 s → 8 s: a zombie socket is re-dialed sooner after a
+                                     // reconnect, trimming the resume gap)
+const DL_FIRSTBYTE_MS = 7 * 1000;    // no response headers this long after dialing → drop and re-request
+                                     // (10 s → 7 s: every dead dial used to burn ten seconds inside
+                                     // the retry loop before the row showed anything)
 const DL_TICK_MS = 500;              // progress / speed accounting cadence
+const DL_DEAD_MS = 12 * 1000;        // engine-wide zero progress this long → probe the pipe and park as
+                                     // Failed if it is really dead (the "stuck progressing with no
+                                     // word of failure" report — see the watchdog in tick()).
+                                     // Must stay ABOVE DL_FIRSTBYTE_MS so a slow first dial is never
+                                     // mistaken for a dead network.
 const DL_CARVE_MIN = 2 * 1024 * 1024; // dynamic splitting: a piece must keep ≥ this many bytes when carved in half
 // Live controllers keyed by download entry id: the turbo engine's
 // cancel/resume, the native controller's auto-resume bookkeeping, and the
@@ -4470,6 +4496,12 @@ function dlTurbo(entry, job, restored) {
     writeErr: null,
     lastBytes: 0,
     lastTick: Date.now(),
+    // Dead-pipe watchdog bookkeeping: the moment the engine last saw byte
+    // progress. Reset at every launch/resume; advanced in tick(). Zero
+    // progress for DL_DEAD_MS while a socket should be streaming is what
+    // trips the Failed-fast park (see tick()).
+    lastProgressAt: Date.now(),
+    lastProgressBytes: 0,
     // Loop-generation token. Every per-segment retry loop stamps the token
     // it was born with and dies the moment it no longer matches, so a
     // relaunched engine (auto-resume, a carve) can never leave an orphaned
@@ -4678,11 +4710,51 @@ function dlTurbo(entry, job, restored) {
     }
     ctl.lastBytes = got;
     ctl.lastTick = now;
+    if (got > ctl.lastProgressBytes) { ctl.lastProgressBytes = got; ctl.lastProgressAt = now; }
     entry.received = got;
     dlSampleDiag(dt);
     dlRampStep(now);
+    // ---- Dead-pipe watchdog: show Failed fast when the internet dies ----
+    // net.isOnline() can stay TRUE while the real route is dead (the router
+    // is up but the WAN is down, a captive portal, a VPN tunnel that
+    // dropped inside a still-connected socket). The offline flip never
+    // fires, the per-socket stall watchdog needs its own silence window
+    // per socket, and every retry then pays a dial deadline — the row sat
+    // "progressing" with a frozen percentage for up to a minute with NO
+    // word of failure (the report). So: if the WHOLE engine has received
+    // zero bytes for DL_DEAD_MS while sockets should be streaming, park
+    // the engine like the offline flip does — the row flips to Failed
+    // with the reason within seconds, the probe-hold polls every 2 s and
+    // auto-resumes the moment traffic actually flows, and the Continue /
+    // Retry buttons are there immediately.
+    if (now - ctl.lastProgressAt >= DL_DEAD_MS && !ctl.netHeld && !ctl.probeTimer && ctl.reqs.size > 0) {
+      parkDeadPipe();
+      return;
+    }
     writeSidecarSoon();
     saveDownloads(); // debounced write + debounced broadcast
+  }
+
+  // The watchdog's park: the same controlled stop the offline flip takes
+  // (netHold), but with an explicit no-internet reason on the row and the
+  // probe-hold armed from THIS side — the engine is down because the pipe
+  // measured dead, so recovery is the probe's job, not the retry ladder's.
+  function parkDeadPipe() {
+    if (ctl.cancelled || ctl.finishing || ctl.paused || ctl.netHeld) return;
+    ctl.netHeld = true;
+    stopRequests();
+    stopRefill();
+    if (ctl.tickTimer) { clearInterval(ctl.tickTimer); ctl.tickTimer = null; }
+    for (const s of ctl.segs || []) { s.chain.catch(() => {}); } // settle queued flushes
+    entry.received = ctl.segs ? ctl.segs.reduce((a, s) => a + s.received, 0) : entry.received;
+    entry.state = 'interrupted';
+    entry.error = 'No internet connection — it resumes automatically when the network is back.';
+    entry.speed = 0;
+    entry.resumable = true;
+    writeSidecar(true);
+    closeFile();
+    saveDownloadsNow(); // the Failed label lands in every renderer immediately
+    startProbeHold();
   }
 
   function failState(msg) {
@@ -4696,6 +4768,7 @@ function dlTurbo(entry, job, restored) {
     entry.error = msg || 'Download interrupted.';
     entry.speed = 0;
     entry.resumable = true;
+    saveDownloadsNow(); // the Failed flip is broadcast immediately, not debounced
     // Automatic self-healing with a budget: a network drop (Wi-Fi blip,
     // tunnel reconnect, sleep/wake) resumes on its own before the entry
     // settles as Failed. Each resume cycle backs off exponentially — 2s,
@@ -4735,12 +4808,12 @@ function dlTurbo(entry, job, restored) {
       if (netErr && recentResume && (entry.autoResumes || 0) > 0) {
         ctl.netHeld = true;
         entry.error = 'Waiting for the network…';
-        saveDownloads();
+        saveDownloadsNow(); // the Failed/Waiting flip is broadcast immediately
         startProbeHold();
         return;
       }
       entry.autoResumes = (entry.autoResumes || 0) + 1;
-      saveDownloads();
+      saveDownloadsNow();
       const outerBudget = Math.max(12, job.cfg.retries * 2);
       if (entry.autoResumes <= outerBudget) {
         const delay = Math.min(2000 * Math.pow(2, entry.autoResumes - 1), 15000);
@@ -4909,6 +4982,20 @@ function dlTurbo(entry, job, restored) {
           buf.copy(seg.wb, seg.wn);
           seg.wn += buf.length;
           if (seg.wn >= DL_FLUSH_BYTES) flushSeg(seg);
+          // Early end: this segment's LAST byte just landed in the buffer —
+          // flush it and finish NOW instead of waiting for the socket's
+          // 'end'. Servers that hold the connection open after the body
+          // (keep-alive hangs, a stalled final packet) used to park the
+          // last segment until the stall watchdog's whole silence window,
+          // which was the tail of the "stuck at a hundred percent" report.
+          // done() is idempotent, so the eventual 'end'/'error' is a no-op.
+          if (seg.received + seg.wn + (seg.pend || 0) >= span) {
+            flushSeg(seg).then(() => {
+              if (seg.received >= span) done();
+              else done(new Error('Connection closed early'));
+            }).catch((err) => done(err));
+            return;
+          }
         });
         im.on('end', () => {
           flushSeg(seg).then(() => {
@@ -4986,9 +5073,11 @@ function dlTurbo(entry, job, restored) {
     // the file still has to be closed and verified. The row used to sit at
     // 100% with no word of what was happening — the "stuck at a hundred
     // percent" report — so it reads "Finishing…" until Completed lands.
+    // The broadcast is immediate, not debounced: this flip IS the moment
+    // the user is watching for.
     entry.state = 'finishing';
     entry.speed = 0;
-    saveDownloads();
+    saveDownloadsNow();
     try {
       stopRequests();
       stopRefill();
@@ -5045,7 +5134,7 @@ function dlTurbo(entry, job, restored) {
         (ctl.diag.ttfbMs != null ? ', first byte ' + ctl.diag.ttfbMs + ' ms' : ''));
       fs.unlink(sidecarPath, () => {});
       dlControllers.delete(entry.id);
-      saveDownloads();
+      saveDownloadsNow(); // Completed lands in every renderer this instant
       // The durability half of the completion split (see above): flush the
       // finished file to disk in the background, off the UI's critical path.
       fsp.open(job.savePath, 'r+')
@@ -5185,7 +5274,12 @@ function dlTurbo(entry, job, restored) {
       // this one: the handle is freshly open, the disk may have recovered,
       // so the new loops start with a clean slate.
       ctl.writeErr = null;
-      saveDownloads();
+      saveDownloadsNow(); // the resumed/started flip is broadcast immediately
+      // Fresh grace window for the dead-pipe watchdog: byte progress is
+      // re-anchored at every launch (fresh start, resume, probe recovery),
+      // so a slow first dial is never mistaken for a dead network.
+      ctl.lastProgressBytes = dlReceived();
+      ctl.lastProgressAt = Date.now();
       if (!ctl.tickTimer) {
         ctl.lastBytes = dlReceived();
         ctl.lastTick = Date.now();
@@ -5229,7 +5323,7 @@ function dlTurbo(entry, job, restored) {
     entry.resumable = false;
     entry.error = '';
     dlControllers.delete(entry.id);
-    saveDownloads();
+    saveDownloadsNow(); // the row disappears everywhere immediately
   };
   ctl.resume = () => {
     if (ctl.cancelled || ctl.finishing) return;
@@ -5248,7 +5342,7 @@ function dlTurbo(entry, job, restored) {
     entry.error = '';
     entry.resumable = false;
     entry.speed = 0;
-    saveDownloads();
+    saveDownloadsNow(); // the back-to-progressing flip is broadcast immediately
     launch(false); // continue from exactly where the segments stand
   };
 
@@ -5283,7 +5377,7 @@ function dlTurbo(entry, job, restored) {
     entry.error = '';
     writeSidecar(true);
     closeFile();
-    saveDownloads();
+    saveDownloadsNow(); // the Paused flip is broadcast immediately
   };
 
   // ---- Network hold (plan §5.3): the offline flip parks a live engine
@@ -5307,7 +5401,7 @@ function dlTurbo(entry, job, restored) {
     entry.resumable = true;
     writeSidecar(true);
     closeFile();
-    saveDownloads();
+    saveDownloadsNow(); // the offline park is broadcast immediately
   };
 
   launch(!restored);
@@ -6705,6 +6799,50 @@ ipcMain.on('ui:setOverlayExtra', (e, extra) => {
   if (!st) return;
   st.overlayExtra = Math.max(0, Number(extra) || 0);
   layout(st);
+});
+
+// A wheel event that landed on the overlay while a floating menu (or the
+// find bar) holds extra overlay height over the page. WebContentsView has
+// no click-through, so the grown strip swallows the wheel and the page
+// could not scroll until the menu closed — the "open any popup menu and
+// the page stops scrolling" report. The overlay renderer relays the wheel
+// here; it is re-emitted into the view under the cursor as a real
+// mouse-wheel input at the same on-screen position (y minus the toolbar
+// strip), so the page scrolls under the open menu exactly like in a normal
+// browser. The wheel does NOT close the menu — Chrome behaves the same.
+ipcMain.on('ui:forwardWheel', (e, p) => {
+  const st = stateFromSender(e.sender);
+  if (!st || !winAlive(st) || st.splitPicking) return;
+  if (!p || typeof p.x !== 'number' || typeof p.y !== 'number') return;
+  const y = Math.round(p.y) - chromeHeight();
+  if (y < 0) return; // over the toolbar strip itself — not a page scroll
+  // Split mode: the wheel goes to whichever pane sits under the cursor,
+  // with x re-offset into that pane's own coordinate space.
+  let view = null;
+  let vx = Math.round(p.x);
+  if (st.split && st.split.b && st.tabs.get(st.split.a) && st.tabs.get(st.split.b)) {
+    const width = st.win.getContentSize()[0];
+    const leftW = Math.round((width - SPLIT_DIVIDER_W) * st.split.ratio);
+    const right = st.tabs.get(st.split.b);
+    const left = st.tabs.get(st.split.a);
+    if (Math.round(p.x) < leftW) { view = left && left.view; }
+    else { view = right && right.view; vx = Math.round(p.x) - leftW - SPLIT_DIVIDER_W; }
+  } else {
+    const tab = st.tabs.get(st.activeId);
+    view = tab && tab.view;
+  }
+  if (!view || view.webContents.isDestroyed()) return;
+  const b = view.getBounds();
+  try {
+    view.webContents.sendInputEvent({
+      type: 'mouseWheel',
+      x: Math.max(0, Math.min(vx, b.width - 1)),
+      y: Math.max(0, Math.min(y, b.height - 1)),
+      deltaX: Number(p.dx) || 0,
+      deltaY: Number(p.dy) || 0,
+      canScroll: true
+    });
+  } catch (err) { /* destroyed mid-call */ }
 });
 
 // The overlay only covers the toolbar strip, so a click on the PAGE below
@@ -9771,6 +9909,11 @@ ipcMain.handle('settings:set', (_e, partial) => {
   // Settings page's clampNum: a missing or non-numeric value falls back to
   // the shipped default, an explicit number is clamped to its legal range
   // (typing 0 minutes lands on 1, not the 3-minute default).
+  // Pressure discards default OFF (1.5.0): the user's standing request is
+  // that Memory Saver must never force a tab to reload, so both pressure
+  // tiers ship disabled. A value equal to the OLD shipped default
+  // (1024 MB / 24 tabs) was never a deliberate choice — it migrates to 0;
+  // anything else was set on purpose and is kept.
   const clampNum = (raw, lo, hi, fb) => {
     if (raw === null || raw === undefined || raw === '') return fb;
     const n = Number(raw);
@@ -9778,8 +9921,10 @@ ipcMain.handle('settings:set', (_e, partial) => {
     return Math.max(lo, Math.min(hi, Math.round(n)));
   };
   settings.freezeDelayMin = clampNum(settings.freezeDelayMin, 1, 60, 3);
-  settings.discardRamMB = clampNum(settings.discardRamMB, 0, 16384, 1024);
-  settings.frozenTabCap = clampNum(settings.frozenTabCap, 0, 500, 12);
+  if (clampNum(settings.discardRamMB, 0, 16384, 0) === 1024) settings.discardRamMB = 0;
+  if (clampNum(settings.frozenTabCap, 0, 500, 0) === 24) settings.frozenTabCap = 0;
+  settings.discardRamMB = clampNum(settings.discardRamMB, 0, 16384, 0);
+  settings.frozenTabCap = clampNum(settings.frozenTabCap, 0, 500, 0);
   // Download acceleration numbers (Download settings on the Downloads
   // page). Connections stay inside 1..32 (each connection is a plain
   // ranged GET; the carve layer keeps them all busy without spamming the

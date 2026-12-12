@@ -109,6 +109,11 @@ contextBridge.exposeInMainWorld('api', {
   // reserve extra overlay height for a floating menu/find-bar (see main.js)
   setOverlayExtra: (px) => ipcRenderer.send('ui:setOverlayExtra', px),
 
+  // relay a wheel event that landed on the overlay's grown strip (outside
+  // any open menu) so main.js can feed it to the page under the cursor —
+  // the page keeps scrolling while a popup menu is open
+  forwardWheel: (p) => ipcRenderer.send('ui:forwardWheel', p),
+
   // a mousedown landed on the PAGE (relayed via tab-preload.js and
   // main.js) — the overlay's floating menus should close
   onUiClickAway: (callback) => {
