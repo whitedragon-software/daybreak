@@ -96,6 +96,18 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 // profile, applied by Chromium itself.
 app.commandLine.appendSwitch('disk-cache-size', '268435456');
 
+// Raise Chromium's per-host socket ceiling. The stock cap is 6 sockets per
+// host on HTTP/1.1 — and the turbo download engine opens up to 16-32
+// parallel ranged requests against ONE host, so on single-connection-
+// throttled download servers (the kind that limit each TCP stream to a
+// fraction of the pipe) 10 of every 16 connections sat queued behind the
+// socket pool while the user's bandwidth idled. Lifting the ceiling to 32
+// lets the engine's whole budget actually dial at once. HTTP/2 hosts
+// multiplex over one connection anyway, so this changes nothing for them;
+// regular page loads still respect Chromium's own per-host logic for their
+// subresources. Must be set before the app is ready.
+app.commandLine.appendSwitch('max-connections-per-host', '32');
+
 // Renderer process pool. Every tab here is its own WebContents, and
 // Chromium's default process model gives each one its OWN renderer
 // process — a dozen idle tabs can easily mean a dozen renderers at
@@ -610,7 +622,7 @@ let settings = Object.assign(
   // downloadRetries is the auto-retry budget per connection / per download;
   // downloadSpeedCap (KB/s, 0 = unlimited) throttles all of one download's
   // connections together.
-  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 1024, frozenTabCap: 12, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [], downloadAccelerator: true, downloadConnections: 16, downloadSplitThreshold: 1, downloadRetries: 8, downloadSpeedCap: 0, downloadRampUp: false },
+  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 1024, frozenTabCap: 24, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [], downloadAccelerator: true, downloadConnections: 16, downloadSplitThreshold: 1, downloadRetries: 8, downloadSpeedCap: 0, downloadRampUp: false },
   loadJSON('settings.json', {})
 );
 
@@ -2866,6 +2878,12 @@ function freezeTab(st, id, tab) {
   } catch (e) { return false; }
   tab._lifeDebug = true;
   tab.frozen = true;
+  // When the park happened — the wake-up ladder scales its patience with
+  // this: a tab frozen for hours may take seconds to answer after resume
+  // (re-rasterization, JIT warm-up), and the ladder must WAIT for it rather
+  // than giving up early and reloading a page the user expects to be
+  // exactly where they left it.
+  tab._frozenAt = Date.now();
   dbg.sendCommand('Page.enable').catch(() => {});
   dbg.sendCommand('Page.setWebLifecycleState', { state: 'frozen' }).catch(() => {
     // The attach raced a teardown or the renderer refused — leave the tab
@@ -2909,9 +2927,14 @@ function unfreezeTab(st, id) {
       if (!dbg.isAttached()) dbg.attach('1.3');
       resume();
     } catch (e) {
-      // DevTools owns the protocol client — the only way back to a live
-      // page is a fresh document, which drops the frozen state with it.
-      try { wc.reload(); } catch (e2) { /* gone */ }
+      // DevTools owns the protocol client, so the 'active' command cannot
+      // be sent right now. The OLD behavior reloaded immediately from here
+      // — a forced reload on every reopen of a DevTools-adjacent frozen
+      // tab, exactly the "parked for a while, came back, and it reloaded"
+      // report. A frozen page usually still answers once it warms up, so
+      // the wake-up ladder below owns this instead: it re-tries the resume
+      // patiently and only the genuinely dead page falls through to the
+      // reload-with-snapshot rung.
       applyTabPolicies(tab);
       armFrozenRecovery(st, id);
     }
@@ -2932,14 +2955,26 @@ function unfreezeTab(st, id) {
 // and the compositor never paints again, no matter how often the tab is
 // clicked — the exact "blank forever" report. No protocol call can tell a
 // wedged renderer from a healthy one, so after every resume we ASK the
-// page. Three steps, escalating:
+// page. The ladder is deliberately PATIENT — a reload drops the live DOM,
+// so the last rung is only reached by a page that truly never woke:
 //   armFrozenRecovery — ping ~1s after the resume. Answered → healthy, done.
-//   reassertActive    — one more protocol 'active' (a resume sent while the
-//                       page was still hidden can be eaten) + invalidate.
-//   recoverFrozenTab  — still silent → reload from cache with the scroll+
-//                       form snapshot replayed, like a discarded tab. If
-//                       even THAT cannot start, crash the renderer on
-//                       purpose: render-process-gone relaunches it fresh.
+//   wakeRound         — one round = re-assert 'active' (a resume sent while
+//                       the page was still hidden can be eaten) + invalidate
+//                       + wait + ping again. Rounds escalate before any
+//                       reload: two for a recently parked tab, three for one
+//                       that sat frozen for a long time (its first seconds
+//                       after resume are spent re-rasterizing, so the ping
+//                       window widens with the park duration), and an
+//                       active tab — the one the user is LOOKING at — gets
+//                       an extra round on top. The old single-shot 1.5 s /
+//                       1.2 s window was too short for a long-frozen page
+//                       and forced reloads that snapped the user back to
+//                       the top of a page they were reading.
+//   recoverFrozenTab  — still silent after every round → reload from cache
+//                       with the scroll+form snapshot replayed, like a
+//                       discarded tab. If even THAT cannot start, crash the
+//                       renderer on purpose: render-process-gone relaunches
+//                       it fresh.
 
 // One more 'active' over the protocol + a compositor invalidate. Attaches
 // only if no client sits on the webContents; if one does (the per-site
@@ -2958,7 +2993,7 @@ function reassertActive(wc, tab) {
         try { wc.invalidate(); } catch (e) { /* gone */ }
         if (owned) { try { dbg.detach(); } catch (e) { /* already gone */ } }
       });
-  } catch (e) { /* client busy — recoverFrozenTab is the next rung */ }
+  } catch (e) { /* client busy — the next wake round or recoverFrozenTab owns it */ }
 }
 
 // Ask a tab whether its JavaScript actually runs. Resolves true (answered),
@@ -2969,6 +3004,43 @@ function pingPage(wc, ms) {
     wc.executeJavaScript('1', true).then(() => true, () => false),
     new Promise((res) => setTimeout(() => res('timeout'), ms))
   ]);
+}
+
+// How long and how many times the ladder waits for a resume, scaled by how
+// long the tab has been parked. A page frozen minutes ago answers within
+// the old tight window; one frozen since yesterday may need seconds.
+function wakePatience(tab) {
+  const parkedFor = Date.now() - (tab._frozenAt || Date.now());
+  if (parkedFor > 30 * 60000) return { ping: 4000, rounds: 3 }; // parked 30+ min
+  if (parkedFor > 5 * 60000) return { ping: 2500, rounds: 3 };  // parked 5+ min
+  return { ping: 1500, rounds: 2 };
+}
+
+// One rung of the ladder: ping → (silent) → reassert 'active' → wait →
+// ping again → (still silent) → recurse with one fewer round. roundsLeft
+// hitting zero is the ONLY way this reaches recoverFrozenTab.
+function wakeRound(st, id, roundsLeft, pingMs) {
+  const t = st.tabs.get(id);
+  if (!t || t.frozen || !t.view || t.view.webContents.isDestroyed()) return;
+  if (t.loading) { setTimeout(() => wakeRound(st, id, roundsLeft, pingMs), 800); return; }
+  pingPage(t.view.webContents, pingMs).then((r) => {
+    if (r === true) return; // awake — instant resume worked
+    const t2 = st.tabs.get(id);
+    if (!t2 || !t2.view || t2.view.webContents.isDestroyed() || t2.loading || t2.frozen) return;
+    reassertActive(t2.view.webContents, t2);
+    setTimeout(() => {
+      const t3 = st.tabs.get(id);
+      if (!t3 || !t3.view || t3.view.webContents.isDestroyed() || t3.loading || t3.frozen) return;
+      pingPage(t3.view.webContents, pingMs).then((r2) => {
+        if (r2 === true) return; // the nudge did it
+        if (roundsLeft > 1) { wakeRound(st, id, roundsLeft - 1, pingMs); return; }
+        const t4 = st.tabs.get(id);
+        if (t4 && t4.view && !t4.view.webContents.isDestroyed() && !t4.loading && !t4.frozen) {
+          recoverFrozenTab(st, id, t4);
+        }
+      });
+    }, 400);
+  });
 }
 
 function armFrozenRecovery(st, id) {
@@ -2982,24 +3054,12 @@ function armFrozenRecovery(st, id) {
     // A page that is still loading will answer when it settles — retry
     // once it is done rather than reloading something mid-flight.
     if (t.loading) { armFrozenRecovery(st, id); return; }
-    const wc = t.view.webContents;
-    pingPage(wc, 1500).then((r) => {
-      if (r === true) return; // healthy — instant resume worked
-      const t2 = st.tabs.get(id);
-      if (!t2 || !t2.view || t2.view.webContents.isDestroyed() || t2.loading) return;
-      reassertActive(t2.view.webContents, t2);
-      setTimeout(() => {
-        const t3 = st.tabs.get(id);
-        if (!t3 || !t3.view || t3.view.webContents.isDestroyed() || t3.loading || t3.frozen) return;
-        pingPage(t3.view.webContents, 1200).then((r2) => {
-          if (r2 === true) return; // the nudge did it
-          const t4 = st.tabs.get(id);
-          if (t4 && t4.view && !t4.view.webContents.isDestroyed() && !t4.loading && !t4.frozen) {
-            recoverFrozenTab(st, id, t4);
-          }
-        });
-      }, 350);
-    });
+    const { ping, rounds } = wakePatience(t);
+    // The tab on screen gets one extra round: reloading a page the user is
+    // actively reading is the worst outcome of the whole ladder, so it buys
+    // the most patience before the reload rung.
+    const totalRounds = id === st.activeId ? rounds + 1 : rounds;
+    wakeRound(st, id, totalRounds, ping);
   }, 1000);
 }
 
@@ -4161,24 +4221,70 @@ function uniqueDownloadPath(dir, filename) {
   return candidate;
 }
 
+// Per-site download folder rules — the matching is EXACT-HOST:
+//   * a rule is stored under one host (e.g. "demo.sth.com");
+//   * it fires ONLY when the download's host equals that host — never for
+//     the parent domain (sth.com), never for another subdomain
+//     (other.demo.sth.com), never for a look-alike (demo.sth.com.evil.io);
+//   * the host is what matters, so every page on that host (any path)
+//     counts as the same site — a rule cannot be scoped to a path.
+// Each rule carries an enabled flag and is OFF by default: choosing a
+// folder turns the rule on, the toggle turns it off without losing the
+// folder. Stored values may be the new { folder, enabled } shape or a
+// legacy plain path string (migrated on read); stored keys may be the old
+// scheme origin ("https://example.com") — normalized to the bare host.
+
+// One host, normalized: lowercase, scheme and path stripped when a URL was
+// pasted, one leading "www." removed. Returns '' for anything that is not
+// a plausible host, so a junk rule can never match.
+function dlSiteKey(key) {
+  let host = String(key || '').trim().toLowerCase();
+  if (!host) return '';
+  if (/^https?:\/\//i.test(host)) {
+    try { host = new URL(host).hostname; } catch (e) { return ''; }
+  } else {
+    host = host.split(/[/?#]/)[0]; // tolerate pasted paths — host only
+  }
+  host = host.replace(/^www\./i, '').replace(/:\d+$/, '');
+  return /^[a-z0-9.-]+$/.test(host) ? host : '';
+}
+// The exact host a download URL belongs to ('' for non-http(s) URLs).
+function dlHostOf(url) {
+  try {
+    const u = new URL(String(url || ''));
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    return u.hostname.toLowerCase().replace(/^www\./i, '');
+  } catch (err) { return ''; }
+}
+// Read one stored rule (any legacy or current shape) into
+// { folder, enabled } or null.
+function dlSiteRuleValue(v) {
+  if (typeof v === 'string' && v) return { folder: v, enabled: true }; // legacy: a path meant ON
+  if (v && typeof v === 'object' && typeof v.folder === 'string' && v.folder) {
+    return { folder: v.folder, enabled: v.enabled !== false };
+  }
+  return null;
+}
+
 // The folder ONE download goes to, in priority order:
-//   1. the site's own folder — Settings → Site settings gives a single site
-//      its own directory (siteDownloadFolders, keyed by the site's origin
-//      key with www stripped, exactly like the permission rules); a file
-//      downloaded FROM that site lands there while every other download
-//      keeps using the normal folder;
+//   1. the site's own folder — an ENABLED exact-host rule for the URL the
+//      download came from (see above; the site's folder wins over the
+//      global one);
 //   2. the global custom folder (Settings → Downloads → Location);
 //   3. nothing — Electron writes into the system's Downloads folder.
 // A folder that no longer exists on disk is skipped the same way a vanished
 // global folder is, so one stale rule can never strand its site's files.
 function downloadFolderFor(url) {
-  const siteFolders = (settings.siteDownloadFolders && typeof settings.siteDownloadFolders === 'object')
-    ? settings.siteDownloadFolders : {};
-  const originKey = permOriginKey(url);
-  if (originKey && siteFolders[originKey]) {
-    try {
-      if (fs.existsSync(siteFolders[originKey])) return siteFolders[originKey];
-    } catch (err) { /* stat failed — fall through to the global folder */ }
+  const host = dlHostOf(url);
+  if (host) {
+    const rules = (settings.siteDownloadFolders && typeof settings.siteDownloadFolders === 'object')
+      ? settings.siteDownloadFolders : {};
+    for (const [k, v] of Object.entries(rules)) {
+      if (dlSiteKey(k) !== host) continue; // exact host ONLY — no suffix, no subdomain
+      const rule = dlSiteRuleValue(v);
+      if (!rule || rule.enabled === false || !rule.folder) continue;
+      try { if (fs.existsSync(rule.folder)) return rule.folder; } catch (err) { /* stat failed — fall through */ }
+    }
   }
   if (settings.downloadFolder) {
     try {
@@ -4242,7 +4348,8 @@ function downloadFolderFor(url) {
 
 const fsp = fs.promises;
 const DL_FLUSH_BYTES = 256 * 1024;   // buffered bytes before one positional write
-const DL_STALL_MS = 15 * 1000;       // connection silent this long → drop and re-request
+const DL_STALL_MS = 10 * 1000;       // connection silent this long → drop and re-request
+const DL_FIRSTBYTE_MS = 10 * 1000;   // no response headers this long after dialing → drop and re-request
 const DL_TICK_MS = 500;              // progress / speed accounting cadence
 const DL_CARVE_MIN = 2 * 1024 * 1024; // dynamic splitting: a piece must keep ≥ this many bytes when carved in half
 // Live controllers keyed by download entry id: the turbo engine's
@@ -4606,6 +4713,32 @@ function dlTurbo(entry, job, restored) {
     // the recovery: no budget burn, no backoff timer — the connectivity
     // watcher resumes the engine the moment the network is back (§5.3).
     if (!ctl.resumeTimer && !ctl.netHeld) {
+      // Probe-hold (§5.3 follow-up): the OS flip said "online", the engine
+      // resumed, and it fell straight over again — the classic Wi-Fi that
+      // reassociated before its gateway was ready. Blind resumes here burn
+      // the budget against a network that is still deaf, which is exactly
+      // the "I reconnected and it took up to a minute to continue" report:
+      // each failed cycle backed off 2s → 4s → 8s … If the failure is
+      // network-shaped AND arrived seconds after a resume, park the engine
+      // on a PROBE instead — a tiny ranged GET against the download's own
+      // URL, retried every ~2 s without touching the budget, and the engine
+      // resumes the moment one probe gets a real answer. The flap budget
+      // stays intact for genuinely dead downloads.
+      const msgS = String(msg || '');
+      // Only NETWORK-shaped failures probe-hold. Fatal answers (a 4xx, the
+      // file changed mid-download, a different byte range) and disk errors
+      // must take the ordinary path — a probe would just answer "up" and
+      // loop the same fatal answer forever.
+      const fatalShape = /changed on the server|refused the download|different byte range|save the file|write the file|finalize the file/i.test(msgS);
+      const netErr = !fatalShape && /stall|connection|network|socket|reset|closed|aborted|proxy|no response|dropped|dropping|timed?\s?out|ERR/i.test(msgS);
+      const recentResume = !!ctl.lastResumeAt && (Date.now() - ctl.lastResumeAt < 20000);
+      if (netErr && recentResume && (entry.autoResumes || 0) > 0) {
+        ctl.netHeld = true;
+        entry.error = 'Waiting for the network…';
+        saveDownloads();
+        startProbeHold();
+        return;
+      }
       entry.autoResumes = (entry.autoResumes || 0) + 1;
       saveDownloads();
       const outerBudget = Math.max(12, job.cfg.retries * 2);
@@ -4617,6 +4750,52 @@ function dlTurbo(entry, job, restored) {
         }, delay);
       }
     }
+  }
+
+  // The probe loop behind the probe-hold: every 2 s (1.5 s to the first
+  // try), a ranged GET asks the download's own URL whether traffic flows.
+  // Any HTTP answer below 500 means the pipe is back → resume from the
+  // exact offsets. A 5-minute silence gives up and falls back to the
+  // ordinary budgeted path (the user's Resume button always remains).
+  function startProbeHold() {
+    if (ctl.probeTimer || ctl.cancelled || ctl.finishing || ctl.paused) return;
+    const t0 = Date.now();
+    const probeOnce = () => {
+      ctl.probeTimer = null;
+      if (ctl.cancelled || ctl.finishing || ctl.paused || !ctl.netHeld) return;
+      if (Date.now() - t0 > 5 * 60000) {
+        // Five minutes of dead air: hand the entry back to the normal
+        // auto-resume ladder so the budget still eventually settles it.
+        ctl.netHeld = false;
+        failState('The network stayed unreachable for too long.');
+        return;
+      }
+      let req = null;
+      let settled = false;
+      const done = (up) => {
+        if (settled) return;
+        settled = true;
+        if (req) { try { req.abort(); } catch (err) { /* gone */ } }
+        if (up) {
+          // Traffic confirmed — the same relaunch path everything uses.
+          if (!ctl.cancelled && !ctl.finishing && !ctl.paused) ctl.resume();
+        } else {
+          ctl.probeTimer = setTimeout(probeOnce, 2000);
+        }
+      };
+      try {
+        req = net.request({ url: job.url, method: 'GET', session: job.ses, useSessionCookies: true, redirect: 'follow' });
+      } catch (err) { ctl.probeTimer = setTimeout(probeOnce, 2000); return; }
+      try { req.setHeader('Range', 'bytes=0-0'); req.setHeader('Accept-Encoding', 'identity'); } catch (err) { /* cosmetic */ }
+      const deadline = setTimeout(() => done(false), 3500);
+      req.on('response', (im) => {
+        clearTimeout(deadline);
+        done((im.statusCode || 0) > 0 && (im.statusCode || 0) < 500);
+      });
+      req.on('error', () => { clearTimeout(deadline); done(false); });
+      try { req.end(); } catch (err) { clearTimeout(deadline); done(false); }
+    };
+    ctl.probeTimer = setTimeout(probeOnce, 1500);
   }
 
   // One ranged request streaming its piece into the scratch buffer. Any
@@ -4633,10 +4812,13 @@ function dlTurbo(entry, job, restored) {
       let req = null;
       let inp = null;
       let lastData = Date.now();
+      let watch = null;     // stall watchdog interval (assigned below)
+      let respTimer = null; // dial deadline (assigned below)
       const done = (err) => {
         if (fin) return;
         fin = true;
-        clearInterval(watch);
+        if (watch) clearInterval(watch);
+        if (respTimer) clearTimeout(respTimer);
         seg.halt = null;
         if (req) { ctl.reqs.delete(req); try { req.abort(); } catch (e) { /* gone */ } }
         if (inp) { const i = ctl.waiting.indexOf(inp); if (i >= 0) ctl.waiting.splice(i, 1); }
@@ -4664,11 +4846,21 @@ function dlTurbo(entry, job, restored) {
       // Stall watchdog: a silent connection is dropped long before a human
       // would notice anything is wrong. Each hit is counted for the
       // diagnostics line (§5.4).
-      const watch = setInterval(() => {
+      watch = setInterval(() => {
         if (inp && ctl.waiting.includes(inp)) { lastData = Date.now(); return; } // paused by the cap, not stalled
         if (Date.now() - lastData > DL_STALL_MS) { ctl.diag.stalls++; done(new Error('Connection stalled')); }
       }, 4000);
+      // Dial deadline: a request that never gets its response headers
+      // (the network reconnected but the route is not ready, a black-holed
+      // socket) used to sit until Chromium's own multi-minute connect
+      // timeout — the whole "it resumed, but I waited forever" report.
+      // Now the segment drops and re-requests within seconds.
+      respTimer = setTimeout(() => {
+        ctl.diag.stalls++;
+        done(new Error('No response from the server'));
+      }, DL_FIRSTBYTE_MS);
       req.on('response', (im) => {
+        clearTimeout(respTimer); // headers arrived — the dial deadline is done
         inp = im;
         // A loop that lost its token (restarted or carved) must not open
         // another stream — the owner is already re-requesting this range.
@@ -4790,6 +4982,13 @@ function dlTurbo(entry, job, restored) {
   async function complete() {
     if (ctl.finishing || ctl.cancelled) return;
     ctl.finishing = true;
+    // Tell the UI NOW: every byte is counted and every socket is done, but
+    // the file still has to be closed and verified. The row used to sit at
+    // 100% with no word of what was happening — the "stuck at a hundred
+    // percent" report — so it reads "Finishing…" until Completed lands.
+    entry.state = 'finishing';
+    entry.speed = 0;
+    saveDownloads();
     try {
       stopRequests();
       stopRefill();
@@ -4805,8 +5004,14 @@ function dlTurbo(entry, job, restored) {
         failState('Incomplete: received ' + got + ' of ' + job.total + ' bytes.');
         return;
       }
-      if (ctl.fh) { try { await ctl.fh.sync(); } catch (err) { /* best effort */ } }
       closeFile();
+      // Durability without the wait: every fh.write() had already resolved,
+      // so the full byte count is in the OS page cache and any reader sees
+      // the complete file. The old code fsynced the handle BEFORE flipping
+      // the entry — seconds of silence on a large download while the disk
+      // flushed megabytes — which was the other half of the stuck-at-100%
+      // report. The entry completes now; a background fsync makes sure the
+      // bytes also survive a power cut.
       entry.state = 'completed';
       entry.received = got;
       entry.total = job.total > 0 ? job.total : got;
@@ -4841,6 +5046,11 @@ function dlTurbo(entry, job, restored) {
       fs.unlink(sidecarPath, () => {});
       dlControllers.delete(entry.id);
       saveDownloads();
+      // The durability half of the completion split (see above): flush the
+      // finished file to disk in the background, off the UI's critical path.
+      fsp.open(job.savePath, 'r+')
+        .then((fh2) => fh2.sync().catch(() => {}).then(() => fh2.close().catch(() => {})))
+        .catch(() => { /* best effort — the page cache already holds the bytes */ });
     } catch (err) {
       ctl.finishing = false;
       failState('Could not finalize the file: ' + ((err && err.message) || 'unknown error'));
@@ -5002,6 +5212,7 @@ function dlTurbo(entry, job, restored) {
     if (ctl.cancelled) return;
     ctl.cancelled = true;
     if (ctl.resumeTimer) { clearTimeout(ctl.resumeTimer); ctl.resumeTimer = null; }
+    if (ctl.probeTimer) { clearTimeout(ctl.probeTimer); ctl.probeTimer = null; }
     if (ctl.sidecarTimer) { clearTimeout(ctl.sidecarTimer); ctl.sidecarTimer = null; }
     if (ctl.tickTimer) { clearInterval(ctl.tickTimer); ctl.tickTimer = null; }
     stopRequests();
@@ -5023,10 +5234,14 @@ function dlTurbo(entry, job, restored) {
   ctl.resume = () => {
     if (ctl.cancelled || ctl.finishing) return;
     if (ctl.resumeTimer) { clearTimeout(ctl.resumeTimer); ctl.resumeTimer = null; }
+    if (ctl.probeTimer) { clearTimeout(ctl.probeTimer); ctl.probeTimer = null; }
     // A resume from Pause or from the network hold clears those flags —
     // the engine owns itself again (a later failure budgets normally).
     ctl.paused = false;
     ctl.netHeld = false;
+    // The probe-hold keys on this: a failure arriving seconds after the
+    // resume is a network that is not actually ready, not a dead download.
+    ctl.lastResumeAt = Date.now();
     ctl.rampCheck = 0;
     ctl.rampSpeed = 0;
     entry.state = 'progressing';
@@ -5049,6 +5264,7 @@ function dlTurbo(entry, job, restored) {
     if (ctl.cancelled || ctl.finishing || ctl.paused) return;
     ctl.paused = true;
     if (ctl.resumeTimer) { clearTimeout(ctl.resumeTimer); ctl.resumeTimer = null; }
+    if (ctl.probeTimer) { clearTimeout(ctl.probeTimer); ctl.probeTimer = null; }
     if (ctl.sidecarTimer) { clearTimeout(ctl.sidecarTimer); ctl.sidecarTimer = null; }
     if (ctl.tickTimer) { clearInterval(ctl.tickTimer); ctl.tickTimer = null; }
     stopRequests();
@@ -8125,6 +8341,24 @@ ipcMain.handle('perm:siteState', async (_e, payload) => {
   if (isWebPage && originKey) {
     try { cookieCount = (await ses.cookies.get({ url: originKey })).length; } catch (err) { cookieCount = 0; }
   }
+  // The site's download-folder rule for the popup's Downloads section: the
+  // rule matches the EXACT host only, so the lookup normalizes both sides
+  // to the bare host. null = no rule (toggle off, folder unchosen).
+  let dlRule = null;
+  if (isWebPage && host) {
+    const rules = (settings.siteDownloadFolders && typeof settings.siteDownloadFolders === 'object')
+      ? settings.siteDownloadFolders : {};
+    for (const [k, v] of Object.entries(rules)) {
+      if (dlSiteKey(k) !== host) continue;
+      const rule = dlSiteRuleValue(v);
+      if (rule) {
+        let exists = false;
+        try { exists = !!rule.folder && fs.existsSync(rule.folder); } catch (err) { exists = false; }
+        dlRule = { folder: rule.folder, enabled: rule.enabled !== false, exists };
+      }
+      break;
+    }
+  }
   return {
     originKey,
     host,
@@ -8138,7 +8372,10 @@ ipcMain.handle('perm:siteState', async (_e, payload) => {
     themeMode: (originKey && siteThemes[originKey]) || 'default',
     // The site's no-picture mode ('default' when pictures load normally) —
     // the popup's Pictures row renders and edits it from here.
-    imageMode: (originKey && siteImageBlocks[originKey]) ? 'block' : 'default'
+    imageMode: (originKey && siteImageBlocks[originKey]) ? 'block' : 'default',
+    // The site's download-folder rule ({ folder, enabled, exists }) or null
+    // — the popup's Downloads section renders and edits it from here.
+    dlRule
   };
 });
 // "Clear cookies and site data" for one origin — the site-info popup's
@@ -8630,6 +8867,55 @@ ipcMain.handle('downloads:resume', (_e, id) => {
   return { ok: true };
 });
 
+// Retry a failed/paused download FROM SCRATCH: the partial bytes and the
+// sidecar are deleted (that is the difference from Resume, which continues
+// from them), the entry keeps its history row, and the URL is re-requested
+// through the dlReissue channel so the fresh will-download item attaches to
+// the SAME entry — the probe then decides turbo vs native exactly like a
+// first-time download. This is the user's escape hatch for a partial that
+// looks broken or a file that changed on the server.
+ipcMain.handle('downloads:retry', (_e, id) => {
+  const d = downloads.find((x) => x.id === id);
+  if (!d) return { ok: false, error: 'That download is no longer in the list.' };
+  if (d.state === 'progressing' || d.state === 'finishing') return { ok: true };
+  if (!/^https?:\/\//i.test(d.url || '')) return { ok: false, error: 'This download cannot be retried.' };
+  // Stop through the entry's own cancel path so every cleanup runs the way
+  // it was designed: a live turbo engine deletes its partial + sidecar, a
+  // live native item's 'done' handler removes its partial. The entry is
+  // parked as 'cancelled' FIRST so the async native cleanup recognizes the
+  // state, and the fresh start is deferred a tick until that handler ran.
+  d.state = 'cancelled';
+  const ctl = dlControllers.get(id);
+  if (ctl && typeof ctl.cancel === 'function') ctl.cancel();
+  else if (d.savePath) {
+    fs.unlink(d.savePath, () => {});
+    fs.unlink(d.savePath + '.daybreak-dl.json', () => {});
+  }
+  setTimeout(() => {
+    d.state = 'progressing';
+    d.error = '';
+    d.received = 0;
+    d.speed = 0;
+    d.connections = 0;
+    d.resumable = false;
+    d.autoResumes = 0;
+    d.reissues = 0;
+    d.timestamp = Date.now();
+    d.diag = { probeMs: null, ttfbMs: null, retries: 0 };
+    saveDownloads();
+    try {
+      dlReissue.set(d.url, d);
+      (d.priv ? getPrivateSes() : session.defaultSession).downloadURL(d.url);
+    } catch (err) {
+      dlReissue.delete(d.url);
+      d.state = 'interrupted';
+      d.error = 'This download could not be restarted.';
+      saveDownloads();
+    }
+  }, 50);
+  return { ok: true };
+});
+
 // The download folder (Settings → Downloads → Location, and the toolbar
 // downloads popover's gear row). Empty string means "the system's own
 // Downloads folder" — the app's default, read through app.getPath. The
@@ -8660,32 +8946,41 @@ ipcMain.handle('downloads:resetFolder', () => {
   return { ok: true, effective: app.getPath('downloads') };
 });
 
-// Per-site download folders (Settings → Site settings): one site gets its
-// own directory, and every file downloaded FROM that site lands there while
+// Per-site download folders (Settings → Site settings, and the URL-bar
+// site-info popup's Downloads section): one site gets its own directory,
+// and every file downloaded FROM that site's exact host lands there while
 // all other downloads keep using the normal Location (see downloadFolderFor,
-// which applies the rule in will-download). Rules are keyed by the site's
-// origin key — the same www-stripped shape the permission rules use — so
-// example.com and its www twin share one folder.
+// which applies the rule in will-download). Rules live in
+// settings.siteDownloadFolders keyed by the BARE HOST with www stripped,
+// each value { folder, enabled } — OFF by default; choosing a folder turns
+// the rule on, the toggle turns it off without losing the folder. Legacy
+// entries (scheme-origin keys, plain path values) are read transparently.
 function siteFolderList() {
   const map = (settings.siteDownloadFolders && typeof settings.siteDownloadFolders === 'object')
     ? settings.siteDownloadFolders : {};
-  return Object.keys(map).sort().map((origin) => {
+  return Object.keys(map).sort().map((k) => {
+    const rule = dlSiteRuleValue(map[k]);
     let exists = false;
-    try { exists = !!map[origin] && fs.existsSync(map[origin]); } catch (err) { exists = false; }
-    return { origin, folder: map[origin] || '', exists };
-  });
+    try { exists = !!rule && !!rule.folder && fs.existsSync(rule.folder); } catch (err) { exists = false; }
+    return {
+      origin: dlSiteKey(k),
+      folder: rule ? rule.folder : '',
+      enabled: rule ? rule.enabled !== false : false,
+      exists
+    };
+  }).filter((r) => r.origin && r.folder);
 }
 ipcMain.handle('downloads:getSiteFolders', () => ({
   folders: siteFolderList(),
   defaultFolder: settings.downloadFolder || app.getPath('downloads')
 }));
 ipcMain.handle('downloads:setSiteFolder', async (e, payload) => {
-  const originKey = payload ? permOriginKey(payload.origin) : '';
-  if (!originKey) return { ok: false, error: 'That site is not a valid URL.' };
+  const host = payload ? dlSiteKey(payload.origin) : '';
+  if (!host) return { ok: false, error: 'Type a host like demo.sth.com — paths and other domains never match.' };
   let res;
   try {
     res = await dialog.showOpenDialog({
-      title: 'Choose the folder for ' + originKey.replace(/^https?:\/\//, ''),
+      title: 'Choose the folder for ' + host,
       defaultPath: settings.downloadFolder || app.getPath('downloads'),
       properties: ['openDirectory', 'createDirectory']
     });
@@ -8694,16 +8989,44 @@ ipcMain.handle('downloads:setSiteFolder', async (e, payload) => {
   if (!settings.siteDownloadFolders || typeof settings.siteDownloadFolders !== 'object') {
     settings.siteDownloadFolders = {};
   }
-  settings.siteDownloadFolders[originKey] = res.filePaths[0];
+  // One rule per host: an old-shaped entry under the same host (either key
+  // spelling) is replaced by the new { folder, enabled: true } shape —
+  // choosing a folder IS turning the rule on.
+  for (const k of Object.keys(settings.siteDownloadFolders)) {
+    if (dlSiteKey(k) === host) delete settings.siteDownloadFolders[k];
+  }
+  settings.siteDownloadFolders[host] = { folder: res.filePaths[0], enabled: true };
   saveSettings();
-  return { ok: true, origin: originKey, folder: res.filePaths[0] };
+  return { ok: true, origin: host, folder: res.filePaths[0], enabled: true };
+});
+// The per-site toggle: OFF pauses the rule without deleting the chosen
+// folder, ON brings it straight back. Unknown host → not-ok.
+ipcMain.handle('downloads:setSiteFolderEnabled', (_e, payload) => {
+  const host = payload ? dlSiteKey(payload.origin) : '';
+  if (!host) return { ok: false };
+  if (!settings.siteDownloadFolders || typeof settings.siteDownloadFolders !== 'object') return { ok: false };
+  const map = settings.siteDownloadFolders;
+  for (const k of Object.keys(map)) {
+    if (dlSiteKey(k) === host) {
+      const rule = dlSiteRuleValue(map[k]);
+      if (!rule) return { ok: false };
+      delete map[k];
+      map[host] = { folder: rule.folder, enabled: payload.enabled !== false };
+      saveSettings();
+      return { ok: true, origin: host, enabled: payload.enabled !== false };
+    }
+  }
+  return { ok: false };
 });
 ipcMain.handle('downloads:removeSiteFolder', (_e, payload) => {
-  const originKey = payload ? permOriginKey(payload.origin) : '';
-  if (!originKey) return { ok: false };
-  if (settings.siteDownloadFolders && settings.siteDownloadFolders[originKey]) {
-    delete settings.siteDownloadFolders[originKey];
-    saveSettings();
+  const host = payload ? dlSiteKey(payload.origin) : '';
+  if (!host) return { ok: false };
+  if (settings.siteDownloadFolders && typeof settings.siteDownloadFolders === 'object') {
+    let removed = false;
+    for (const k of Object.keys(settings.siteDownloadFolders)) {
+      if (dlSiteKey(k) === host) { delete settings.siteDownloadFolders[k]; removed = true; }
+    }
+    if (removed) saveSettings();
   }
   return { ok: true };
 });

@@ -171,9 +171,20 @@ contextBridge.exposeInMainWorld('api', {
   // Pause keeps every byte (sidecar + partial stay, sockets stop); Resume
   // continues from the exact offset. Cancel deletes — these two never do.
   pauseDownload: (id) => ipcRenderer.invoke('downloads:pause', id),
+  // Retry a failed download from scratch (partial deleted, same history
+  // row) — the tray's failed-row action next to Resume.
+  retryDownload: (id) => ipcRenderer.invoke('downloads:retry', id),
   getDownloadFolder: () => ipcRenderer.invoke('downloads:getFolder'),
   chooseDownloadFolder: () => ipcRenderer.invoke('downloads:chooseFolder'),
   resetDownloadFolder: () => ipcRenderer.invoke('downloads:resetFolder'),
+  // Per-site download folders, driven from the site-info popup's Downloads
+  // section (Settings → Site settings lists the same rules). The rule is
+  // keyed by the site's EXACT host and is OFF by default: choosing a folder
+  // turns it on, the toggle parks it, remove clears it.
+  getSiteDownloadFolders: () => ipcRenderer.invoke('downloads:getSiteFolders'),
+  setSiteDownloadFolder: (origin) => ipcRenderer.invoke('downloads:setSiteFolder', { origin }),
+  setSiteDownloadFolderEnabled: (origin, enabled) => ipcRenderer.invoke('downloads:setSiteFolderEnabled', { origin, enabled }),
+  removeSiteDownloadFolder: (origin) => ipcRenderer.invoke('downloads:removeSiteFolder', { origin }),
 
   // ad blocker — the shield button in the URL bar: per-site state (allowed
   // ads? how many requests blocked here?), the per-site allow flip, and

@@ -12,6 +12,11 @@ about) served from a genuine registered `daybreak://` protocol, and private
 ## Contents
 
 - `package.json` — app manifest, start script, Electron dependency
+- `preflight.js` — the automated pre-flight as ONE runnable script:
+  `node preflight.js` re-checks the mechanical failure classes on every
+  delivery (syntax, manifest, page rendering, IPC/bridge cross-wiring,
+  wiring markers, inline-script parsing, docs rules) and exits non-zero
+  on any failure — the terminal-only half of CHECKLIST.md section 0
 - `main.js` — main process: window and tab lifecycle (including tab
   groups), layout, ad blocker, downloads (with the turbo segmented
   multi-connection download engine and its probe, resume and sidecar
@@ -235,13 +240,17 @@ paddings, small headers, bounded bodies.
 
 **Time.** A compact desk clock in the Vivaldi shape with TWO faces and
 one shared choice: the dial the card shows — **analog** (a layered
-bezel with an inner shadow ring and raised face plate, a glass glint,
-sixty minute ticks under heavier quarters, numerals at 12/3/6/9, and
-faceted hands — a thin bright facet rides each hand's rotation — plus a
+bezel with an inner shadow ring, a raised face plate and a hairline
+top-light highlight, a glass glint, sixty minute ticks under heavier
+quarters, numerals at 12/3/6/9, and faceted hands WITH a soft drop
+shadow under them — raised-metal depth instead of flat sticks — plus a
 hairline accent second hand with a ringed counterweight that lands each
-second with a springy mechanical tick) or **flip** (a split-flap clock:
-each digit sits in a physical-looking card whose top half swings down
-on every change, seconds and AM/PM beside it as quiet text). The little
+second with a tame mechanical tick, no overshoot bounce) or **flip** (a
+split-flap clock: the full six-card HH:MM:SS board — the seconds flip
+in real cards too, one size quieter than the hour/minute pair — with
+every card's two halves animation-locked in sync so the top and bottom
+never drift onto different digits, and the date + AM/PM beside it as
+the quiet column). The little
 switch button on the card header (and the same toggle in the Time app)
 flips between them; the choice persists and applies to BOTH the widget
 and the Time app — flipping it in either place re-styles the other
@@ -493,15 +502,27 @@ windows (they are ordinary `daybreak://` pages, so the private session
 serves them too).
 
 Error pages follow the mainstream browser's error-page design, deliberately: a plain full-window
-background with ONE centered, left-aligned content column — the gray
-outline icon, the heading in regular weight, the plain-language
-description, the `net::ERR_*` code in small monospace, and a row of pill
-buttons (a filled blue Reload, an outlined Go back). They do NOT render
+background with ONE centered, left-aligned content column — now with a
+**tinted icon badge per failure kind** (accent for network failures and
+crashes, amber for offline, red for certificate warnings, gray for
+blocked), the heading, the plain-language description, and a **"What you
+can try" card** whose suggestions are per-kind and concrete (check the
+router, check the address for typos, check the VPN — never filler). The
+`net::ERR_*` code and the failed URL render as real code chips, the Reload
+button is auto-focused, and Enter retries / Escape goes back as before.
+They do NOT render
 the shared settings sidebar: a dead page surrounded by live navigation
 looked like a working page and offered nothing to act on, so the error
 shell carries only the theme (light/dark/private) and the retry script.
 When Daybreak is working again, every internal page is one address-bar
 entry away as usual.
+
+**Offline pages watch for the network.** The "No internet" page keeps a
+small watcher line under the buttons; the moment the browser fires its
+online event, the primary button becomes a pulsing **"Reload now"** and
+the line confirms "The network is back — ready to reload" — recovery is
+one click instead of staring at a dead page wondering whether the
+reconnect already happened.
 
 "Go back" on an error page — the page's own button, the toolbar Back
 button, `Alt+Left`, or the right-click menu — returns to the last page
@@ -1095,14 +1116,18 @@ reminder tool, three panels deep:
   face plate), a glass glint arc, sixty whisper-light minute ticks under
   twelve heavier hour ticks, the numerals 12/3/6/9 at the quarters, and
   hour, minute and accent second hands built as groups with a thin bright
-  facet riding each rotation — so the hands read as machined metal and
+  facet and a soft drop shadow riding each rotation — so the hands read as
+  raised machined metal and
   GLIDE: hour and minute sweep continuously and the second hand lands each
-  second with a springy mechanical tick instead of jumping (big resync
+  second with a tame mechanical tick instead of jumping or overshooting
+  (big resync
   jumps snap rather than spin). The **flip** face is a split-flap clock —
   six cards (HH:MM:SS), each a physical-looking tile with a gradient face,
   a hairline seam and a soft shadow, whose top half swings down when its
-  digit changes; the AM/PM chip and the full weekday/date line sit under
-  the board. The choice persists in the same `localStorage` key the New
+  digit changes; the animation is self-healing, so an interrupted flip can
+  never leave the card's top and bottom halves showing different digits,
+  and the AM/PM chip and the full weekday/date line sit under
+  the board. The choice persists in the same shared-store key the New
   Tab's Time widget reads, so switching here re-styles the home-screen
   widget instantly (and the other way around). Beside the clock, the full
   weekday/date line and the local IANA time zone as a pill. The tick
@@ -1474,14 +1499,24 @@ per-process metrics the Performance page's task table uses, matched to
 the tab's renderer by PID; a measurement failure simply leaves the row
 out rather than showing a wrong number.
 Clicking a parked tab resumes it
-instantly, as always — and the resume is VERIFIED: about a second after
-a parked tab wakes, it is pinged; a healthy page answers and nothing
-happens, while a page that stays silent is nudged back to active, forced
-to repaint, and — only if it still cannot answer — reloaded from cache
-with its snapshot replayed, automatically. A parked tab therefore never
-comes back as a blank page no matter how often it is clicked: worst case
-it takes the same brief reload a discarded tab gets, best case it never
-leaves RAM.
+instantly, as always — and the resume is VERIFIED by a deliberately
+PATIENT wake ladder, because a reload is the one outcome that throws away
+exactly what the freeze was preserving (the live DOM). About a second
+after a parked tab wakes it is pinged; a healthy page answers and nothing
+happens, while a page that stays silent is nudged back to active and
+pinged again — and the ladder's patience scales with how long the tab sat
+frozen: two rounds with a 1.5-second window for a recently parked tab,
+three rounds with 2.5–4-second windows after 5/30 minutes of parking
+(a long-frozen page spends its first seconds re-rasterizing, so it gets
+waited for, not reloaded), and the ACTIVE tab — the page you are looking
+at — gets one extra round on top. Even the `unfreeze` path that cannot
+reach the protocol (DevTools owns the client) hands the job to the ladder
+instead of reloading on the spot. Only a page that stays silent through
+EVERY round falls through to the reload-from-cache rung with its snapshot
+replayed — and that last rung is precisely why "scrolled to the top of a
+page I was reading" used to happen: a fresh document starts at the top.
+A parked tab therefore never comes back as a blank page no matter how
+often it is clicked, and almost never reloads at all.
 
 Beyond the tiers, **Archive tab** (right-click a tab) parks a tab for
 real: the renderer closes and only the address, title, favicon, pinned
@@ -1581,13 +1616,22 @@ cleaned-up profile) falls back to the system default instead of failing
 every download.
 
 **Per-site download folders** live in **Settings → Site settings →
-Download folders**: give one site its own directory and everything
-downloaded from that site lands there, while every other download keeps
-going to the general Location. The site's rule always wins over the
-global folder, rules are keyed by the site's origin (a site and its www
-twin share one folder), and a rule whose folder vanished from disk falls
-back like any other missing folder. Rules can be changed or removed per
-site, and a change made in one window appears in the others immediately.
+Download folders** and in the URL-bar site-info popup's Downloads
+section: give one site its own directory and everything downloaded from
+that site lands there, while every other download keeps going to the
+general Location. The site's rule always wins over the global folder, a
+rule whose folder vanished from disk falls back like any other missing
+folder, and a change made in one window appears in the others
+immediately. Rules are keyed by and match the site's **EXACT host** —
+a rule for `demo.sth.com` fires only for downloads from
+`demo.sth.com` and never for the parent domain (`sth.com`), another
+subdomain (`other.demo.sth.com`) or a look-alike; paths on the same host
+are that site, so typed paths are stripped to the host and a rule cannot
+be scoped to a path. Every rule is **off by default** and carries its own
+On/Off toggle: picking a folder turns the rule on, the toggle parks it
+without losing the chosen folder (an OFF badge marks the parked rules in
+the Settings list), and Remove clears it so the site goes back to the
+general folder.
 
 ### Turbo downloads: speed, stability, and the Download settings section
 
@@ -1604,20 +1648,30 @@ the engine and keeps the standard Electron path untouched, so unusual
 downloads can never break. Stability rides on top of speed:
 
 - **Retries and a stall watchdog** — every connection carries its own
-  retry budget with backoff, and a connection silent for 15 seconds is
+  retry budget with backoff, and a connection silent for 10 seconds is
   dropped and re-requested from its own offset instead of blocking the
-  file forever. If-Range (ETag, else Last-Modified) rides on every ranged
+  file forever; a request that dials but never receives its response
+  headers within 10 seconds (a network that reconnected but is not
+  actually routing yet) is dropped the same way instead of sitting until
+  the multi-minute connect timeout. If-Range (ETag, else Last-Modified)
+  rides on every ranged
   request, so a file that changed on the server mid-download is detected
   instead of being spliced together from two versions.
 - **Resume everywhere** — an interrupted download keeps its partial bytes
   plus a sidecar file (`<savePath>.daybreak-dl.json`) describing every
   segment; resume continues from exactly those bytes, automatically with
-  a budget or from the Resume button, including after an app restart.
-  Failed rows offer Resume and Show partial; running rows offer Pause and
-  Cancel.
+  a budget or from the button, including after an app restart.
+  Failed rows offer **Continue** (resume from the bytes on disk),
+  **Retry** (delete the partial and start the file over on the same
+  history row) and Show partial; running rows offer Pause and Cancel, and
+  the toolbar tray's failed rows carry the same two recovery actions.
 - **Verified completion** — a download only reads "Completed" after its
   byte count matches the server's Content-Length; a truncated file can
-  never masquerade as finished.
+  never masquerade as finished. The endgame is honest about itself too:
+  the row reads **"Finishing…"** from the moment the last socket is done
+  until the verification lands, and the disk flush runs in the background
+  after the Completed flip (the bytes are already complete in the OS
+  cache) — no more silent sit at 100%.
 - **Native-path resilience** — downloads that stay native (small files,
   no-range servers) get the same auto-resume instrumentation, so a
   network hiccup heals itself instead of surfacing "Failed".
@@ -1637,7 +1691,19 @@ controls without touching any of the correctness machinery above:
   engines while offline without burning any retry budget and resumes them
   the moment the network is back (sleep/wake included), instead of
   waiting out the exponential backoff. The existing budget still guards
-  against a router flapping every few seconds.
+  against a router flapping every few seconds. And for the harder case —
+  the OS already says "online" but the route is not actually ready (a
+  Wi-Fi that reassociated before its gateway came up) — the engine
+  parks on a **probe-hold**: a tiny ranged GET against the download's own
+  URL, retried every 2 seconds for up to five minutes WITHOUT touching
+  the retry budget, resuming from the exact offsets the instant one probe
+  gets a real answer. That is what shrank the "it reconnected, but I
+  waited up to a minute for it to continue" gap down to about a second.
+- **The whole connection budget can actually dial** — Chromium's per-host
+  socket ceiling is raised to 32, so on HTTP/1.1 servers that throttle
+  each TCP stream the engine's parallel connections no longer queue
+  ten-deep behind the stock 6-socket pool; that idle queue was the real
+  speed cap on those hosts.
 - **Per-download diagnostics** — each row shows a dim line with the time
   to first byte, the probe duration, live/peak/average socket count,
   retries, stalls, dynamic splits and the slowest segment; the main
@@ -1778,7 +1844,11 @@ used for the installer or executable icon.
 
 ## Testing checklist
 
-Work through these in order after any change to window/tab management,
+Before every delivery, run the automated half first: `node preflight.js`
+(the mechanical failure classes — syntax, manifest, rendering, IPC and
+bridge cross-wiring, inline-script parsing — checked in one command;
+section 0 of CHECKLIST.md). Work through the rows below in order after
+any change to window/tab management,
 the ad blocker, the bookmarks bar, or the overlay's rendering — each
 targets a specific layer, so a failure narrows down where to look.
 
@@ -2037,4 +2107,6 @@ pages.js                   → generators for the daybreak:// pages (incl.
                              settings section) + the store-sync wiring +
                              APPS hub
 2FA.html                   → self-contained TOTP authenticator app
+preflight.js               → the runnable automated pre-flight (section 0
+                             of CHECKLIST.md): node preflight.js
 ```

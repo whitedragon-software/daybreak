@@ -618,18 +618,24 @@ if (window.location.protocol === 'daybreak:') {
     // Pause keeps every byte (sidecar + partial stay, sockets stop); Resume
     // continues from the exact offset. Cancel deletes — these two never do.
     pauseDownload: (id) => ipcRenderer.invoke('downloads:pause', id),
+    // Retry a failed download from scratch: the partial bytes are deleted
+    // and the URL is re-requested fresh, attached to the SAME history row.
+    retryDownload: (id) => ipcRenderer.invoke('downloads:retry', id),
     // The download folder (Settings → Downloads → Location). choose opens
     // the native directory picker in the main process; the page only ever
     // sees the folder path for display.
     getDownloadFolder: () => ipcRenderer.invoke('downloads:getFolder'),
     chooseDownloadFolder: () => ipcRenderer.invoke('downloads:chooseFolder'),
     resetDownloadFolder: () => ipcRenderer.invoke('downloads:resetFolder'),
-    // Per-site download folders (Settings → Site settings): one site gets
-    // its own directory for everything downloaded from it. set opens the
-    // same native picker; remove clears the rule so the site falls back to
-    // the normal Location.
+    // Per-site download folders (Settings → Site settings, and the site-info
+    // popup's Downloads section): one site gets its own directory for
+    // everything downloaded from its exact host. set opens the same native
+    // picker (and turns the rule ON); toggle parks the rule without losing
+    // the folder; remove clears it so the site falls back to the normal
+    // Location.
     getSiteDownloadFolders: () => ipcRenderer.invoke('downloads:getSiteFolders'),
     setSiteDownloadFolder: (origin) => ipcRenderer.invoke('downloads:setSiteFolder', { origin }),
+    setSiteDownloadFolderEnabled: (origin, enabled) => ipcRenderer.invoke('downloads:setSiteFolderEnabled', { origin, enabled }),
     removeSiteDownloadFolder: (origin) => ipcRenderer.invoke('downloads:removeSiteFolder', { origin }),
 
     // Ad blocker page (daybreak://adblock): master switch rides setSettings,

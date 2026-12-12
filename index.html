@@ -661,6 +661,13 @@
   #siteInfoStatus.bad::before { background: var(--danger); }
   #siteInfoStatus.si-status-plain::before { background: var(--text-dim); }
   #siteInfoBody { padding: 2px 8px 6px; max-height: 380px; overflow-y: auto; }
+  /* the Downloads section's folder row: path chip + picker button */
+  .si-dlrow { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+  .si-dlpath {
+    flex: 1; min-width: 0; font-size: 11px; color: var(--text-dim);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    background: var(--hover); border: 1px solid var(--border); border-radius: 7px; padding: 4px 9px;
+  }
   .si-seclabel {
     font-size: 10.5px; color: var(--text-dim); text-transform: uppercase;
     letter-spacing: .08em; padding: 12px 8px 4px; font-weight: 600;
@@ -742,6 +749,7 @@
   }
   .dl-act button:hover { background: var(--border); color: var(--text); }
   .dl-act button.dl-act-folder:hover { color: var(--accent); }
+  .dl-act button.dl-act-resume:hover { color: var(--accent); }
   .dl-act button.dl-act-cancel:hover { color: var(--danger); }
   .dl-act svg { width: 14px; height: 14px; display: block; }
   .dl-foot { display: flex; gap: 4px; padding: 8px 12px 11px; border-top: 1px solid var(--border); align-items: center; }
@@ -3689,6 +3697,28 @@
         ? 'This site loads without images. New pages pick the setting up right away; the one you are on updates when you reload it.'
         : '') +
       '</div>';
+    // --- Section 5: downloads — this site's own download folder. A rule is
+    // per EXACT host and OFF by default: picking a folder turns it on, the
+    // toggle parks it without losing the folder, Remove clears it. The host
+    // is what matches — a rule for demo.sth.com never applies to sth.com or
+    // to any other subdomain.
+    var dlRule = st.dlRule || null;
+    var dlOn = !!(dlRule && dlRule.enabled !== false);
+    rowsHtml += '<div class="si-seclabel">Downloads</div>' +
+      '<div class="si-cell">' +
+      '<label class="si-plabel" for="siteInfoDlMode">Custom download folder</label>' +
+      '<select id="siteInfoDlMode" aria-label="Custom download folder for this site">' +
+      '<option value="off"' + (dlOn ? '' : ' selected') + '>Off &mdash; use the general folder</option>' +
+      '<option value="on"' + (dlOn ? ' selected' : '') + '>On &mdash; this site&rsquo;s own folder</option>' +
+      '</select></div>' +
+      '<div class="si-selectrow si-dlrow" id="siteInfoDlRow" style="' + (dlOn ? '' : 'display:none') + '">' +
+      '<span class="si-dlpath" id="siteInfoDlPath" title="' + escapeHtml(dlRule && dlRule.folder ? dlRule.folder : '') + '">' +
+      escapeHtml(dlRule && dlRule.folder ? dlRule.folder : 'No folder chosen yet') +
+      (dlRule && dlRule.folder && dlRule.exists === false ? ' &mdash; missing on disk' : '') +
+      '</span>' +
+      '<button class="si-clear" id="siteInfoDlChoose">' + (dlRule && dlRule.folder ? 'Change' : 'Choose folder') + '</button>' +
+      '</div>' +
+      '<div class="si-hint">Downloads from <strong>' + escapeHtml(st.host || 'this site') + '</strong> go to the folder above when the rule is on. Only this exact host matches &mdash; not its parent domain, not other subdomains.</div>';
     body.innerHTML = rowsHtml;
     document.getElementById('siteInfoReset').disabled = !ruleCount;
     body.querySelectorAll('select[data-pkind]').forEach(function (sel) {
@@ -3715,6 +3745,36 @@
         window.api.setSiteImages(siteInfoUrl, imagesSel.value)
           .then(function () { refreshSiteInfoState(); })
           .catch(function () { refreshSiteInfoState(); }); // re-render restores the real value
+      });
+    }
+    // The Downloads section: the select is the per-site rule's on/off, the
+    // button opens the main process's folder picker (which turns a fresh
+    // rule ON as a side effect). Every write re-reads the state so the row
+    // always reflects what main.js actually stored.
+    var dlModeSel = document.getElementById('siteInfoDlMode');
+    if (dlModeSel) {
+      dlModeSel.addEventListener('change', function () {
+        if (!siteInfoUrl) return;
+        var wantOn = dlModeSel.value === 'on';
+        var write = wantOn && !(siteInfoState && siteInfoState.dlRule && siteInfoState.dlRule.folder)
+          ? window.api.setSiteDownloadFolder(siteInfoUrl) // no folder yet: picking one turns the rule on
+          : window.api.setSiteDownloadFolderEnabled(siteInfoUrl, wantOn);
+        Promise.resolve(write).then(function (out) {
+          if (out && out.ok === false && out.error) showToast(out.error);
+          refreshSiteInfoState();
+        }).catch(function () { refreshSiteInfoState(); });
+      });
+    }
+    var dlChooseBtn = document.getElementById('siteInfoDlChoose');
+    if (dlChooseBtn) {
+      dlChooseBtn.addEventListener('click', function () {
+        if (!siteInfoUrl) return;
+        window.api.setSiteDownloadFolder(siteInfoUrl)
+          .then(function (out) {
+            if (out && out.ok === false && out.error) showToast(out.error);
+            refreshSiteInfoState();
+          })
+          .catch(function () { refreshSiteInfoState(); });
       });
     }
     var clearBtn = document.getElementById('siteInfoClear');
@@ -3815,7 +3875,8 @@
   var DL_ACT_SVG = {
     daybreak: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 20.5a8.5 8.5 0 0 0 0-17"/></svg>',
     folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19A1.5 1.5 0 0 1 20.5 8.5v9A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/></svg>',
-    stop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>'
+    stop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>',
+    resume: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4.5l12 7.5-12 7.5z"/></svg>'
   };
   function dlFmtBytes(n) {
     if (!n || n <= 0) return '0 B';
@@ -3826,6 +3887,7 @@
   function dlStateOf(d) {
     if (d.state === 'completed') return { text: 'Done', cls: 'done' };
     if (d.state === 'cancelled') return { text: 'Cancelled', cls: '' };
+    if (d.state === 'finishing') return { text: 'Finishing…', cls: '' };
     if (d.state === 'interrupted') return { text: 'Failed', cls: 'err' };
     // Paused rows keep their bytes on disk — the tray labels them instead
     // of pretending they are still moving; the full Pause/Resume controls
@@ -3850,8 +3912,8 @@
     listEl.innerHTML = recent.map(function (d) {
       var stt = dlStateOf(d);
       var pct = d.total ? Math.round((d.received / d.total) * 100) : 0;
-      var bar = (d.state === 'progressing' || d.state === 'paused')
-        ? '<div class="dl-track"><div class="dl-fill" style="width:' + pct + '%"></div></div>' : '';
+      var bar = (d.state === 'progressing' || d.state === 'paused' || d.state === 'finishing')
+        ? '<div class="dl-track"><div class="dl-fill" style="width:' + (d.state === 'finishing' ? 100 : pct) + '%"></div></div>' : '';
       // filename/url come from the remote server — escaped, never markup.
       var acts = d.state === 'completed'
         ? '<span class="dl-act">' +
@@ -3860,6 +3922,11 @@
           '</span>'
         : (d.state === 'progressing'
           ? '<span class="dl-act"><button class="dl-act-cancel" data-cancelid="' + escapeHtml(d.id) + '" title="Cancel download" aria-label="Cancel download">' + DL_ACT_SVG.stop + '</button></span>'
+          : (d.state === 'interrupted' || d.state === 'paused')
+          ? '<span class="dl-act">' +
+            (d.resumable !== false ? '<button class="dl-act-resume" data-resumeid="' + escapeHtml(d.id) + '" title="Continue from where it stopped" aria-label="Continue download">' + DL_ACT_SVG.resume + '</button>' : '') +
+            (d.state === 'interrupted' ? '<button class="dl-act-cancel" data-retryid="' + escapeHtml(d.id) + '" title="Retry from the beginning" aria-label="Retry download from scratch">' + DL_ACT_SVG.stop + '</button>' : '') +
+            '</span>'
           : '');
       return '<div class="dl-item' + (d.state === 'completed' ? '' : ' row-static') + '" data-dlid="' + escapeHtml(d.id) + '" title="' + escapeHtml(d.filename) + '">' +
         '<div class="dl-main"><div class="dl-name">' + escapeHtml(d.filename) + '</div>' + bar + '</div>' +
@@ -3893,6 +3960,18 @@
       btn.addEventListener('click', function (e) {
         e.stopPropagation();
         window.api.cancelDownload(btn.getAttribute('data-cancelid')).then(refreshDownloads);
+      });
+    });
+    listEl.querySelectorAll('button[data-resumeid]').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        window.api.resumeDownload(btn.getAttribute('data-resumeid')).then(refreshDownloads);
+      });
+    });
+    listEl.querySelectorAll('button[data-retryid]').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        window.api.retryDownload(btn.getAttribute('data-retryid')).then(refreshDownloads);
       });
     });
   }

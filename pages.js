@@ -874,10 +874,10 @@ function newTabPage() {
       .tmw-time { font-size:21px; font-weight:600; letter-spacing:-.01em; color:var(--text); line-height:1.1; font-variant-numeric:tabular-nums; }
       .tmw-time .tmw-sec { font-size:12px; font-weight:500; color:var(--text-dim); }
       .tmw-date { font-size:11px; color:var(--text-dim); margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      /* flip mode, widget size: four cards + a small seconds/date column */
+      /* flip mode, widget size: six flip cards (HH:MM:SS) + a small date/AM-PM column */
       .tmw-fliprow { display:flex; align-items:center; gap:12px; }
       .tmw-side { min-width:0; }
-      .tmw-secline { font-size:12px; color:var(--text-dim); font-weight:600; font-variant-numeric:tabular-nums; line-height:1.2; }
+      .tmw-secline { font-size:12px; color:var(--text-dim); font-weight:600; line-height:1.2; white-space:nowrap; }
       .tmw-ampmline { font-size:9px; font-weight:700; letter-spacing:.07em; color:var(--accent); margin-top:3px; }
       /* shared flip-card mechanics (same look as the Time app, scaled) */
       .fk { display:flex; align-items:center; gap:4px; flex-shrink:0; }
@@ -896,6 +896,11 @@ function newTabPage() {
       .fk-ftop { z-index:2; transform-origin:50% 100%; }
       .fk-fbot { z-index:2; transform-origin:50% 0%; }
       .fk-colon { font-size:19px; font-weight:650; color:var(--text-dim); padding-bottom:2px; font-variant-numeric:tabular-nums; }
+      /* the seconds pair reads one step quieter than HH:MM — same mechanics,
+         slightly smaller card so the hour/minute group stays the leader */
+      .fk-card.fk-sec { width:19px; height:27px; border-radius:4px; font-size:15px; perspective:100px; }
+      .fk-card.fk-sec .fk-half span { font-size:15px; }
+      .fk-colon.fk-colon-sec { font-size:15px; padding-bottom:1px; }
       .fk-card, .fk-half span { line-height:1; }
       .tmw-rows { margin-top:auto; padding-top:7px; }
       .tmw-zrow { display:flex; align-items:center; gap:8px; padding:3px 0; border-top:1px solid var(--border); font-size:11px; color:var(--text); }
@@ -944,6 +949,8 @@ function newTabPage() {
         .wx-icon svg { width:26px; height:26px; }
         .fk-card { width:20px; height:29px; font-size:16px; }
         .fk-card .fk-half span { font-size:16px; }
+        .fk-card.fk-sec { width:16px; height:23px; font-size:13px; }
+        .fk-card.fk-sec .fk-half span { font-size:13px; }
         .fk-colon { font-size:16px; }
       }
       @media (max-width: 760px) {
@@ -1008,7 +1015,7 @@ function newTabPage() {
           <div class="tmw-fliprow" id="tmwFlip" style="display:none">
             <div id="tmwFlipClock" aria-hidden="true"></div>
             <div class="tmw-side">
-              <div class="tmw-secline" id="tmwSec">&mdash;</div>
+              <div class="tmw-secline" id="tmwFlipDate">&mdash;</div>
               <div class="tmw-ampmline" id="tmwAmpm">&mdash;</div>
             </div>
           </div>
@@ -2111,12 +2118,24 @@ function newTabPage() {
         (parent || svg).appendChild(n);
         return n;
       }
-      // Layered bezel: outer ring, a subtle inner-shadow ring, and a raised
-      // face plate — the depth that separates "a circle with lines" from a
-      // real instrument.
+      // Hand shadow filter: the same raised-metal depth the Time app's face
+      // has (separate document, so the id cannot collide).
+      var defs = el('defs');
+      var flt = document.createElementNS(NS, 'filter');
+      flt.setAttribute('id', 'dbHandShadow');
+      flt.setAttribute('x', '-40%'); flt.setAttribute('y', '-40%');
+      flt.setAttribute('width', '180%'); flt.setAttribute('height', '180%');
+      var sh = document.createElementNS(NS, 'feDropShadow');
+      sh.setAttribute('dx', '0'); sh.setAttribute('dy', '1.1');
+      sh.setAttribute('stdDeviation', '0.8'); sh.setAttribute('flood-opacity', '0.33');
+      flt.appendChild(sh);
+      defs.appendChild(flt);
+      // Layered bezel: outer ring, a subtle inner-shadow ring, a raised face
+      // plate, and the hairline highlight that catches the top edge.
       el('circle', { cx: 50, cy: 50, r: 48, fill: 'var(--hover)', stroke: 'var(--border)', 'stroke-width': 1.6 });
       el('circle', { cx: 50, cy: 50, r: 44.8, fill: 'none', stroke: 'color-mix(in srgb, var(--text) 11%, transparent)', 'stroke-width': 1 });
       el('circle', { cx: 50, cy: 50, r: 43, fill: 'var(--panel)' });
+      el('circle', { cx: 50, cy: 50, r: 42.2, fill: 'none', stroke: 'rgba(255,255,255,.10)', 'stroke-width': 0.7 });
       // A soft glint across the top-left — the glass reflection cue.
       el('path', { d: 'M16.5 32 A 40.5 40.5 0 0 1 50 9.5', fill: 'none', stroke: 'rgba(255,255,255,.5)', 'stroke-width': 2.6, 'stroke-linecap': 'round', opacity: 0.35 });
       // Sixty minute ticks with heavier quarters over them.
@@ -2136,16 +2155,17 @@ function newTabPage() {
       // smear into dots at this scale.
       [12, 3, 6, 9].forEach(function (n, idx) {
         var ang = idx * 90 * Math.PI / 180;
-        var tx = el('text', { x: 50 + 28.5 * Math.sin(ang), y: 50 - 28.5 * Math.cos(ang), 'text-anchor': 'middle', 'dominant-baseline': 'central', 'font-size': 9.5, 'font-weight': 700, fill: 'var(--text)', opacity: 0.92 });
+        var tx = el('text', { x: 50 + 28.5 * Math.sin(ang), y: 50 - 28.5 * Math.cos(ang), 'text-anchor': 'middle', 'dominant-baseline': 'central', 'font-size': 10, 'font-weight': 700, fill: 'var(--text)', opacity: 0.95 });
         tx.textContent = n;
       });
       // Hands: each is a GROUP so a thin bright facet rides the same
       // rotation — the facet is what reads as machined metal instead of a
-      // flat painted stick.
+      // flat painted stick. The shadow filter rides the group as well.
       function gHand(len, tail, wMain, wFacet) {
         var g = document.createElementNS(NS, 'g');
         g.style.transformBox = 'view-box';
         g.style.transformOrigin = '50px 50px';
+        g.setAttribute('filter', 'url(#dbHandShadow)');
         el('line', { x1: 50, y1: 50 + tail, x2: 50, y2: 50 - len, stroke: 'var(--text)', 'stroke-width': wMain, 'stroke-linecap': 'round' }, g);
         el('line', { x1: 50 - wMain / 5, y1: 50 + tail * 0.4, x2: 50 - wMain / 5, y2: 50 - len + 3, stroke: 'var(--panel)', 'stroke-width': wFacet, 'stroke-linecap': 'round', opacity: 0.5 }, g);
         svg.appendChild(g);
@@ -2155,30 +2175,38 @@ function newTabPage() {
       tmwHour.style.transition = 'transform 1s linear';
       tmwMin = gHand(34.5, 5.5, 3.6, 1.4);
       tmwMin.style.transition = 'transform 1s linear';
-      // Second hand: hairline accent with a ringed counterweight tail.
+      // Second hand: hairline accent with a ringed counterweight tail — and
+      // a tame mechanical landing (the old wild overshoot bounced visibly at
+      // this dial size).
       var gsec = document.createElementNS(NS, 'g');
       gsec.style.transformBox = 'view-box';
       gsec.style.transformOrigin = '50px 50px';
+      gsec.setAttribute('filter', 'url(#dbHandShadow)');
       el('line', { x1: 50, y1: 50 + 10, x2: 50, y2: 50 - 37.5, stroke: 'var(--accent)', 'stroke-width': 1.5, 'stroke-linecap': 'round' }, gsec);
       el('circle', { cx: 50, cy: 50 + 10, r: 2.6, fill: 'var(--panel)', stroke: 'var(--accent)', 'stroke-width': 1.5 }, gsec);
-      gsec.style.transition = 'transform .5s cubic-bezier(.3, 1.9, .5, .9)';
+      gsec.style.transition = 'transform .55s cubic-bezier(.35, 1.25, .55, 1)';
       svg.appendChild(gsec);
       tmwSec = gsec;
       el('circle', { cx: 50, cy: 50, r: 3.1, fill: 'var(--accent)' });
+      el('circle', { cx: 50, cy: 50, r: 3.1, fill: 'none', stroke: 'var(--text)', 'stroke-width': 0.8, opacity: 0.35 });
       el('circle', { cx: 50, cy: 50, r: 1.2, fill: 'var(--panel)' });
       document.getElementById('tmwFace').appendChild(svg);
     })();
     // ---- the flip clock (widget scale) ----
-    // Four cards + colons; seconds and AM/PM sit beside as quiet text so the
-    // card stays compact. setFlipCard drives the half-flap animation.
-    var tmwFlipCards = null; // [hh, hh, mm, mm]
+    // Six cards — HH:MM:SS — the seconds flip in the SAME split-flap cards
+    // as the hours and minutes now (they used to be a plain text readout,
+    // which is the "seconds are not in the flip clock format" report); the
+    // seconds pair is one card size quieter so HH:MM stays the leader.
+    // setFlipCard drives the half-flap animation and locks the card's two
+    // halves in sync.
+    var tmwFlipCards = null; // [hh, hh, mm, mm, ss, ss]
     (function () {
       var host = document.getElementById('tmwFlipClock');
       var wrap = document.createElement('div');
       wrap.className = 'fk';
-      function card() {
+      function card(secCard) {
         var c = document.createElement('div');
-        c.className = 'fk-card';
+        c.className = 'fk-card' + (secCard ? ' fk-sec' : '');
         c.innerHTML = '<div class="fk-half fk-top"><span></span></div>' +
           '<div class="fk-half fk-bot"><span></span></div>' +
           '<div class="fk-half fk-top fk-ftop"><span></span></div>' +
@@ -2187,13 +2215,19 @@ function newTabPage() {
         wrap.appendChild(c);
         return c;
       }
-      var c1 = card(), c2 = card();
-      var colon = document.createElement('div');
-      colon.className = 'fk-colon';
-      colon.textContent = ':';
-      wrap.appendChild(colon);
-      var c3 = card(), c4 = card();
-      tmwFlipCards = [c1, c2, c3, c4];
+      function colon(secColon) {
+        var el = document.createElement('div');
+        el.className = 'fk-colon' + (secColon ? ' fk-colon-sec' : '');
+        el.textContent = ':';
+        wrap.appendChild(el);
+        return el;
+      }
+      var c1 = card(false), c2 = card(false);
+      colon(false);
+      var c3 = card(false), c4 = card(false);
+      colon(true);
+      var c5 = card(true), c6 = card(true);
+      tmwFlipCards = [c1, c2, c3, c4, c5, c6];
       host.appendChild(wrap);
     })();
     function setFlipCard(card, v) {
@@ -2202,6 +2236,15 @@ function newTabPage() {
       card._cur = v;
       var staticTop = card.children[0], staticBot = card.children[1];
       var flipTop = card.children[2], flipBot = card.children[3];
+      // Tear down ANY animation still in flight from the previous flip (a
+      // fast-follow change, a throttled tick catching up): its listener and
+      // timer are cancelled, and the resting halves are snapped to a
+      // consistent old→v pair BEFORE the new flip arms. This is the sync
+      // fix — the old version let an interrupted flip leave the top half
+      // stuck on the previous digit while the bottom already showed the
+      // next one, and the card stayed that way forever.
+      if (card._settleFn) { flipBot.removeEventListener('transitionend', card._settleFn); card._settleFn = null; }
+      if (card._t2) { clearTimeout(card._t2); card._t2 = null; }
       if (old === null) { // first paint: no animation
         staticTop.firstChild.textContent = v;
         staticBot.firstChild.textContent = v;
@@ -2209,6 +2252,7 @@ function newTabPage() {
         flipBot.firstChild.textContent = v;
         return;
       }
+      staticTop.firstChild.textContent = old;
       staticBot.firstChild.textContent = v;
       flipTop.firstChild.textContent = old;
       flipBot.firstChild.textContent = v;
@@ -2217,19 +2261,32 @@ function newTabPage() {
       flipBot.style.transition = 'none';
       flipBot.style.transform = 'rotateX(90deg)';
       void card.offsetWidth; // flush before the flip transition arms
-      flipTop.style.transition = 'transform .26s cubic-bezier(.37,.01,.94,.35)';
-      flipBot.style.transition = 'transform .26s cubic-bezier(.15,.55,.6,1) .26s';
+      flipTop.style.transition = 'transform .24s cubic-bezier(.42,.05,.68,.5)';
+      flipBot.style.transition = 'transform .24s cubic-bezier(.2,.6,.35,1) .24s';
       flipTop.style.transform = 'rotateX(-90deg)';
       flipBot.style.transform = 'rotateX(0deg)';
-      clearTimeout(card._t1);
-      clearTimeout(card._t2);
-      card._t1 = setTimeout(function () { staticTop.firstChild.textContent = v; }, 265);
-      card._t2 = setTimeout(function () {
+      // Completion: the rising flap's transitionend is the natural end; the
+      // timer is the safety net for throttled pages that swallow the event.
+      // EITHER path locks the card in sync — both resting halves read v and
+      // the flaps park at rest, so the halves can never drift apart.
+      var settled = false;
+      var settle = function () {
+        if (settled) return;
+        settled = true;
+        card._settleFn = null;
+        card._t2 = null;
+        staticTop.firstChild.textContent = v;
+        staticBot.firstChild.textContent = v;
+        flipTop.firstChild.textContent = v;
+        flipBot.firstChild.textContent = v;
         flipTop.style.transition = 'none';
         flipTop.style.transform = 'rotateX(0deg)';
         flipBot.style.transition = 'none';
         flipBot.style.transform = 'rotateX(90deg)';
-      }, 540);
+      };
+      card._settleFn = settle;
+      flipBot.addEventListener('transitionend', settle);
+      card._t2 = setTimeout(settle, 560);
     }
     function tmwApplyStyle(style) {
       var isFlip = style === 'flip';
@@ -2314,13 +2371,15 @@ function newTabPage() {
         }
         document.getElementById('tmwTime').textContent = h12 + ':' + String(m).padStart(2, '0') + ' ' + ampm;
       } else if (tmwFlipCards) {
-        var hh = String(h12).padStart(2, '0'), mm = String(m).padStart(2, '0');
+        var hh = String(h12).padStart(2, '0'), mm = String(m).padStart(2, '0'), ss2 = String(s).padStart(2, '0');
         setFlipCard(tmwFlipCards[0], hh[0]);
         setFlipCard(tmwFlipCards[1], hh[1]);
         setFlipCard(tmwFlipCards[2], mm[0]);
         setFlipCard(tmwFlipCards[3], mm[1]);
-        document.getElementById('tmwSec').textContent = ':' + String(s).padStart(2, '0');
+        setFlipCard(tmwFlipCards[4], ss2[0]);
+        setFlipCard(tmwFlipCards[5], ss2[1]);
         document.getElementById('tmwAmpm').textContent = ampm;
+        document.getElementById('tmwFlipDate').textContent = now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
       }
       document.getElementById('tmwDate').textContent = now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
       var rows = document.getElementById('tmwRows');
@@ -3517,15 +3576,15 @@ function settingsPage() {
               <div class="srow">
                 <div class="s-main">
                   <div class="s-title">Download folders</div>
-                  <div class="s-desc">Give one site its own download folder — everything downloaded from that site lands there, while every other download keeps going to the folder chosen under Downloads &rarr; Location. The site's own folder always wins over the general one.</div>
+                  <div class="s-desc">Give one site its own download folder — everything downloaded from that exact host lands there, while every other download keeps going to the folder chosen under Downloads &rarr; Location. A rule matches the exact host only: <strong>demo.sth.com</strong> never applies to <strong>sth.com</strong>, to another subdomain, or to any other site. Rules are off by default — pick a folder to turn one on, and the toggle switches it off without losing the folder.</div>
                 </div>
               </div>
               <div id="dlSiteFolders"></div>
               <div class="srow">
                 <div class="s-main">
-                  <div class="s-desc">Add a site folder rule — pick the site, then its folder</div>
+                  <div class="s-desc">Add a site folder rule — type a host (paths are ignored; only the exact host matches), then pick its folder</div>
                   <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
-                    <input type="text" id="dlSiteOrigin" placeholder="https://example.com" spellcheck="false" aria-label="Site for the download folder" style="flex:1;min-width:170px;padding:6px 9px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font-size:12.5px;outline:none">
+                    <input type="text" id="dlSiteOrigin" placeholder="demo.example.com" spellcheck="false" aria-label="Site for the download folder" style="flex:1;min-width:170px;padding:6px 9px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font-size:12.5px;outline:none">
                     <button class="secondary" id="dlSiteAddBtn">Choose folder&hellip;</button>
                   </div>
                 </div>
@@ -3793,11 +3852,14 @@ function settingsPage() {
     });
 
     // ---------- Site settings: per-site download folders ----------
-    // One site, one folder: every file downloaded FROM that site lands in
-    // its own directory, everything else keeps the folder chosen under
-    // Downloads → Location. The rules live in settings.json in the main
-    // process (settings.siteDownloadFolders); the picker runs THERE, so
-    // this page only ever sees the folder path for display.
+    // One site, one folder: every file downloaded FROM that exact host lands
+    // in its own directory, everything else keeps the folder chosen under
+    // Downloads → Location. Each rule has its own On/Off toggle (off by
+    // default — choosing a folder turns it on; the toggle parks it without
+    // losing the folder). The rules live in settings.json in the main
+    // process (settings.siteDownloadFolders, keyed by the bare host); the
+    // picker runs THERE, so this page only ever sees the folder path for
+    // display.
     function renderSiteFolders(res) {
       var el = document.getElementById('dlSiteFolders');
       if (!el) return;
@@ -3807,11 +3869,36 @@ function settingsPage() {
         return;
       }
       el.innerHTML = rows.map(function (r) {
-        return '<div class="srow"><div class="s-main"><div class="s-title">' + escapeHtml(r.origin) + '</div>' +
+        var on = r.enabled !== false;
+        return '<div class="srow"><div class="s-main"><div class="s-title">' + escapeHtml(r.origin) +
+          ' <span class="sf-state" style="font-size:10px;font-weight:700;letter-spacing:.05em;color:' + (on ? 'var(--accent)' : 'var(--text-dim)') + '">' + (on ? 'ON' : 'OFF') + '</span></div>' +
           '<div class="s-desc">' + escapeHtml(r.folder) + (r.exists ? '' : ' — this folder no longer exists; downloads fall back to the general Location') + '</div></div>' +
-          '<div class="s-ctl"><button class="icon-btn" data-sfchange="' + escapeHtml(r.origin) + '">Change</button>' +
+          '<div class="s-ctl"><label class="sf-switch"><input type="checkbox" data-sftoggle="' + escapeHtml(r.origin) + '"' + (on ? ' checked' : '') + ' aria-label="Toggle the rule for ' + escapeHtml(r.origin) + '"><span class="track"></span></label>' +
+          '<button class="icon-btn" data-sfchange="' + escapeHtml(r.origin) + '">Change</button>' +
           '<button class="icon-btn" data-sfremove="' + escapeHtml(r.origin) + '">Remove</button></div></div>';
       }).join('');
+      var style = document.getElementById('dlSiteSwitchStyle');
+      if (!style) {
+        style = document.createElement('style');
+        style.id = 'dlSiteSwitchStyle';
+        style.textContent = '.sf-switch { position:relative; display:inline-block; width:34px; height:18px; flex-shrink:0; vertical-align:middle; }' +
+          '.sf-switch input { position:absolute; opacity:0; width:100%; height:100%; margin:0; cursor:pointer; }' +
+          '.sf-switch .track { position:absolute; inset:0; background:var(--border); border-radius:10px; transition:background .15s ease; }' +
+          '.sf-switch .track::after { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:var(--card); transition:transform .15s ease; }' +
+          '.sf-switch input:checked + .track { background:var(--accent); }' +
+          '.sf-switch input:checked + .track::after { transform:translateX(16px); }' +
+          '.s-ctl { display:flex; align-items:center; gap:6px; }';
+        document.head.appendChild(style);
+      }
+      el.querySelectorAll('input[data-sftoggle]').forEach(function (chk) {
+        chk.addEventListener('change', function () {
+          API.setSiteDownloadFolderEnabled(chk.getAttribute('data-sftoggle'), chk.checked).then(function (out) {
+            if (out && out.ok === false) { showToast('Could not update the rule'); loadSiteFolders(); return; }
+            showToast(chk.checked ? 'The rule is on — downloads from that host use their folder' : 'The rule is off — that host uses the general folder again');
+            loadSiteFolders();
+          }).catch(function () { showToast('Could not update the rule'); loadSiteFolders(); });
+        });
+      });
       el.querySelectorAll('button[data-sfchange]').forEach(function (btn) {
         btn.addEventListener('click', function () {
           API.setSiteDownloadFolder(btn.getAttribute('data-sfchange')).then(function (out) {
@@ -4179,6 +4266,13 @@ function downloadsPage() {
       } else if (d.state === 'cancelled') {
         status = 'Cancelled';
         line = '';
+      } else if (d.state === 'finishing') {
+        // The engine's endgame: all bytes counted, sockets done, the file
+        // being closed and verified. This is the honest replacement for the
+        // old silent sit at 100% — the row says exactly what is happening.
+        status = 'Finishing\u2026';
+        line = size;
+        bar = '<div class="progress-track"><div class="progress-fill" style="width:100%"></div></div>';
       } else if (d.state === 'paused') {
         // Pause means kept: the row shows exactly how much is on disk, and
         // Resume continues from the exact offset (Cancel deletes).
@@ -4207,9 +4301,16 @@ function downloadsPage() {
           '<button class="icon-btn" data-cancel="' + id + '">Cancel</button>';
       } else if (d.state === 'paused') {
         actions = (d.resumable ? '<button class="icon-btn" data-resume="' + id + '">Resume</button>' : '') +
+          (d.url ? '<button class="icon-btn" data-retry="' + id + '">Retry from start</button>' : '') +
           '<button class="icon-btn" data-cancel="' + id + '">Cancel</button>';
       } else if (d.state === 'interrupted' && d.resumable) {
-        actions = '<button class="icon-btn" data-resume="' + id + '">Resume</button>' +
+        // Failed rows carry BOTH recovery buttons: Continue picks up from
+        // the bytes already on disk (the normal path — an interrupted
+        // download loses nothing), Retry throws the partial away and starts
+        // the file over, for a partial that looks broken or a file that
+        // changed on the server.
+        actions = '<button class="icon-btn" data-resume="' + id + '">Continue</button>' +
+          (d.url ? '<button class="icon-btn" data-retry="' + id + '">Retry</button>' : '') +
           (d.savePath ? '<button class="icon-btn" data-show="' + id + '">Show partial</button>' : '');
       }
       // filename/url come from the remote server (Content-Disposition, the
@@ -4242,6 +4343,9 @@ function downloadsPage() {
         });
         el.querySelectorAll('[data-resume]').forEach(function (b) {
           b.addEventListener('click', function () { window.internalAPI.resumeDownload(b.getAttribute('data-resume')); });
+        });
+        el.querySelectorAll('[data-retry]').forEach(function (b) {
+          b.addEventListener('click', function () { window.internalAPI.retryDownload(b.getAttribute('data-retry')); });
         });
       }
       panelFilter();
@@ -10741,18 +10845,33 @@ function timePage() {
         (parent || svg).appendChild(n);
         return n;
       }
+      // Hand shadow: a soft drop under the hands group is what gives the
+      // dial its depth — hands used to sit flat ON the face plate, which is
+      // part of the "the round clock doesn't look good" report.
+      var defs = el('defs');
+      var flt = document.createElementNS(NS, 'filter');
+      flt.setAttribute('id', 'dbHandShadow');
+      flt.setAttribute('x', '-40%'); flt.setAttribute('y', '-40%');
+      flt.setAttribute('width', '180%'); flt.setAttribute('height', '180%');
+      var sh = document.createElementNS(NS, 'feDropShadow');
+      sh.setAttribute('dx', '0'); sh.setAttribute('dy', '1.1');
+      sh.setAttribute('stdDeviation', '0.8'); sh.setAttribute('flood-opacity', '0.33');
+      flt.appendChild(sh);
+      defs.appendChild(flt);
       // Layered bezel for instrument depth: outer ring, a subtle inner
-      // shadow, and the raised face plate the ticks sit on.
+      // shadow, the raised face plate, and a hairline highlight ring just
+      // inside the bezel that catches the light on the top edge.
       el('circle', { cx: 50, cy: 50, r: 48, fill: 'var(--hover)', stroke: 'var(--border)', 'stroke-width': 1.5 });
       el('circle', { cx: 50, cy: 50, r: 44.6, fill: 'none', stroke: 'color-mix(in srgb, var(--text) 12%, transparent)', 'stroke-width': 0.9 });
       el('circle', { cx: 50, cy: 50, r: 43, fill: 'var(--panel)' });
+      el('circle', { cx: 50, cy: 50, r: 42.2, fill: 'none', stroke: 'rgba(255,255,255,.10)', 'stroke-width': 0.7 });
       // Glass glint across the top-left.
       el('path', { d: 'M15.5 31 A 41 41 0 0 1 50 9', fill: 'none', stroke: 'rgba(255,255,255,.5)', 'stroke-width': 2.8, 'stroke-linecap': 'round', opacity: 0.4 });
       var i, a, r1;
       for (i = 0; i < 60; i++) { // sixty minute ticks, whisper-light
         if (i % 5 === 0) continue; // hour ticks draw over them below
         a = i * 6 * Math.PI / 180;
-        el('line', { x1: 50 + 39.5 * Math.sin(a), y1: 50 - 39.5 * Math.cos(a), x2: 50 + 41.8 * Math.sin(a), y2: 50 - 41.8 * Math.cos(a), stroke: 'var(--text-dim)', 'stroke-width': 0.65, opacity: 0.5, 'stroke-linecap': 'round' });
+        el('line', { x1: 50 + 39.5 * Math.sin(a), y1: 50 - 39.5 * Math.cos(a), x2: 50 + 41.8 * Math.sin(a), y2: 50 - 41.8 * Math.cos(a), stroke: 'var(--text-dim)', 'stroke-width': 0.65, opacity: 0.45, 'stroke-linecap': 'round' });
       }
       for (i = 0; i < 12; i++) { // twelve hour ticks — quarters heaviest
         var major = i % 3 === 0;
@@ -10764,14 +10883,16 @@ function timePage() {
       // real dress watches use instead of crowding all twelve.
       [12, 3, 6, 9].forEach(function (n, idx) {
         var ang = idx * 90 * Math.PI / 180;
-        var tx = el('text', { x: 50 + 27.5 * Math.sin(ang), y: 50 - 27.5 * Math.cos(ang), 'text-anchor': 'middle', 'dominant-baseline': 'central', 'font-size': 9.5, 'font-weight': 700, fill: 'var(--text)', opacity: 0.92 });
+        var tx = el('text', { x: 50 + 27.5 * Math.sin(ang), y: 50 - 27.5 * Math.cos(ang), 'text-anchor': 'middle', 'dominant-baseline': 'central', 'font-size': 10, 'font-weight': 700, fill: 'var(--text)', opacity: 0.95 });
         tx.textContent = n;
       });
-      // Faceted hands: a group so the facet line shares the rotation.
+      // Faceted hands: a group so the facet line shares the rotation. The
+      // shadow filter rides the same group, so hands read as raised metal.
       function gHand(len, tail, wMain, wFacet) {
         var g = document.createElementNS(NS, 'g');
         g.style.transformBox = 'view-box';
         g.style.transformOrigin = '50px 50px';
+        g.setAttribute('filter', 'url(#dbHandShadow)');
         el('line', { x1: 50, y1: 50 + tail, x2: 50, y2: 50 - len, stroke: 'var(--text)', 'stroke-width': wMain, 'stroke-linecap': 'round' }, g);
         el('line', { x1: 50 - wMain / 5, y1: 50 + tail * 0.4, x2: 50 - wMain / 5, y2: 50 - len + 2.5, stroke: 'var(--panel)', 'stroke-width': wFacet, 'stroke-linecap': 'round', opacity: 0.5 }, g);
         svg.appendChild(g);
@@ -10781,16 +10902,21 @@ function timePage() {
       hourHand.style.transition = 'transform 1s linear';
       minHand = gHand(36, 5.5, 3.7, 1.4);
       minHand.style.transition = 'transform 1s linear';
-      // Second hand: hairline accent with a ringed counterweight tail.
+      // Second hand: hairline accent with a ringed counterweight tail. The
+      // landing easing is a tame mechanical tick now — the old spring
+      // overshot so far the hand visibly bounced past each second mark,
+      // which reads as broken rather than springy at this dial size.
       var gsec = document.createElementNS(NS, 'g');
       gsec.style.transformBox = 'view-box';
       gsec.style.transformOrigin = '50px 50px';
+      gsec.setAttribute('filter', 'url(#dbHandShadow)');
       el('line', { x1: 50, y1: 50 + 11, x2: 50, y2: 50 - 38.5, stroke: 'var(--accent)', 'stroke-width': 1.5, 'stroke-linecap': 'round' }, gsec);
       el('circle', { cx: 50, cy: 50 + 11, r: 2.7, fill: 'var(--panel)', stroke: 'var(--accent)', 'stroke-width': 1.5 }, gsec);
-      gsec.style.transition = 'transform .5s cubic-bezier(.3, 1.9, .5, .9)';
+      gsec.style.transition = 'transform .55s cubic-bezier(.35, 1.25, .55, 1)';
       svg.appendChild(gsec);
       secHand = gsec;
       el('circle', { cx: 50, cy: 50, r: 3.2, fill: 'var(--accent)' });
+      el('circle', { cx: 50, cy: 50, r: 3.2, fill: 'none', stroke: 'var(--text)', 'stroke-width': 0.8, opacity: 0.35 });
       el('circle', { cx: 50, cy: 50, r: 1.2, fill: 'var(--panel)' });
       document.getElementById('tmFace').appendChild(svg);
     })();
@@ -10833,6 +10959,15 @@ function timePage() {
       card._cur = v;
       var staticTop = card.children[0], staticBot = card.children[1];
       var flipTop = card.children[2], flipBot = card.children[3];
+      // Tear down ANY animation still in flight from the previous flip (a
+      // fast-follow change, a throttled tick catching up): its listener and
+      // timer are cancelled, and the resting halves are snapped to a
+      // consistent old→v pair BEFORE the new flip arms. This is the sync
+      // fix — the old version let an interrupted flip leave the top half
+      // stuck on the previous digit while the bottom already showed the
+      // next one, and the card stayed that way forever.
+      if (card._settleFn) { flipBot.removeEventListener('transitionend', card._settleFn); card._settleFn = null; }
+      if (card._t2) { clearTimeout(card._t2); card._t2 = null; }
       if (old === null) { // first paint: no animation
         staticTop.firstChild.textContent = v;
         staticBot.firstChild.textContent = v;
@@ -10840,6 +10975,7 @@ function timePage() {
         flipBot.firstChild.textContent = v;
         return;
       }
+      staticTop.firstChild.textContent = old;
       staticBot.firstChild.textContent = v;
       flipTop.firstChild.textContent = old;
       flipBot.firstChild.textContent = v;
@@ -10848,19 +10984,32 @@ function timePage() {
       flipBot.style.transition = 'none';
       flipBot.style.transform = 'rotateX(90deg)';
       void card.offsetWidth; // flush before the flip transition arms
-      flipTop.style.transition = 'transform .26s cubic-bezier(.37,.01,.94,.35)';
-      flipBot.style.transition = 'transform .26s cubic-bezier(.15,.55,.6,1) .26s';
+      flipTop.style.transition = 'transform .24s cubic-bezier(.42,.05,.68,.5)';
+      flipBot.style.transition = 'transform .24s cubic-bezier(.2,.6,.35,1) .24s';
       flipTop.style.transform = 'rotateX(-90deg)';
       flipBot.style.transform = 'rotateX(0deg)';
-      clearTimeout(card._t1);
-      clearTimeout(card._t2);
-      card._t1 = setTimeout(function () { staticTop.firstChild.textContent = v; }, 265);
-      card._t2 = setTimeout(function () {
+      // Completion: the rising flap's transitionend is the natural end; the
+      // timer is the safety net for throttled pages that swallow the event.
+      // EITHER path locks the card in sync — both resting halves read v and
+      // the flaps park at rest, so the halves can never drift apart.
+      var settled = false;
+      var settle = function () {
+        if (settled) return;
+        settled = true;
+        card._settleFn = null;
+        card._t2 = null;
+        staticTop.firstChild.textContent = v;
+        staticBot.firstChild.textContent = v;
+        flipTop.firstChild.textContent = v;
+        flipBot.firstChild.textContent = v;
         flipTop.style.transition = 'none';
         flipTop.style.transform = 'rotateX(0deg)';
         flipBot.style.transition = 'none';
         flipBot.style.transform = 'rotateX(90deg)';
-      }, 540);
+      };
+      card._settleFn = settle;
+      flipBot.addEventListener('transitionend', settle);
+      card._t2 = setTimeout(settle, 560);
     }
     function applyHeroStyle(style) {
       var isFlip = style === 'flip';
@@ -10967,7 +11116,8 @@ function timePage() {
       var mm = hand(36, 0, 6, 'var(--text)');
       mm.style.transition = 'transform 1s linear';
       var ss = hand(42, 0, 3.5, 'var(--accent)');
-      ss.style.transition = 'transform .5s cubic-bezier(.3, 1.9, .5, .9)';
+      // The same tame mechanical landing as the hero dials — no overshoot.
+      ss.style.transition = 'transform .55s cubic-bezier(.35, 1.25, .55, 1)';
       var hub = document.createElementNS(NS, 'circle');
       hub.setAttribute('cx', '50'); hub.setAttribute('cy', '50'); hub.setAttribute('r', '6');
       hub.setAttribute('fill', 'var(--accent)');
@@ -12185,6 +12335,38 @@ function errorPage(params) {
   else if (rawCode && NET_ERROR_NAMES[rawCode]) codeLabel = 'net::' + NET_ERROR_NAMES[rawCode];
   else if (rawCode) codeLabel = 'net::ERR_UNKNOWN (' + rawCode + ')';
 
+  // Per-kind "what you can try" — concrete actions, not filler. The offline
+  // page additionally watches the browser's own online event and flips the
+  // primary button into a pulsing "Reload now" the moment the network is
+  // back, so recovery is one click instead of a manual retry hunt.
+  const TRY = {
+    net: [
+      'Check your internet connection and router',
+      'Check the address for typos — ' + hostText,
+      'Reload in a moment; the failure is often temporary'
+    ],
+    offline: [
+      'Check that Wi-Fi or ethernet is connected',
+      'If you use a VPN or proxy, check that it is running',
+      'The page loads by itself once the network is back'
+    ],
+    cert: [
+      'Do not enter passwords or payment details on this page',
+      'Proceed only if you understand why the certificate failed'
+    ],
+    blocked: [
+      'Review the block lists in Settings → Ad blocker',
+      'If the site is blocked by policy, contact the administrator'
+    ],
+    crash: [
+      'Reload the page — a fresh renderer usually fixes it',
+      'If it keeps crashing, close other tabs and try again'
+    ]
+  };
+  const tryHtml = (TRY[kind] || TRY.net).map(function (t) {
+    return '<li class="er-try-item"><span class="er-try-dot"></span>' + t + '</li>';
+  }).join('');
+
   const secondaryBtn = 'display:inline-flex;align-items:center;height:34px;padding:0 18px;border:1px solid var(--border);border-radius:999px;background:transparent;color:var(--text);font-size:13px;font-weight:500;cursor:pointer';
 
   // "Go back" only renders when there is a real page to go back TO (it is
@@ -12208,28 +12390,44 @@ function errorPage(params) {
   const body = `
     <div class="er-wrap">
       <div class="er-col">
-        ${errorIcon(kind)}
-        <h1 style="font-size:22px;font-weight:400;letter-spacing:0;margin:24px 0 14px;color:var(--text)">${heading}</h1>
-        <p style="max-width:620px;font-size:14px;color:var(--text-dim);line-height:1.75;margin:0">${desc}</p>
-        ${codeLabel ? '<div class="er-code">' + codeLabel + '</div>' : ''}
-        ${url ? '<div class="er-code" style="margin-top:6px">' + escapeHtml(url) + '</div>' : ''}
-        <div style="display:flex;gap:10px;margin-top:30px;flex-wrap:wrap">
+        <div class="er-badge er-badge-${kind}">${errorIcon(kind)}</div>
+        <h1 class="er-heading">${heading}</h1>
+        <p class="er-desc">${desc}</p>
+        <ul class="er-try">${tryHtml}</ul>
+        ${codeLabel ? '<div class="er-code"><span class="er-chip">' + codeLabel + '</span></div>' : ''}
+        ${url ? '<div class="er-code"><span class="er-chip er-chip-url" title="' + escapeHtml(url) + '">' + escapeHtml(url) + '</span></div>' : ''}
+        <div style="display:flex;gap:10px;margin-top:28px;flex-wrap:wrap;align-items:center">
           <button id="retryBtn" class="er-primary" data-url="${escapeHtml(url)}">Reload</button>
           ${backBtnHtml}
           ${advHtml}
         </div>
+        ${kind === 'offline' ? '<div class="er-netwatch" id="erNetWatch">Watching for the network&hellip;</div>' : ''}
       </div>
     </div>
   `;
 
   const style = `
-    /* Chrome-shaped error page: a plain full-window background with ONE
-       centered, left-aligned content column — no sidebar, no search box,
-       no card chrome. The failure is the whole page. */
+    /* Chrome-shaped error page, upgraded: ONE centered, left-aligned content
+       column on a quiet background, a tinted icon badge per failure kind,
+       a "what you can try" list, and code chips with a real surface. */
     .er-wrap { min-height:100vh; display:flex; align-items:flex-start; justify-content:center; }
-    .er-col { max-width:620px; padding:0 24px; margin-top:13vh; }
-    .er-col svg { display:block; margin-left:-8px; }
-    .er-code { font-size:12px; color:var(--text-dim); font-family:ui-monospace,Consolas,Menlo,monospace; margin-top:12px; word-break:break-all; max-width:620px; line-height:1.6; }
+    .er-col { max-width:620px; padding:0 24px; margin-top:11vh; }
+    .er-badge { width:92px; height:92px; border-radius:26px; display:flex; align-items:center; justify-content:center; margin-left:-8px; }
+    .er-badge svg { width:48px; height:48px; display:block; }
+    .er-badge-net, .er-badge-crash { background:color-mix(in srgb, var(--accent) 12%, transparent); color:var(--accent); }
+    .er-badge-offline { background:color-mix(in srgb, #f0b429 14%, transparent); color:#c98a10; }
+    body.dark .er-badge-offline { color:#f0b429; }
+    .er-badge-cert { background:color-mix(in srgb, var(--danger) 12%, transparent); color:var(--danger); }
+    .er-badge-blocked { background:color-mix(in srgb, var(--text) 8%, transparent); color:var(--text-dim); }
+    .er-badge svg { opacity:.95; }
+    .er-heading { font-size:24px; font-weight:500; letter-spacing:0; margin:22px 0 12px; color:var(--text); }
+    .er-desc { max-width:620px; font-size:14px; color:var(--text-dim); line-height:1.75; margin:0; }
+    .er-try { list-style:none; margin:20px 0 0; padding:14px 18px; border:1px solid var(--border); border-radius:12px; background:var(--panel); max-width:620px; }
+    .er-try-item { display:flex; align-items:baseline; gap:10px; font-size:12.5px; color:var(--text-dim); line-height:1.5; padding:3px 0; }
+    .er-try-dot { flex-shrink:0; width:6px; height:6px; border-radius:50%; background:var(--accent); opacity:.75; transform:translateY(-2px); }
+    .er-code { margin-top:14px; display:flex; }
+    .er-chip { font-size:11.5px; color:var(--text-dim); font-family:ui-monospace,Consolas,Menlo,monospace; background:var(--hover);
+               border:1px solid var(--border); border-radius:7px; padding:4px 10px; word-break:break-all; line-height:1.6; max-width:620px; }
     button.er-primary { display:inline-flex; align-items:center; height:34px; padding:0 20px; border:none; border-radius:999px;
                         background:var(--accent); color:#fff; font-size:13px; font-weight:500; cursor:pointer; }
     button.er-primary:hover { filter:brightness(.94); }
@@ -12237,6 +12435,15 @@ function errorPage(params) {
                         border:1px solid var(--border); border-radius:999px; background:transparent;
                         color:var(--text); font-size:13px; font-weight:500; cursor:pointer; }
     button.er-secondary:hover, #backBtn:hover, #advBtn:hover { background:var(--hover); }
+    .er-netwatch { margin-top:18px; font-size:11.5px; color:var(--text-dim); display:flex; align-items:center; gap:8px; }
+    .er-netwatch::before { content:''; width:8px; height:8px; border-radius:50%; background:var(--text-dim); opacity:.6;
+               animation:er-watch 1.6s ease-in-out infinite; }
+    .er-netwatch.back { color:var(--accent); }
+    .er-netwatch.back::before { background:var(--accent); opacity:1; animation:none; }
+    @keyframes er-watch { 0%,100% { opacity:.25; } 50% { opacity:.85; } }
+    #retryBtn.er-ready { animation:er-pulse 1.4s ease-in-out infinite; }
+    @keyframes er-pulse { 0%,100% { box-shadow:0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+                          50% { box-shadow:0 0 0 8px color-mix(in srgb, var(--accent) 0%, transparent); } }
   `;
 
   const script = `
@@ -12257,6 +12464,21 @@ function errorPage(params) {
     function retry() { window.internalAPI.errorRetry(failedUrl); }
     retryBtn.addEventListener('click', retry);
     if (backBtn) backBtn.addEventListener('click', goBack);
+    // Offline pages watch for the network coming back: the moment the
+    // browser fires its online event, the primary button becomes a pulsing
+    // "Reload now" and the watcher line confirms it — no more staring at a
+    // dead page wondering whether the reconnect already happened.
+    var netWatch = document.getElementById('erNetWatch');
+    function netBack() {
+      if (!retryBtn || retryBtn.classList.contains('er-ready')) return;
+      retryBtn.classList.add('er-ready');
+      retryBtn.textContent = 'Reload now';
+      if (netWatch) { netWatch.textContent = 'The network is back \\u2014 ready to reload.'; netWatch.classList.add('back'); }
+    }
+    if (netWatch) {
+      window.addEventListener('online', netBack);
+      if (navigator.onLine) netBack();
+    }
     var advBtn = document.getElementById('advBtn');
     if (advBtn) advBtn.addEventListener('click', function () {
       var box = document.getElementById('advBox');
@@ -12270,6 +12492,7 @@ function errorPage(params) {
       if (e.key === 'Enter') { e.preventDefault(); retry(); }
       else if (e.key === 'Escape' && backBtn) { e.preventDefault(); goBack(); }
     });
+    if (retryBtn) retryBtn.focus();
   `;
   // Deliberately NOT panelShell: an error page is a full-window interlude,
   // exactly like Chrome's. The shared sidebar (Settings / Bookmarks / …)
