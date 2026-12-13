@@ -4315,9 +4315,9 @@ function downloadsPage() {
         line = size;
         bar = '<div class="progress-track"><div class="progress-fill" style="width:100%"></div></div>';
       } else if (d.state === 'paused') {
-        // Pause means kept: the row shows exactly how much is on disk, and
-        // Resume continues from the exact offset (Cancel deletes).
-        status = 'Paused';
+        // Stop means kept: the row shows exactly how much is on disk, and
+        // Continue/Resume picks up from the exact offset (Cancel deletes).
+        status = 'Stopped';
         line = size;
         bar = '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div>';
       } else if (d.state === 'interrupted') {
@@ -4336,14 +4336,16 @@ function downloadsPage() {
           '<button class="icon-btn" data-inapp="' + id + '">Open in Daybreak</button>' +
           '<button class="icon-btn" data-show="' + id + '">Show in folder</button>';
       } else if (d.state === 'progressing') {
-        // Pause keeps bytes, Cancel deletes them — the copy makes the
-        // difference explicit.
-        actions = '<button class="icon-btn" data-pause="' + id + '">Pause</button>' +
-          '<button class="icon-btn" data-cancel="' + id + '">Cancel</button>';
+        // Stop keeps bytes, Cancel deletes them — the copy makes the
+        // difference explicit. Stop is the button the user asked for:
+        // halting a running download must never require killing the
+        // internet or throwing the partial away.
+        actions = '<button class="icon-btn" data-pause="' + id + '" title="Stop the download — what is already downloaded is kept; Continue picks up from there">Stop</button>' +
+          '<button class="icon-btn" data-cancel="' + id + '" title="Cancel the download and delete the partial file">Cancel</button>';
       } else if (d.state === 'paused') {
-        actions = (d.resumable ? '<button class="icon-btn" data-resume="' + id + '">Resume</button>' : '') +
-          (d.url ? '<button class="icon-btn" data-retry="' + id + '">Retry from start</button>' : '') +
-          '<button class="icon-btn" data-cancel="' + id + '">Cancel</button>';
+        actions = (d.resumable ? '<button class="icon-btn" data-resume="' + id + '" title="Continue from where it stopped">Resume</button>' : '') +
+          (d.url ? '<button class="icon-btn" data-retry="' + id + '" title="Throw the partial away and start over">Retry from start</button>' : '') +
+          '<button class="icon-btn" data-cancel="' + id + '" title="Cancel the download and delete the partial file">Cancel</button>';
       } else if (d.state === 'interrupted' && d.resumable) {
         // Failed rows carry BOTH recovery buttons: Continue picks up from
         // the bytes already on disk (the normal path — an interrupted

@@ -4710,7 +4710,17 @@ function dlTurbo(entry, job, restored) {
     }
     ctl.lastBytes = got;
     ctl.lastTick = now;
-    if (got > ctl.lastProgressBytes) { ctl.lastProgressBytes = got; ctl.lastProgressAt = now; }
+    if (got > ctl.lastProgressBytes) {
+      ctl.lastProgressBytes = got;
+      ctl.lastProgressAt = now;
+      // Real byte progress resets the healing budgets: a download that is
+      // moving again has earned a full set of auto-resumes for its NEXT
+      // outage, and the backoff ladder restarts from its first step. An
+      // engine that never gets bytes (a dead URL) keeps counting toward
+      // the budget and settles as Failed.
+      entry.autoResumes = 0;
+      entry.reissues = 0;
+    }
     entry.received = got;
     dlSampleDiag(dt);
     dlRampStep(now);
@@ -4971,17 +4981,41 @@ function dlTurbo(entry, job, restored) {
             return;
           }
           ctl.tokens = Math.max(0, ctl.tokens - chunk.length);
-          // Live span: a carve shrinks seg.end mid-flight, so the room is
-          // computed against the segment's CURRENT end, not the one this
-          // request was opened with — and `pend` (bytes queued for a write
-          // that hasn't landed) must count as consumed too, or a burst
-          // could buffer past the segment's end into the next one.
-          const room = segSpan(seg) - seg.received - seg.wn - (seg.pend || 0);
-          if (room <= 0) { done(new Error('Segment was split or restarted.')); return; }
-          const buf = chunk.length > room ? chunk.subarray(0, room) : chunk;
-          buf.copy(seg.wb, seg.wn);
-          seg.wn += buf.length;
-          if (seg.wn >= DL_FLUSH_BYTES) flushSeg(seg);
+          // Deliver the chunk WHOLE, in buffer-sized pieces. The old code
+          // copied min(chunk, room) bytes into the 256 KB scratch buffer
+          // and advanced `wn` by the FULL chunk length — so one TCP chunk
+          // larger than the buffer (fast LANs, local servers, HTTP/2
+          // frames batched by the network stack) truncated the copy
+          // silently while the byte counters still claimed the whole
+          // chunk, leaving holes in the middle of the finished file that
+          // only a checksum could find. Every piece is now copied at its
+          // own offset and a flush frees the scratch buffer between
+          // pieces; the span room is re-checked per piece, so a chunk
+          // tail beyond the segment's end (a server over-sending its
+          // ranged body) is dropped exactly as before.
+          let at = 0;
+          while (at < chunk.length) {
+            const room = segSpan(seg) - seg.received - seg.wn - (seg.pend || 0);
+            if (room <= 0) { done(new Error('Segment was split or restarted.')); return; }
+            let take = Math.min(chunk.length - at, room, seg.wb.length - seg.wn);
+            if (take <= 0) {
+              // Scratch buffer full: flush it — the queued write
+              // snapshots the buffer synchronously and frees it, so the
+              // next loop iteration copies the next piece. (Flushing does
+              // not change `room` — wn moves into pend — so when the span
+              // room itself is the binding constraint, the piece takes
+              // what is left and the chunk tail beyond the segment's end
+              // is garbage, exactly like the old room-cap.)
+              flushSeg(seg);
+              take = Math.min(chunk.length - at, room, seg.wb.length - seg.wn);
+              if (take <= 0) take = Math.min(chunk.length - at, room);
+              if (take <= 0) { done(new Error('Segment was split or restarted.')); return; }
+            }
+            chunk.copy(seg.wb, seg.wn, at, at + take);
+            seg.wn += take;
+            at += take;
+            if (seg.wn >= DL_FLUSH_BYTES) flushSeg(seg);
+          }
           // Early end: this segment's LAST byte just landed in the buffer —
           // flush it and finish NOW instead of waiting for the socket's
           // 'end'. Servers that hold the connection open after the body
@@ -5436,7 +5470,17 @@ function dlNetFlip(up) {
       const ctl = dlControllers.get(d.id);
       if (!ctl) continue;
       if (d.state === 'progressing' && typeof ctl.netHold === 'function') ctl.netHold();
-      else if (ctl.resumeTimer && d.state === 'interrupted') { clearTimeout(ctl.resumeTimer); ctl.resumeTimer = null; }
+      else if (ctl.resumeTimer && d.state === 'interrupted') {
+        // ADOPT the mid-backoff engine: its timer was aiming at a dead
+        // network anyway. Clearing the timer used to be all this flip did —
+        // and the reconnect flip below then saw "no timer, not held" and
+        // left the entry parked as Failed until the user pressed Continue.
+        // Marking the engine held (the same state the offline netHold
+        // leaves) is what makes the reconnect flip own its recovery.
+        clearTimeout(ctl.resumeTimer);
+        ctl.resumeTimer = null;
+        ctl.netHeld = true;
+      }
     }
     saveDownloads();
     return;
@@ -5447,6 +5491,7 @@ function dlNetFlip(up) {
   // exactly one here. Engines that failed for non-network reasons (no
   // timer, no hold) are not the watcher's call — the Resume button stays.
   const budget = Math.max(12, dlCfg().retries * 2);
+  const nowTs = Date.now();
   let touched = false;
   for (const d of downloads) {
     if (!d || d.state !== 'interrupted') continue;
@@ -5455,8 +5500,16 @@ function dlNetFlip(up) {
     const scheduled = !!ctl.resumeTimer;
     const held = ctl.netHeld === true;
     if (!scheduled && !held) continue;
+    // A genuinely NEW outage deserves a fresh healing budget: an entry
+    // whose last heal was more than 30 s ago starts this cycle with the
+    // counter reset, so "the internet came back after a long drop" always
+    // picks the download back up wherever it stopped. A flapping network
+    // (heals seconds apart) keeps counting — the flap guard still settles
+    // a truly dead URL as Failed with the manual Resume button.
+    if (!scheduled && nowTs - (d.lastHealAt || 0) > 30000) d.autoResumes = 0;
     if (!scheduled) d.autoResumes = (d.autoResumes || 0) + 1;
     if ((d.autoResumes || 0) > budget) continue; // flap-storm guard — the Resume button remains
+    d.lastHealAt = nowTs;
     touched = true;
     try {
       if (typeof ctl.resumeAuto === 'function') ctl.resumeAuto(); // native: budgeted auto path
@@ -5513,9 +5566,44 @@ function setupDownloadsFor(ses, priv) {
     // default Downloads directory when neither is usable. The engine needs
     // a concrete path of its own, so when neither rule applies it mirrors
     // what Electron would have chosen (the system Downloads directory).
+    // A re-issued download (Retry on an entry whose engine is gone, the
+    // auto-heal's fresh re-request after a reconnect, the Resume button's
+    // fall-through) reuses its history entry instead of adding a
+    // near-duplicate row. It must be looked up BEFORE the save path is
+    // picked: the fresh item writes into the entry's OWN path so the
+    // partial bytes and the sidecar already on disk stay addressable — a
+    // re-picked path ("file (1).zip", chosen only because the partial
+    // file exists) used to orphan them, and the download resumed from 0%
+    // (the "it resumes, but it starts from 0% again" report).
+    let entry = dlReissue.get(item.getURL()) || null;
+    // Restorable on-disk bytes? A v2 sidecar (the engine's own resume
+    // table) or a bare native partial (Chromium writes sequentially, so
+    // the prefix is the file's real head). While bytes are restorable the
+    // item is PAUSED before it can write anything: stream-while-probing
+    // would otherwise overwrite the very partial the resume needs. The
+    // probe decides with the item held; every branch below either resumes
+    // the item (native fresh) or cancels it (turbo, fresh or restored).
+    let nativePaused = false; // the item paused on purpose — see above, and §5.2 below
+    if (entry && entry.savePath) {
+      let restorable = false;
+      try {
+        restorable = fs.existsSync(entry.savePath) &&
+          (fs.existsSync(entry.savePath + '.daybreak-dl.json') || (entry.received || 0) > 0);
+      } catch (err) { restorable = false; }
+      if (restorable) { try { item.pause(); nativePaused = true; } catch (err) { /* streams anyway — the take-over unlink backstop */ } }
+    }
+
     const targetDir = downloadFolderFor(item.getURL());
     let savePath = '';
-    if (targetDir) {
+    if (entry && entry.savePath) {
+      // Continuity wins: reuse the interrupted download's own path (same
+      // name, same folder) — never "file (1).zip".
+      try {
+        item.setSavePath(entry.savePath);
+        savePath = entry.savePath;
+      } catch (err) { savePath = ''; /* fall through to the normal pick below */ }
+    }
+    if (!savePath && targetDir) {
       try {
         savePath = uniqueDownloadPath(targetDir, item.getFilename());
         item.setSavePath(savePath);
@@ -5525,15 +5613,15 @@ function setupDownloadsFor(ses, priv) {
       try { savePath = uniqueDownloadPath(app.getPath('downloads'), item.getFilename()); } catch (err) { savePath = ''; }
     }
 
-    // A re-issued download (Retry on an entry whose engine is gone) reuses
-    // its history entry instead of adding a near-duplicate row.
-    let entry = dlReissue.get(item.getURL()) || null;
     if (entry) {
       dlReissue.delete(item.getURL());
       dlControllers.delete(entry.id);
       entry.filename = item.getFilename();
       entry.savePath = savePath || null;
-      entry.received = 0;
+      // The byte count stays the on-disk truth until the probe decides: a
+      // restore seeds the engine from it; a fresh native stream overwrites
+      // it as the new item reports progress. (Zeroing it here was the
+      // other half of the restart-at-0% report.)
       entry.speed = 0;
       entry.state = 'progressing';
       entry.error = '';
@@ -5577,11 +5665,15 @@ function setupDownloadsFor(ses, priv) {
     let takenOver = false;
     let nativeRetries = 0;
     let nativeResuming = false;
-    let nativePaused = false; // §5.2: the user's deliberate Pause on a native item
+    // nativePaused is declared ABOVE the re-issued branch (that path pauses
+    // the item on purpose so stream-while-probing cannot overwrite the
+    // partial bytes a restore needs); the user's deliberate Pause (§5.2)
+    // sets the same flag below.
     let lastRec = entry.received;
     let lastTs = Date.now();
     const nativeFail = (msg) => {
       if (entry.state === 'cancelled' || entry.state === 'completed') return;
+      recordItemValidators();
       entry.state = 'interrupted';
       entry.error = msg || 'Download interrupted.';
       entry.speed = 0;
@@ -5591,6 +5683,7 @@ function setupDownloadsFor(ses, priv) {
     const nativeRetry = () => {
       if (entry.state === 'cancelled' || entry.state === 'completed') return;
       if (nativePaused) return;
+      recordItemValidators();
       // Offline (plan §5.3): hold without burning any budget — no retry is
       // scheduled, the entry parks with its bytes until the connectivity
       // watcher resumes it the moment the network is back.
@@ -5756,8 +5849,30 @@ function setupDownloadsFor(ses, priv) {
 
     // ---- the take-over decision ----
     const cfg = dlCfg();
-    if (!cfg.accel) return; // Turbo off: native path, already instrumented
+    if (!cfg.accel) {
+      // Turbo off: there is no probe to resolve the restore hold — release
+      // the item so the native download streams. Without byte ranges there
+      // is nothing to resume into anyway, so the fresh stream overwrites
+      // the partial from byte 0 at the SAME path; the sidecar it would
+      // have restored from describes bytes this stream is rewriting.
+      if (nativePaused) {
+        nativePaused = false;
+        try { if (savePath) fs.unlink(savePath + '.daybreak-dl.json', () => {}); } catch (err) { /* cosmetic */ }
+        try { item.resume(); } catch (err) { /* never paused */ }
+      }
+      return; // native path, already instrumented
+    }
     let settled = false;
+    // Record the DownloadItem's own validators (ETag / Last-Modified) the
+    // moment an item reports trouble: a later re-issue seeds the engine
+    // from this entry's partial bytes ONLY when the fresh probe's
+    // validators match what THIS item actually streamed (see
+    // dlRestoreFor). Defensive calls — every Electron build in the wild
+    // exposes both, but a missing one must never throw into the handler.
+    const recordItemValidators = () => {
+      try { if (typeof item.getETag === 'function') entry.dlETag = String(item.getETag() || ''); } catch (err) { /* cosmetic */ }
+      try { if (typeof item.getLastModifiedTime === 'function') entry.dlLastModified = String(item.getLastModifiedTime() || ''); } catch (err) { /* cosmetic */ }
+    };
     const settleNative = () => {
       if (settled) return;
       settled = true;
@@ -5765,21 +5880,53 @@ function setupDownloadsFor(ses, priv) {
       // Stream-while-probing (plan §5.1): the item was never held back, so
       // the bytes it streamed during the probe window are the download's
       // real first kilobytes — nothing to hand back. resume() stays as a
-      // no-op safety net for any path that did pause the item.
+      // no-op safety net for any path that did pause the item — including
+      // the restore hold: the probe missed (no byte ranges), so there is
+      // nothing to resume into and the fresh native stream overwrites the
+      // partial from byte 0 at the SAME path. The sidecar it would have
+      // restored from describes bytes this stream is rewriting — delete
+      // it, or a later Resume could graft stale segments onto a new file.
+      if (nativePaused) {
+        nativePaused = false;
+        try { if (savePath) fs.unlink(savePath + '.daybreak-dl.json', () => {}); } catch (err) { /* cosmetic */ }
+      }
       try { item.resume(); } catch (err) { /* was never paused */ }
     };
-    const takeOver = (probe) => {
+    const takeOver = (probe, restoreSegs) => {
       if (settled) return;
       settled = true;
       takenOver = true; // silence the native instrumentation from here on
       if (entry.state === 'cancelled') return;
       dlControllers.delete(entry.id); // the native controller is obsolete
       try { item.cancel(); } catch (err) { /* already stopped */ }
-      // Stream-while-probing leaves the probe window's kilobytes in
-      // Electron's partial at the save path — clear it (and any stale
-      // sidecar) so the engine starts clean; the engine's own 'w+' open
-      // truncates as the backstop. The wasted bytes are the probe round
-      // trip — the price of never holding the stream back.
+      if (restoreSegs) {
+        // RESTORE: the bytes on disk are proven to belong to this exact
+        // file (dlRestoreFor matched the sidecar's or the item's own
+        // validators against the fresh probe) — keep every one of them.
+        // The engine relaunches from the segment table instead of
+        // truncating, so the download continues from exactly where it
+        // stopped instead of restarting at 0% (the reconnect report).
+        console.log('[downloads] turbo take-over (resume): "' + entry.filename + '" — ' +
+          restoreSegs.reduce((a, s) => a + (Number(s.r) || 0), 0) + ' bytes carried over' +
+          (probeMs != null ? ', probe ' + probeMs + ' ms' : ''));
+        dlTurbo(entry, {
+          ses,
+          url: entry.url,
+          referrer: initiatorUrl,
+          total: probe.total,
+          etag: probe.etag || '',
+          lastModified: probe.lastModified || '',
+          savePath,
+          probeMs,
+          cfg: dlCfg()
+        }, restoreSegs);
+        return;
+      }
+      // Fresh start: stream-while-probing leaves the probe window's
+      // kilobytes in Electron's partial at the save path — clear it (and
+      // any stale sidecar) so the engine starts clean; the engine's own
+      // 'w+' open truncates as the backstop. The wasted bytes are the
+      // probe round trip — the price of never holding the stream back.
       const partial = item.getSavePath();
       if (partial && partial !== savePath) fs.unlink(partial, () => {});
       fs.unlink(savePath, () => {});
@@ -5805,7 +5952,10 @@ function setupDownloadsFor(ses, priv) {
     // probe hit costs only the round trip's kilobytes (cancelled and
     // truncated on take-over); a probe miss continues the native stream
     // with nothing lost at all. The 9.5 s deadline stays purely as the
-    // safety net for a hung probe.
+    // safety net for a hung probe. A re-issued download with restorable
+    // bytes is the one exception — its item is held paused (above) so the
+    // partial survives the probe window, and dlRestoreFor decides below
+    // whether the take-over restores or restarts.
     const probeT0 = Date.now();
     let probeMs = null;
     const probeDeadline = setTimeout(settleNative, 9500);
@@ -5815,7 +5965,11 @@ function setupDownloadsFor(ses, priv) {
       if (entry.diag) entry.diag.probeMs = probeMs;
       const cfg3 = dlCfg();
       const big = probe.total >= cfg3.splitMB * 1024 * 1024;
-      if (probe.ok && probe.ranges && big) takeOver(probe);
+      if (probe.ok && probe.ranges && big) {
+        // A re-issued download whose on-disk bytes pass the validator
+        // check carries them into the engine; anything else starts clean.
+        takeOver(probe, dlRestoreFor(entry, savePath, probe));
+      }
       else {
         console.log('[downloads] native path (' + (probe.reason ||
           (probe.ranges ? 'below split threshold' : 'no byte ranges')) + '): "' + entry.filename + '"');
@@ -5823,6 +5977,65 @@ function setupDownloadsFor(ses, priv) {
       }
     });
   });
+}
+
+// The restore decision for a re-issued download (the auto-heal's fresh
+// re-request after a reconnect, the Resume button's fall-through, Retry's
+// engine-less re-request): can the bytes already on disk be PROVEN to
+// belong to the file the fresh probe describes? Two sources:
+//   * a v2 sidecar at the entry's own save path — the engine's own resume
+//     table with the validators (ETag / Last-Modified) recorded from the
+//     original probe;
+//   * a bare native partial — Chromium writes sequentially, so the prefix
+//     is the file's real head; the item's own validators (recorded when
+//     the item reported trouble) are compared against the fresh probe's.
+// A validator mismatch on either side, a URL or size mismatch, or a
+// missing side all mean the file may have changed on the server — no
+// restore, a fresh start is the safe answer. After the restore the
+// engine's own If-Range header keeps guarding every ranged request.
+function dlRestoreFor(entry, savePath, probe) {
+  try {
+    if (!entry || !savePath || !probe || !(probe.total > 0)) return null;
+    if (!fs.existsSync(savePath)) return null;
+    const sidecar = savePath + '.daybreak-dl.json';
+    if (fs.existsSync(sidecar)) {
+      const payload = JSON.parse(fs.readFileSync(sidecar, 'utf8'));
+      if (!(payload && payload.v === 2 && Array.isArray(payload.segs) && payload.segs.length && payload.total > 0)) return null;
+      if (payload.total !== probe.total) return null; // a different file (or version) now sits at that URL
+      if ((payload.url || entry.url) !== entry.url) return null;
+      // Identity check on the strongest validator pair both sides know:
+      // ETag first, Last-Modified as the fallback. When the server offers
+      // no validators at all, the URL + total equality above is the same
+      // trust the Resume button's own sidecar path extends (If-Range
+      // guards every later request that does get a validator).
+      const pe = probe.etag || '';
+      const se = payload.etag || '';
+      const pl = probe.lastModified || '';
+      const sl = payload.lastModified || '';
+      const same = (pe || se) ? (!!pe && !!se && pe === se)
+        : ((pl || sl) ? (!!pl && !!sl && pl === sl) : true);
+      if (!same) return null;
+      return payload.segs;
+    }
+    // Bare native partial: no engine record of which bytes are valid —
+    // trust the prefix only against the validators the item itself
+    // reported. Nothing proves it → nothing is carried over.
+    const keep = Math.min(Math.max(0, entry.received || 0), probe.total - 1);
+    if (keep <= 0) return null;
+    const pe = probe.etag || '';
+    const se = entry.dlETag || '';
+    const pl = probe.lastModified || '';
+    const sl = entry.dlLastModified || '';
+    const same = (pe || se) ? (!!pe && !!se && pe === se)
+      : ((pl || sl) ? (!!pl && !!sl && pl === sl) : false);
+    if (!same) return null;
+    const st = fs.statSync(savePath);
+    if (!(st.size >= keep)) return null; // fewer bytes than claimed are on disk
+    // Segment shape: segment 0 is ALREADY complete (r = keep == its whole
+    // span), segment 1 fetches the rest ranged. The engine's restored
+    // machinery skips finished segments and streams the live one.
+    return [{ s: 0, e: keep - 1, r: keep }, { s: keep, e: probe.total - 1, r: 0 }];
+  } catch (err) { return null; }
 }
 
 // Internal page HTML is pure/static — the generated strings never depend on
@@ -8987,7 +9200,12 @@ ipcMain.handle('downloads:resume', (_e, id) => {
   d.state = 'progressing';
   d.error = '';
   d.resumable = false;
-  d.received = 0;
+  // received STAYS: it is the last byte count confirmed on disk, and the
+  // re-issued will-download seeds the engine from it when the fresh probe
+  // proves the file is still the same one (dlRestoreFor). Zeroing it here
+  // used to guarantee the restart-at-0% behavior this handler's fallback
+  // path was reported for. A fresh native stream overwrites the count as
+  // the new item reports progress.
   d.speed = 0;
   d.autoResumes = 0;
   d.reissues = 0;

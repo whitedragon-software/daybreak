@@ -750,6 +750,7 @@
   .dl-act button:hover { background: var(--border); color: var(--text); }
   .dl-act button.dl-act-folder:hover { color: var(--accent); }
   .dl-act button.dl-act-resume:hover { color: var(--accent); }
+  .dl-act button.dl-act-stop:hover { color: var(--accent); }
   .dl-act button.dl-act-cancel:hover { color: var(--danger); }
   .dl-act svg { width: 14px; height: 14px; display: block; }
   .dl-foot { display: flex; gap: 4px; padding: 8px 12px 11px; border-top: 1px solid var(--border); align-items: center; }
@@ -3892,6 +3893,7 @@
     daybreak: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 20.5a8.5 8.5 0 0 0 0-17"/></svg>',
     folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19A1.5 1.5 0 0 1 20.5 8.5v9A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/></svg>',
     stop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>',
+    stopSquare: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><rect x="7" y="7" width="10" height="10" rx="1.6"/></svg>',
     resume: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4.5l12 7.5-12 7.5z"/></svg>'
   };
   function dlFmtBytes(n) {
@@ -3905,10 +3907,10 @@
     if (d.state === 'cancelled') return { text: 'Cancelled', cls: '' };
     if (d.state === 'finishing') return { text: 'Finishing…', cls: '' };
     if (d.state === 'interrupted') return { text: 'Failed', cls: 'err' };
-    // Paused rows keep their bytes on disk — the tray labels them instead
-    // of pretending they are still moving; the full Pause/Resume controls
-    // live on the Downloads page.
-    if (d.state === 'paused') return { text: 'Paused', cls: '' };
+    // Stopped rows keep their bytes on disk — the tray labels them instead
+    // of pretending they are still moving; Continue picks up from the exact
+    // offset, Cancel deletes (the full controls live on the Downloads page).
+    if (d.state === 'paused') return { text: 'Stopped', cls: '' };
     var pct = d.total > 0 ? Math.min(100, Math.round((d.received / d.total) * 100)) : 0;
     // Live speed rides along so the tray reads like a download manager,
     // not just a number counting up.
@@ -3937,7 +3939,10 @@
           '<button class="dl-act-folder" data-showid="' + escapeHtml(d.id) + '" title="Show in folder" aria-label="Show in folder">' + DL_ACT_SVG.folder + '</button>' +
           '</span>'
         : (d.state === 'progressing'
-          ? '<span class="dl-act"><button class="dl-act-cancel" data-cancelid="' + escapeHtml(d.id) + '" title="Cancel download" aria-label="Cancel download">' + DL_ACT_SVG.stop + '</button></span>'
+          ? '<span class="dl-act">' +
+            '<button class="dl-act-stop" data-stopid="' + escapeHtml(d.id) + '" title="Stop the download — what is already downloaded is kept; Continue picks up from there" aria-label="Stop download">' + DL_ACT_SVG.stopSquare + '</button>' +
+            '<button class="dl-act-cancel" data-cancelid="' + escapeHtml(d.id) + '" title="Cancel download and delete the partial file" aria-label="Cancel download">' + DL_ACT_SVG.stop + '</button>' +
+            '</span>'
           : (d.state === 'interrupted' || d.state === 'paused')
           ? '<span class="dl-act">' +
             (d.resumable !== false ? '<button class="dl-act-resume" data-resumeid="' + escapeHtml(d.id) + '" title="Continue from where it stopped" aria-label="Continue download">' + DL_ACT_SVG.resume + '</button>' : '') +
@@ -3970,6 +3975,16 @@
       btn.addEventListener('click', function (e) {
         e.stopPropagation();
         window.api.showDownloadInFolder(btn.getAttribute('data-showid'));
+      });
+    });
+    listEl.querySelectorAll('button[data-stopid]').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        // Stop keeps the bytes: the row parks as "Stopped" and Continue
+        // (the resume button that replaces this one) picks up from the
+        // exact offset. Cancel — the button beside it — is the one that
+        // deletes the partial file.
+        window.api.pauseDownload(btn.getAttribute('data-stopid')).then(refreshDownloads);
       });
     });
     listEl.querySelectorAll('button[data-cancelid]').forEach(function (btn) {

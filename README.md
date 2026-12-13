@@ -1628,11 +1628,13 @@ Downloads page alike:
 - **Show in folder** — the OS file manager reveals the file with it
   selected.
 
-A running download offers **Cancel** — its partial bytes and any sidecar
-file are cleaned up, so Cancel means gone. An interrupted download offers
-**Resume** (and **Show partial**) when its bytes survived; Resume
-continues from exactly where the bytes stand — see the turbo section
-below.
+A running download offers **Stop** and **Cancel** — Stop halts the
+transfer but keeps the partial bytes and their resume point (the row
+parks as "Stopped", and Continue picks up from that exact byte), while
+Cancel deletes the partial file and any sidecar, so Cancel means gone.
+An interrupted download offers **Resume** (and **Show partial**) when
+its bytes survived; Resume continues from exactly where the bytes
+stand — see the turbo section below.
 
 Where downloads land is a setting: **Settings → Downloads → Location**
 opens the native directory picker (the tray's folder button opens the same
@@ -1685,17 +1687,31 @@ downloads can never break. Stability rides on top of speed:
   rides on every ranged
   request, so a file that changed on the server mid-download is detected
   instead of being spliced together from two versions.
-- **Resume everywhere** — an interrupted download keeps its partial bytes
-  plus a sidecar file (`<savePath>.daybreak-dl.json`) describing every
-  segment; resume continues from exactly those bytes, automatically with
-  a budget or from the button, including after an app restart.
-  Failed rows offer **Continue** (resume from the bytes on disk),
-  **Retry** (delete the partial and start the file over on the same
-  history row) and Show partial; running rows offer Pause and Cancel, and
-  the toolbar tray's failed rows carry the same two recovery actions.
+- **Resume everywhere, from where it stopped** — an interrupted download
+  keeps its partial bytes plus a sidecar file
+  (`<savePath>.daybreak-dl.json`) describing every segment; resume
+  continues from exactly those bytes, automatically with a budget or
+  from the button, including after an app restart. Even a download that
+  has to be RE-REQUESTED (engine gone, the auto-heal after a
+  reconnect, a native item that cannot resume) keeps its bytes: the
+  re-request reuses the entry's own path (never "file (1).zip"), and a
+  validator check (ETag / Last-Modified / size) decides whether the
+  on-disk prefix is provably still this file's — proven bytes are
+  carried into the new engine as a finished segment, so a download cut
+  at 5% picks up at 5% instead of restarting from zero. Failed rows
+  offer **Continue** (resume from the bytes on disk), **Retry** (delete
+  the partial and start the file over on the same history row) and Show
+  partial; running rows offer Stop and Cancel, and the toolbar tray's
+  rows carry the same stop / continue quick actions.
 - **Verified completion** — a download only reads "Completed" after its
   byte count matches the server's Content-Length; a truncated file can
-  never masquerade as finished. The endgame is honest about itself too:
+  never masquerade as finished. The bytes themselves are guarded too:
+  every network chunk is delivered into the file whole, in buffer-sized
+  pieces (a single TCP chunk larger than the 256 KB write buffer used to
+  truncate silently and leave mid-file holes on fast connections), the
+  per-segment write chain keeps every piece ordered, and a 32 MB
+  byte-identical download test over a real HTTP server gates each
+  round. The endgame is honest about itself too:
   the row reads **"Finishing…"** from the moment the last socket is done
   until the verification lands, and the disk flush runs in the background
   after the Completed flip (the bytes are already complete in the OS
@@ -1733,6 +1749,8 @@ controls without touching any of the correctness machinery above:
 - **A true Pause** — Pause keeps bytes, Cancel deletes them. Pausing
   flushes the segment chains, writes the sidecar, closes the file and
   stops the sockets; Resume continues from the exact offsets on disk.
+  (The row button is labeled **Stop** — halting a running download must
+  not require killing the internet or deleting anything.)
 - **Instant, network-aware healing** — a connectivity watcher holds live
   engines while offline without burning any retry budget and resumes them
   the moment the network is back (sleep/wake included), instead of

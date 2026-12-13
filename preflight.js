@@ -296,6 +296,40 @@ for (const k of ['dlTurbo', 'dlProbe', 'writeSidecar', 'dlNetFlip', 'dlStartNetW
 check(/v: 2/.test(mainSrc), 'turbo engine: v2 sidecar format (disk-confirmed offsets)');
 check(mainSrc.includes("'paused'") && mainSrc.includes('ctl.pause'), 'turbo engine: pause path present');
 
+// ---- This round: resume-where-it-stopped + Stop button -------------------
+section('This round  resume-where-it-stopped + Stop button');
+// The re-issued will-download keeps the entry's own path and bytes
+check(/let entry = dlReissue\.get\(item\.getURL\(\)\) \|\| null;[\s\S]{0,1400}?const targetDir = downloadFolderFor/.test(mainSrc),
+  'resume: re-issued entry looked up BEFORE the save path is picked');
+check(/if \(entry && entry\.savePath\) \{\s*\n\s*\/\/ Continuity wins/.test(mainSrc),
+  'resume: re-issue reuses the entry save path (no "file (1).zip" orphaning)');
+check(/if \(restorable\) \{ try \{ item\.pause\(\); nativePaused = true; \}/.test(mainSrc),
+  'resume: restorable bytes pause the item during the probe (partial survives stream-while-probing)');
+check(/function dlRestoreFor\(/.test(mainSrc), 'resume: dlRestoreFor validator gate present');
+check(/takeOver\(probe, dlRestoreFor\(entry, savePath, probe\)\)/.test(mainSrc),
+  'resume: probe hit offers the restore to the take-over');
+check(/const takeOver = \(probe, restoreSegs\) => \{[\s\S]{0,500}?if \(restoreSegs\) \{/.test(mainSrc),
+  'resume: take-over carries the bytes when the restore passes');
+check(/recordItemValidators\(\)/.test(mainSrc), 'resume: native items record ETag / Last-Modified for later seeds');
+check(/if \(nativePaused\) \{\s*\n\s*nativePaused = false;/.test(mainSrc),
+  'resume: native fallback clears the restore hold and the stale sidecar');
+check(/clearTimeout\(ctl\.resumeTimer\);\s*\n\s*ctl\.resumeTimer = null;\s*\n\s*ctl\.netHeld = true;/.test(mainSrc),
+  'resume: the offline flip ADOPTS mid-backoff engines (the reconnect owns their healing)');
+check(/nowTs - \(d\.lastHealAt \|\| 0\) > 30000/.test(mainSrc),
+  'resume: reconnect resets a stale healing budget (30s flap guard)');
+check(/entry\.autoResumes = 0;\s*\n\s*entry\.reissues = 0;/.test(mainSrc),
+  'resume: real byte progress resets the healing budgets');
+// The chunk-whole delivery fix (holes in the middle of fast downloads)
+check(/let at = 0;\s*\n\s*while \(at < chunk\.length\) \{[\s\S]{0,1400}?chunk\.copy\(seg\.wb, seg\.wn, at, at \+ take\);/.test(mainSrc),
+  'engine: chunks larger than the scratch buffer are delivered whole (no mid-file holes)');
+// Stop button (page + tray), bytes kept, Cancel still deletes
+check(/data-pause="' \+ id \+ '" title="Stop the download/.test(pages ? pages.downloadsPage() : ''),
+  'downloads page: running rows carry Stop (keeps the bytes)');
+check(/status = 'Stopped';/.test(pages ? pages.downloadsPage() : ''), 'downloads page: stopped rows labeled Stopped');
+check(indexSrc.includes('data-stopid'), 'tray: running rows carry Stop');
+check(indexSrc.includes('DL_ACT_SVG.stopSquare'), 'tray: stop icon distinct from cancel');
+check(preloadSrc.includes('pauseDownload'), 'preload: pauseDownload bridged for the tray Stop');
+
 // ---- docs presence (README / CHANGELOG / CHECKLIST) ----------------------
 section('Docs  README + CHANGELOG + CHECKLIST present');
 for (const f of ['README.md', 'CHANGELOG.md', 'CHECKLIST.md']) {
