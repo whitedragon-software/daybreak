@@ -3911,11 +3911,16 @@
     // of pretending they are still moving; Continue picks up from the exact
     // offset, Cancel deletes (the full controls live on the Downloads page).
     if (d.state === 'paused') return { text: 'Stopped', cls: '' };
-    var pct = d.total > 0 ? Math.min(100, Math.round((d.received / d.total) * 100)) : 0;
+    // Honest percent: floor, never round, with one decimal inside the last
+    // percent — a rounding "100%" read as finished while the tail was still
+    // streaming (the stuck-at-a-hundred-percent report).
+    var pctRaw = d.total > 0 ? (d.received / d.total) * 100 : 0;
+    var pct = Math.min(100, pctRaw);
+    var pctTxt = pct >= 99 ? (Math.floor(pct * 10) / 10).toFixed(1) : String(Math.floor(pct));
     // Live speed rides along so the tray reads like a download manager,
     // not just a number counting up.
     var speed = d.speed > 0 ? ' · ' + dlFmtBytes(d.speed) + '/s' : '';
-    return { text: pct + '%' + speed, cls: '' };
+    return { text: pctTxt + '%' + speed, cls: '' };
   }
   function renderDlPop() {
     var listEl = document.getElementById('dlPopList');
@@ -3929,7 +3934,7 @@
     }
     listEl.innerHTML = recent.map(function (d) {
       var stt = dlStateOf(d);
-      var pct = d.total ? Math.round((d.received / d.total) * 100) : 0;
+      var pct = d.total ? Math.min(100, (d.received / d.total) * 100) : 0;
       var bar = (d.state === 'progressing' || d.state === 'paused' || d.state === 'finishing')
         ? '<div class="dl-track"><div class="dl-fill" style="width:' + (d.state === 'finishing' ? 100 : pct) + '%"></div></div>' : '';
       // filename/url come from the remote server — escaped, never markup.
@@ -4014,7 +4019,9 @@
   function refreshDownloads() {
     window.api.getDownloads().then(function (list) {
       dlItems = Array.isArray(list) ? list : [];
-      var active = dlItems.filter(function (d) { return d.state === 'progressing'; }).length;
+      // 'finishing' counts as active for the badge: the finalize moment is
+      // exactly when the user is watching, and the button should say so.
+      var active = dlItems.filter(function (d) { return d.state === 'progressing' || d.state === 'finishing'; }).length;
       dlBtn.classList.toggle('has-active', active > 0);
       dlBtn.title = active ? 'Downloads — ' + active + ' in progress' : 'Downloads';
       var badge = document.getElementById('dlBadge');

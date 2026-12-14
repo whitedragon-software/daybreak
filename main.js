@@ -96,16 +96,21 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 // profile, applied by Chromium itself.
 app.commandLine.appendSwitch('disk-cache-size', '268435456');
 
-// Raise Chromium's per-host socket ceiling. The stock cap is 6 sockets per
-// host on HTTP/1.1 — and the turbo download engine opens up to 16-32
-// parallel ranged requests against ONE host, so on single-connection-
-// throttled download servers (the kind that limit each TCP stream to a
-// fraction of the pipe) 10 of every 16 connections sat queued behind the
-// socket pool while the user's bandwidth idled. Lifting the ceiling to 32
-// lets the engine's whole budget actually dial at once. HTTP/2 hosts
-// multiplex over one connection anyway, so this changes nothing for them;
-// regular page loads still respect Chromium's own per-host logic for their
-// subresources. Must be set before the app is ready.
+// Best-effort attempt at lifting Chromium's per-host socket ceiling. The
+// stock cap is 6 sockets per host on HTTP/1.1 — and the turbo download
+// engine opens up to 16-32 parallel ranged requests against ONE host, so on
+// single-connection-throttled download servers 10 of every 16 connections
+// sat queued behind the socket pool while the user's bandwidth idled.
+// IMPORTANT: this switch is a Bromite/ungoogled-chromium patch, NOT upstream
+// Chromium — stock Electron builds silently ignore it and keep the 6-socket
+// pool. It stays here because it costs nothing and works on patched builds;
+// the fix that actually works everywhere is the engine's own host-share
+// governor (dlHostEngines / dlPumpHost below): it keeps each download's
+// queued dial depth shallow and splits the pool fairly when a second
+// download targets the same host — the "the other file makes zero progress
+// while this one sits at a hundred percent" report. HTTP/2 hosts multiplex
+// over one connection anyway, so none of this changes anything for them.
+// Must be set before the app is ready.
 app.commandLine.appendSwitch('max-connections-per-host', '32');
 
 // Renderer process pool. Every tab here is its own WebContents, and
@@ -4377,7 +4382,13 @@ const DL_DEAD_MS = 12 * 1000;        // engine-wide zero progress this long → 
                                      // word of failure" report — see the watchdog in tick()).
                                      // Must stay ABOVE DL_FIRSTBYTE_MS so a slow first dial is never
                                      // mistaken for a dead network.
-const DL_CARVE_MIN = 2 * 1024 * 1024; // dynamic splitting: a piece must keep ≥ this many bytes when carved in half
+const DL_CARVE_MIN = 512 * 1024; // dynamic splitting: a piece must keep ≥ this many bytes when carved in half
+                                 // (was 2 MB: the endgame tail — the last piece — could not split below that, so one
+                                 // throttled connection crawled the final megabytes alone while the row already
+                                 // READ as 100% (the percent rounds up). 512 KB keeps the floor at exactly
+                                 // 2 × DL_FLUSH_BYTES, so the tail always starts beyond anything the old
+                                 // stream still has buffered, and the last megabytes now attack on up to the
+                                 // full connection budget instead of one socket.)
 // Live controllers keyed by download entry id: the turbo engine's
 // cancel/resume, the native controller's auto-resume bookkeeping, and the
 // paused native item while the probe is deciding.
@@ -4404,6 +4415,91 @@ function dlCfg() {
     ramp: settings.downloadRampUp === true
   };
 }
+
+// ---- The host-share dial governor (fair per-host connection sharing) ----
+//
+// Chromium's stock HTTP/1.1 socket pool allows 6 sockets per host and the
+// switch above cannot raise it on stock builds. The engine's whole budget
+// (up to 32 segments) therefore queues INSIDE that pool, and the pool serves
+// its queue FIFO: a SECOND download targeting the same host — its probe, its
+// first segments, even its native fallback — waits behind the first
+// download's entire queued pile and sits at 0% until the first one fully
+// drains (the "while one is stuck at a hundred percent, the other makes zero
+// progress" report). The governor fixes the fairness without touching a
+// single byte of the correctness machinery:
+//
+//   * every engine dials its ranged requests through a small per-engine slot
+//     gate (withDialSlot / dialRelease) whose capacity is the download's
+//     FAIR SHARE of the host: connections ÷ live engines on that host. One
+//     download alone: the full budget, identical behavior to before. Two
+//     downloads: half each, so the newcomer's probe and segments dial within
+//     moments instead of minutes;
+//   * when a new engine (or a probe) appears on a host, dlPumpHost SHRINKS
+//     the established engines: their NEWEST requests are aborted first —
+//     those are the ones sitting in the pool queue, not the sockets actually
+//     streaming — so the established download keeps its live sockets while
+//     its queue depth collapses and the newcomer gets its turn. An aborted
+//     request re-dials through the gate as a `yielded` retry: no retry
+//     budget burned, no backoff, no bytes lost;
+//   * while a probe is pending on a host (every new download starts with
+//     one), each engine there HALVES its share — the shrink drops the
+//     engine's queued requests first, then its newest live ones, and every
+//     dropped socket lands in the pool free for the probe, which is now
+//     first in the pool's FIFO and dials within a round trip instead of
+//     waiting for a whole segment range to finish. The window lasts only
+//     the probe's round trip; the aborted sockets re-dial from their own
+//     offsets, so not a byte is lost.
+//
+const dlHostEngines = new Map(); // host → Set of live turbo controllers
+const dlProbePending = new Map(); // host → expiry timestamp of the pending probe window
+
+// Live engines on one host, counting only those that can actually hold or
+// want sockets right now (progressing/finishing; parked, failed and paused
+// engines hold nothing and must not shrink anyone). Reuses the exact-host
+// helper dlHostOf above (the site-folder one) — no second copy of it.
+function dlPeersOn(host) {
+  const set = dlHostEngines.get(host);
+  if (!set) return 0;
+  let n = 0;
+  for (const c of set) {
+    if (!c || c.cancelled || c.finishing) { set.delete(c); continue; }
+    const st = c.entry ? c.entry.state : '';
+    if (st === 'progressing' || st === 'finishing') n++;
+  }
+  return n;
+}
+
+// Re-balance every engine on a host: shrink the ones above their fair share
+// (dropping their queued requests first, then live ones if needed) and let
+// the ones below their share dial. Called whenever a request settles, an
+// engine parks/finishes, or the probe window opens/closes.
+function dlPumpHost(host) {
+  if (!host) return;
+  const set = dlHostEngines.get(host);
+  if (!set) return;
+  for (const c of set) {
+    if (!c || c.cancelled || c.finishing) { set.delete(c); continue; }
+    try {
+      if (typeof c.shareCap === 'function' && typeof c.dialShrink === 'function') c.dialShrink(c.shareCap());
+      if (typeof c.pumpDials === 'function') c.pumpDials();
+    } catch (err) { /* the governor is best-effort — never take a download down */ }
+  }
+}
+
+function dlHostRegister(host, ctl) {
+  if (!host) return;
+  let set = dlHostEngines.get(host);
+  if (!set) { set = new Set(); dlHostEngines.set(host, set); }
+  set.add(ctl);
+  dlPumpHost(host); // the newcomer takes its share immediately
+}
+
+function dlHostLeave(host, ctl) {
+  const set = dlHostEngines.get(host);
+  if (set) { set.delete(ctl); if (!set.size) dlHostEngines.delete(host); }
+  dlPumpHost(host); // the departed engine's share returns to the rest
+}
+
 
 // The ranged probe: a GET asking for the first two bytes of the file. A
 // 206 answer with a parseable Content-Range proves both things the engine
@@ -4482,6 +4578,7 @@ function dlProbe(ses, url, referrer) {
 function dlTurbo(entry, job, restored) {
   const ctl = {
     job,
+    entry,                 // the host-share governor reads entry.state live (dlPeersOn)
     segs: null,
     fh: null,              // FileHandle for positional writes
     reqs: new Set(),       // live net requests, aborted on cancel
@@ -4522,6 +4619,13 @@ function dlTurbo(entry, job, restored) {
     rampTarget: 0,
     rampCheck: 0,
     rampSpeed: 0,
+    // Host-share dial governor (see the block above dlTurbo): how many of
+    // this engine's ranged requests are allowed to be LIVE (dialing or
+    // streaming) right now, and the FIFO of segment dials waiting for a
+    // slot. The cap moves with the number of engines sharing the host and
+    // with pending probes on it.
+    inflight: 0,
+    dialQueue: [],
     // Phase 1 (§5.4) diagnostics: sampled once per tick, mirrored onto the
     // entry as plain numbers for the downloads page's diagnostics line and
     // the one-line-per-download log entry.
@@ -4548,6 +4652,76 @@ function dlTurbo(entry, job, restored) {
       .map((x) => ({ start: x.s, end: x.e, received: Math.max(0, Math.min(x.r, x.e - x.s + 1)), wn: 0, wb: Buffer.allocUnsafe(DL_FLUSH_BYTES), chain: Promise.resolve() }));
   }
   dlControllers.set(entry.id, ctl);
+  // Host-share governor registration: this engine joins its host's pool and
+  // every established engine there immediately re-shares (dlPumpHost inside
+  // dlHostRegister shrinks them to make room).
+  if (!job.host) job.host = dlHostOf(job.url);
+  ctl.turbo = true;
+  ctl.shareCap = shareCap;
+  ctl.pumpDials = pumpDials;
+  ctl.dialShrink = dialShrink;
+  dlHostRegister(job.host, ctl);
+
+  // ---- the dial gate ----
+  // This engine's fair share of the host's socket pool right now: the
+  // connection budget split across the live engines on the host. While a
+  // probe is pending on the host, the share HALVES: the shrink eats the
+  // engine's queued requests first, then its newest live ones — every
+  // dropped socket lands in the pool free, and the probe (now first in the
+  // pool's FIFO) dials within a round trip instead of waiting for a whole
+  // segment range to finish. That wait was what kept the second download at
+  // 0% for minutes; the halved share lasts only the probe's round trip and
+  // the aborted sockets re-dial from their offsets (no bytes lost).
+  function shareCap() {
+    const total = Math.max(1, dlCfg().connections);
+    const peers = Math.max(1, dlPeersOn(job.host));
+    let cap = Math.max(1, Math.ceil(total / peers));
+    if ((dlProbePending.get(job.host) || 0) > Date.now()) cap = Math.max(1, Math.ceil(cap / 2));
+    return Math.min(cap, total);
+  }
+  // Grant queued dials while the engine is under its share. A granted
+  // closure that dies at grant time (parked engine, stolen loop token)
+  // returns its own slot through dialRelease; one that THROWS synchronously
+  // has its slot returned here, so the count can never drift.
+  function pumpDials() {
+    const cap = shareCap();
+    while ((ctl.inflight || 0) < cap && ctl.dialQueue.length) {
+      const run = ctl.dialQueue.shift();
+      ctl.inflight = (ctl.inflight || 0) + 1;
+      try { run(); } catch (err) { dialRelease(); }
+    }
+  }
+  // Called by the governor when this engine is above its share: abort the
+  // NEWEST live requests first (they are the ones parked in the pool's FIFO
+  // queue — the actually-streaming oldest sockets keep working). Each
+  // aborted request's segment re-dials through the gate as a `yielded`
+  // retry: no retry budget burned, no backoff, bytes keep.
+  function dialShrink(cap) {
+    if ((ctl.inflight || 0) <= cap) return;
+    const arr = Array.from(ctl.reqs); // insertion order: oldest (streaming) first, newest (queued) last
+    let surplus = ctl.inflight - cap;
+    for (let i = arr.length - 1; i >= 0 && surplus > 0; i--) {
+      const seg2 = arr[i].__dlSeg;
+      if (!seg2 || !seg2.halt) continue;
+      seg2.yielded = true;
+      try { seg2.halt(); } catch (err) { /* socket already gone */ }
+      surplus--;
+    }
+  }
+  // Every ranged dial goes through here: queue the closure, then let the
+  // pump grant it as soon as the engine is under its share.
+  function withDialSlot(run) {
+    ctl.dialQueue.push(run);
+    pumpDials();
+  }
+  // A request settled (stream finished, failed or was yielded): return the
+  // slot, then re-balance the whole host — peers waiting for their share
+  // dial, peers above theirs shrink.
+  function dialRelease() {
+    ctl.inflight = Math.max(0, (ctl.inflight || 0) - 1);
+    pumpDials();
+    dlPumpHost(job.host);
+  }
 
   function stopRequests() {
     for (const r of ctl.reqs) { try { r.abort(); } catch (err) { /* gone */ } }
@@ -4764,6 +4938,7 @@ function dlTurbo(entry, job, restored) {
     writeSidecar(true);
     closeFile();
     saveDownloadsNow(); // the Failed label lands in every renderer immediately
+    dlPumpHost(job.host); // this engine stopped holding sockets — peers take its share now
     startProbeHold();
   }
 
@@ -4779,6 +4954,7 @@ function dlTurbo(entry, job, restored) {
     entry.speed = 0;
     entry.resumable = true;
     saveDownloadsNow(); // the Failed flip is broadcast immediately, not debounced
+    dlPumpHost(job.host); // the engine is down — peers reclaim its host share
     // Automatic self-healing with a budget: a network drop (Wi-Fi blip,
     // tunnel reconnect, sleep/wake) resumes on its own before the entry
     // settles as Failed. Each resume cycle backs off exponentially — 2s,
@@ -4916,6 +5092,8 @@ function dlTurbo(entry, job, restored) {
         req = net.request({ url: job.url, method: 'GET', session: job.ses, useSessionCookies: true, redirect: 'follow' });
       } catch (err) { done(err); return; }
       ctl.reqs.add(req);
+      req.__dlSeg = seg; // the host-share governor aborts requests THROUGH their segment (see dialShrink)
+
       if (job.referrer) { try { req.setHeader('Referer', job.referrer); } catch (e) { /* cosmetic */ } }
       try {
         req.setHeader('Range', 'bytes=' + from + '-' + seg.end);
@@ -5168,6 +5346,7 @@ function dlTurbo(entry, job, restored) {
         (ctl.diag.ttfbMs != null ? ', first byte ' + ctl.diag.ttfbMs + ' ms' : ''));
       fs.unlink(sidecarPath, () => {});
       dlControllers.delete(entry.id);
+      dlHostLeave(job.host, ctl); // the engine's host share returns to the others immediately
       saveDownloadsNow(); // Completed lands in every renderer this instant
       // The durability half of the completion split (see above): flush the
       // finished file to disk in the background, off the UI's critical path.
@@ -5183,54 +5362,65 @@ function dlTurbo(entry, job, restored) {
   // Per-segment retry loop: transient failures (short reads, resets,
   // stalls) re-request from the segment's own offset with backoff; fatal
   // answers or an exhausted budget fail the whole download into the
-  // resume path above.
+  // resume path above. Every dial goes through the host-share gate
+  // (withDialSlot): a slot is taken for the length of one request and
+  // returned the moment it settles, so the engine never queues requests
+  // inside Chromium's per-host FIFO pool any deeper than its fair share —
+  // that queue depth was exactly what starved the second download.
   function runSeg(seg) {
     const span = segSpan(seg);
     const maxAttempts = Math.max(1, job.cfg.retries);
-    let attempt = 0;
+    seg.yielded = false;
     const myLoop = ++ctl.loopSeq;
     seg.loop = myLoop;
-    const next = () => {
-      // A loop whose token was taken away (engine relaunched after a
-      // resume, or its segment carved) dies silently — its range now
-      // belongs to another loop, and a second live stream on the same
-      // buffer would splice two responses together into corrupted bytes.
-      // The state check retires loops while the engine is down (interrupted
-      // by a failure or the network hold, paused by the user): the file
-      // handle is closed then, a retry here could only write into a closed
-      // file and poison the next launch.
-      if (seg.loop !== myLoop || ctl.cancelled || ctl.finishing || ctl.paused || entry.state === 'interrupted' || entry.state === 'paused') return;
+    const dead = () => seg.loop !== myLoop || ctl.cancelled || ctl.finishing || ctl.paused || entry.state === 'interrupted' || entry.state === 'paused';
+    // go(n): dial the segment's (n)th attempt. n=1 is the first request;
+    // every retry after a transient failure passes n+1 and burns one step
+    // of the per-segment budget, exactly like before.
+    const go = (n) => {
+      if (dead()) return;
       if (seg.received >= span) { segDone(); return; }
-      // Drop bytes that are still only in the scratch buffer: the retry
-      // re-requests from the flushed offset, and a fresh stream writing
-      // behind stale buffer content would misalign every position after
-      // it. Unflushed bytes are simply re-downloaded — at most one
-      // buffer's worth per failure.
-      if (seg.wn) seg.wn = 0;
-      attempt++;
-      if (attempt > 1) ctl.diag.retries++;
-      if (attempt > maxAttempts) {
+      if (n > maxAttempts) {
         failState('The download kept dropping after ' + maxAttempts + ' retries.');
         return;
       }
-      streamSeg(seg).then(() => {
-        if (seg.loop !== myLoop || ctl.paused || entry.state === 'interrupted' || entry.state === 'paused') return;
-        if (seg.received >= span) segDone();
-        else next();
-      }).catch((err) => {
-        if (seg.loop !== myLoop || ctl.cancelled || ctl.finishing || ctl.paused || entry.state === 'interrupted' || entry.state === 'paused') return;
-        if (ctl.writeErr) {
-          failState('Could not save the file: ' + (ctl.writeErr.message || 'write error'));
-          return;
-        }
-        if (err && err.message && /refused the download|changed on the server|different byte range/.test(err.message)) {
-          failState(err.message);
-          return;
-        }
-        setTimeout(next, Math.min(400 * attempt, 4000));
+      if (n > 1) ctl.diag.retries++;
+      withDialSlot(() => {
+        // The slot was granted — but the loop may have died or lost its
+        // token while it waited in the queue. Return the slot unused.
+        if (dead()) { dialRelease(); return; }
+        // Drop bytes that are still only in the scratch buffer: the retry
+        // re-requests from the flushed offset, and a fresh stream writing
+        // behind stale buffer content would misalign every position after
+        // it. Unflushed bytes are simply re-downloaded — at most one
+        // buffer's worth per failure.
+        if (seg.wn) seg.wn = 0;
+        streamSeg(seg).then(() => {
+          dialRelease();
+          if (seg.loop !== myLoop || ctl.paused || entry.state === 'interrupted' || entry.state === 'paused') return;
+          if (seg.received >= span) segDone();
+          else go(n + 1); // clean end short of the span: same budget burn as before
+        }).catch((err) => {
+          dialRelease();
+          if (seg.loop !== myLoop || ctl.cancelled || ctl.finishing || ctl.paused || entry.state === 'interrupted' || entry.state === 'paused') return;
+          // A governor yield (the host re-shared and this request was
+          // dropped to make room): re-dial immediately — no budget burn,
+          // no backoff, the abort was never the segment's fault.
+          if (seg.yielded) { seg.yielded = false; go(n); return; }
+          if (ctl.writeErr) {
+            failState('Could not save the file: ' + (ctl.writeErr.message || 'write error'));
+            return;
+          }
+          if (err && err.message && /refused the download|changed on the server|different byte range/.test(err.message)) {
+            failState(err.message);
+            return;
+          }
+          const wait = Math.min(400 * n, 4000);
+          setTimeout(() => go(n + 1), wait);
+        });
       });
     };
-    next();
+    go(1);
   }
 
   async function launch(fresh) {
@@ -5331,6 +5521,10 @@ function dlTurbo(entry, job, restored) {
         if (seg.received >= segSpan(seg)) continue;
         runSeg(seg);
       }
+      // This engine is live again (fresh start, resume, probe recovery) —
+      // re-balance the host NOW so peers shrink to their share while this
+      // one dials, instead of waiting for their next request to settle.
+      dlPumpHost(job.host);
     } catch (err) {
       failState('Could not write the file: ' + ((err && err.message) || 'unknown error'));
     }
@@ -5357,6 +5551,7 @@ function dlTurbo(entry, job, restored) {
     entry.resumable = false;
     entry.error = '';
     dlControllers.delete(entry.id);
+    dlHostLeave(job.host, ctl); // the engine's host share returns to the others immediately
     saveDownloadsNow(); // the row disappears everywhere immediately
   };
   ctl.resume = () => {
@@ -5412,6 +5607,7 @@ function dlTurbo(entry, job, restored) {
     writeSidecar(true);
     closeFile();
     saveDownloadsNow(); // the Paused flip is broadcast immediately
+    dlPumpHost(job.host); // the paused engine holds nothing — peers take its share
   };
 
   // ---- Network hold (plan §5.3): the offline flip parks a live engine
@@ -5436,6 +5632,7 @@ function dlTurbo(entry, job, restored) {
     writeSidecar(true);
     closeFile();
     saveDownloadsNow(); // the offline park is broadcast immediately
+    dlPumpHost(job.host); // the held engine holds nothing — peers take its share
   };
 
   launch(!restored);
@@ -5958,9 +6155,20 @@ function setupDownloadsFor(ses, priv) {
     // whether the take-over restores or restarts.
     const probeT0 = Date.now();
     let probeMs = null;
+    // The probe-priority window: while THIS download's probe is unanswered,
+    // every turbo engine already streaming from the same host gives up one
+    // socket (shareCap drops by one and dlShrink drops a live request), so
+    // the probe dials within a round trip instead of sitting behind whole
+    // segment ranges in the pool's FIFO — the other half of the "the second
+    // download makes zero progress" report.
+    const probeHost = dlHostOf(entry.url);
+    dlProbePending.set(probeHost, Date.now() + 12000);
+    dlPumpHost(probeHost);
     const probeDeadline = setTimeout(settleNative, 9500);
     dlProbe(ses, entry.url, initiatorUrl).then((probe) => {
       clearTimeout(probeDeadline);
+      dlProbePending.delete(probeHost);
+      dlPumpHost(probeHost); // window closed — engines on this host re-expand
       probeMs = Date.now() - probeT0;
       if (entry.diag) entry.diag.probeMs = probeMs;
       const cfg3 = dlCfg();

@@ -4293,7 +4293,14 @@ function downloadsPage() {
       return parts.join(' \\u00b7 ');
     }
     function row(d) {
-      var pct = d.total > 0 ? Math.min(100, Math.round((d.received / d.total) * 100)) : 0;
+      // Honest percent: FLOOR, never round, with one decimal inside the last
+      // percent. Rounding showed "100%" while the tail was still streaming
+      // (99.5%+ displayed as finished), which read as a frozen download —
+      // the "stuck at a hundred percent" report — and hid the real remaining
+      // bytes. The decimals keep the last percent visibly moving.
+      var pctRaw = d.total > 0 ? (d.received / d.total) * 100 : 0;
+      var pct = Math.min(100, pctRaw);
+      var pctTxt = pct >= 99 ? (Math.floor(pct * 10) / 10).toFixed(1) : String(Math.floor(pct));
       var size = d.total > 0 ? (fmt(d.received) + ' of ' + fmt(d.total)) : fmt(d.received);
       var id = escapeHtml(d.id);
       var err = (d.state === 'interrupted' && d.error) ? '<div class="dl-errline">' + escapeHtml(d.error) + '</div>' : '';
@@ -4324,7 +4331,7 @@ function downloadsPage() {
         status = 'Failed';
         line = size;
       } else {
-        status = pct + '%' + (d.speed > 0 ? ' · ' + fmt(d.speed) + '/s' : '') +
+        status = pctTxt + '%' + (d.speed > 0 ? ' · ' + fmt(d.speed) + '/s' : '') +
           (d.connections > 1 ? ' · ' + d.connections + ' connections' : (d.connections === 1 ? ' · 1 connection' : ''));
         var eta = (d.speed > 0 && d.total > 0) ? ' — ' + etaTxt((d.total - d.received) / d.speed) : '';
         line = size + eta;
@@ -4397,7 +4404,10 @@ function downloadsPage() {
     function refresh() {
       window.internalAPI.getDownloads().then(function (list) {
         render(list);
-        var anyActive = list.some(function (d) { return d.state === 'progressing'; });
+        // 'finishing' rows keep the poll alive too: the finalization flip is
+        // broadcast immediately, but the poll is the belt-and-braces path —
+        // a row must never sit at "Finishing…" on a stale page.
+        var anyActive = list.some(function (d) { return d.state === 'progressing' || d.state === 'finishing'; });
         if (anyActive && !timer) timer = setInterval(refresh, 500);
         if (!anyActive && timer) { clearInterval(timer); timer = null; }
       });

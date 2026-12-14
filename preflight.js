@@ -330,6 +330,35 @@ check(indexSrc.includes('data-stopid'), 'tray: running rows carry Stop');
 check(indexSrc.includes('DL_ACT_SVG.stopSquare'), 'tray: stop icon distinct from cancel');
 check(preloadSrc.includes('pauseDownload'), 'preload: pauseDownload bridged for the tray Stop');
 
+// ---- This round: fair host-share dial governor + honest percent tail -----
+section('This round  host-share dial governor + honest percent tail');
+// The governor: fair per-host connection sharing + probe priority
+check(/const dlHostEngines = new Map\(\)/.test(mainSrc), 'governor: per-host engine registry present');
+check(/const dlProbePending = new Map\(\)/.test(mainSrc), 'governor: probe-priority window registry present');
+check(/function dlPumpHost\(/.test(mainSrc), 'governor: host re-balance (dlPumpHost) present');
+check(/function dlPeersOn\(/.test(mainSrc), 'governor: live-peer count (dlPeersOn) present');
+check(/function dlHostRegister\(/.test(mainSrc) && /function dlHostLeave\(/.test(mainSrc), 'governor: engine register/leave lifecycle present');
+check(/function shareCap\(\)/.test(mainSrc), 'governor: per-engine fair share (shareCap) present');
+check(/function withDialSlot\(/.test(mainSrc) && /function dialRelease\(\)/.test(mainSrc), 'governor: dial slot gate (withDialSlot/dialRelease) present');
+check(/function dialShrink\(/.test(mainSrc), 'governor: surplus-request shrink (dialShrink) present');
+check(/req\.__dlSeg = seg;/.test(mainSrc), 'governor: requests tagged with their segment for the shrink');
+check(/if \(seg\.yielded\) \{ seg\.yielded = false; go\(n\); return; \}/.test(mainSrc), 'governor: yielded requests re-dial without burning the retry budget');
+check(/Math\.ceil\(cap \/ 2\)/.test(mainSrc), 'governor: probe pending on a host halves the established share');
+check(/dlProbePending\.set\(probeHost/.test(mainSrc) && /dlProbePending\.delete\(probeHost\)/.test(mainSrc), 'governor: probe window opened and closed around the will-download probe');
+check(/dlHostLeave\(job\.host, ctl\);/.test(mainSrc), 'governor: completed/cancelled engines release their host share');
+// The Bromite-patch honesty note on the socket switch
+check(/Bromite\/ungoogled-chromium patch/.test(mainSrc), 'governor: max-connections-per-host documented as best-effort (not upstream)');
+// Honest percent: floor + decimals, no rounding left on the download rows
+check(/Math\.floor\(pct \* 10\) \/ 10\)\.toFixed\(1\)/.test(pages ? pages.downloadsPage() : ''), 'downloads page: percent floors with one decimal inside the last percent');
+check(!/Math\.round\(\(d\.received \/ d\.total\) \* 100\)/.test(pages ? pages.downloadsPage() : ''), 'downloads page: no rounded percent left on download rows');
+check(/Math\.floor\(pct \* 10\) \/ 10\)\.toFixed\(1\)/.test(indexSrc), 'tray: percent floors with one decimal inside the last percent');
+check(!/Math\.round\(\(d\.received \/ d\.total\) \* 100\)/.test(indexSrc), 'tray: no rounded percent left on download rows');
+// Poll + badge cover the finishing state
+check(/d\.state === 'progressing' \|\| d\.state === 'finishing'/.test(pages ? pages.downloadsPage() : ''), 'downloads page: the 500 ms poll keeps running through Finishing…');
+check(/d\.state === 'progressing' \|\| d\.state === 'finishing'/.test(indexSrc), 'tray: badge counts finishing rows');
+// Endgame: the carve floor opens the tail to more connections
+check(/const DL_CARVE_MIN = 512 \* 1024;/.test(mainSrc), 'engine: endgame carve floor is 512 KB (the tail parallelizes further)');
+
 // ---- docs presence (README / CHANGELOG / CHECKLIST) ----------------------
 section('Docs  README + CHANGELOG + CHECKLIST present');
 for (const f of ['README.md', 'CHANGELOG.md', 'CHECKLIST.md']) {

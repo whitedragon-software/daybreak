@@ -1722,7 +1722,13 @@ downloads can never break. Stability rides on top of speed:
   watchdog's whole silence window), and every state flip — Finishing,
   Completed, Failed, Paused, held for the network — broadcasts to every
   window IMMEDIATELY instead of riding the debounced store write, so the
-  gap from 100% to Done is the file close, not a silence.
+  gap from 100% to Done is the file close, not a silence. The percent
+  itself is honest too: it is FLOORED, with one decimal inside the last
+  percent (a 99.4% tail used to round UP to a frozen-looking "100%" while
+  the final megabytes still crawled), and the endgame carve floor dropped
+  from 2 MB to 512 KB so the last pieces split and download on up to the
+  full connection budget instead of one throttled socket crawling the tail
+  alone.
 - **Failed shows fast when the internet dies** — the OS connectivity flag
   can stay "online" while the actual route is dead (router up, WAN down,
   a captive portal, a VPN tunnel that dropped inside a still-connected
@@ -1763,11 +1769,24 @@ controls without touching any of the correctness machinery above:
   the retry budget, resuming from the exact offsets the instant one probe
   gets a real answer. That is what shrank the "it reconnected, but I
   waited up to a minute for it to continue" gap down to about a second.
-- **The whole connection budget can actually dial** — Chromium's per-host
-  socket ceiling is raised to 32, so on HTTP/1.1 servers that throttle
-  each TCP stream the engine's parallel connections no longer queue
-  ten-deep behind the stock 6-socket pool; that idle queue was the real
-  speed cap on those hosts.
+- **Concurrent downloads share the host fairly (the host-share dial
+  governor)** — Chromium's stock HTTP/1.1 pool allows only 6 sockets per
+  host (the `max-connections-per-host` switch Daybreak sets is a
+  Bromite/ungoogled-chromium patch that stock builds silently ignore), and
+  the engine's whole connection budget used to queue INSIDE that pool,
+  served FIFO: a second download from the same host — its probe, its first
+  segments, even its native fallback — waited behind the first download's
+  entire queued pile and sat at 0% until the first one fully drained. The
+  engine now dials every ranged request through a per-engine slot gate
+  sized to its fair share (connections ÷ live engines on that host — a
+  download alone keeps the full budget and behaves exactly as before);
+  when a newcomer appears, the established engines shrink by dropping
+  their NEWEST — queued — requests first (live sockets keep streaming,
+  dropped requests re-dial from their own offsets with no retry-budget
+  burn and no backoff); and while a probe is pending on a host, every
+  engine there halves its share so the probe dials within a round trip.
+  Two downloads of one site now progress side by side instead of one
+  starving the other.
 - **Per-download diagnostics** — each row shows a dim line with the time
   to first byte, the probe duration, live/peak/average socket count,
   retries, stalls, dynamic splits and the slowest segment; the main
