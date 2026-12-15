@@ -4157,6 +4157,16 @@ function downloadsPage() {
         <h2>Downloads</h2>
         <div class="p-actions"><button class="secondary danger-text" id="clearBtn">Clear list</button></div>
       </div>
+      <div id="dlVerifyStrip" style="display:none;padding:10px 14px;border-bottom:1px solid var(--border);background:var(--panel)">
+        <div style="font-size:12.5px;font-weight:600;margin-bottom:2px" id="dlVerifyName"></div>
+        <div style="font-size:11.5px;color:var(--text-dim);margin-bottom:6px">Paste the digest the publisher published — "sha-256=9f86d0…", "SHA1: …" or just the hash. MD5, SHA-1, SHA-256 and SHA-512 are supported and the algorithm is recognized automatically.</div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input id="dlVerifyInput" type="text" spellcheck="false" placeholder="e.g. 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" style="flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--text);background:var(--card);border:1px solid var(--border);border-radius:8px;padding:6px 9px;outline:none">
+          <button class="secondary" id="dlVerifyGo">Check</button>
+          <button class="secondary" id="dlVerifyClose">Close</button>
+        </div>
+        <div class="dl-errline" id="dlVerifyErr" style="display:none"></div>
+      </div>
       <div id="list"><div class="empty">Loading…</div></div>
     </section>
     <div class="empty pn-hide" id="pnNoResults">No matching downloads</div>
@@ -4244,6 +4254,38 @@ function downloadsPage() {
       </div>
       <div class="p-row">
         <div class="p-main">
+          <div class="p-title">Max parallel downloads</div>
+          <div class="p-sub">How many downloads run at the same time — further downloads wait in the queue and start the moment a slot frees. "Start now" on a queued download jumps the queue</div>
+        </div>
+        <div class="p-ctl">
+          <select id="dlMaxPar" aria-label="Max parallel downloads">
+            <option value="0">Unlimited</option>
+            <option value="1">1 at a time</option>
+            <option value="2">2 at a time</option>
+            <option value="3">3 at a time</option>
+            <option value="5">5 at a time</option>
+            <option value="8">8 at a time</option>
+          </select>
+        </div>
+      </div>
+      <div class="p-row" data-turbo-dep>
+        <div class="p-main">
+          <div class="p-title">Total bandwidth limit</div>
+          <div class="p-sub">A cap for ALL running downloads combined, shared fairly between them and rebalanced as downloads start and finish — leave it unlimited for full speed. Applies to Turbo downloads</div>
+        </div>
+        <div class="p-ctl">
+          <select id="dlGlobalCap" aria-label="Total bandwidth limit">
+            <option value="0">Unlimited</option>
+            <option value="1024">1 MB/s</option>
+            <option value="5120">5 MB/s</option>
+            <option value="10240">10 MB/s</option>
+            <option value="51200">50 MB/s</option>
+            <option value="102400">100 MB/s</option>
+          </select>
+        </div>
+      </div>
+      <div class="p-row">
+        <div class="p-main">
           <div class="p-title">Location</div>
           <div class="p-sub" id="dlFolderPath">Each download is saved here automatically — no save dialog, duplicate names get " (1)" appended</div>
         </div>
@@ -4305,6 +4347,24 @@ function downloadsPage() {
       var id = escapeHtml(d.id);
       var err = (d.state === 'interrupted' && d.error) ? '<div class="dl-errline">' + escapeHtml(d.error) + '</div>' : '';
       var diag = diagTxt(d);
+      // Enterprise integrity (the aria2 --checksum / FDM verify feature):
+      // the recorded checksum verdict, if the user verified this file.
+      var cks = '';
+      var cksColor = 'var(--text-dim)';
+      if (d.checksum) {
+        if (d.checksum.verifying) {
+          cks = 'Verifying ' + String(d.checksum.algo || '').toUpperCase() + '\u2026';
+        } else if (d.checksum.error) {
+          cks = 'Checksum could not be computed: ' + d.checksum.error;
+          cksColor = 'var(--danger)';
+        } else if (d.checksum.ok) {
+          cks = 'Checksum verified \u2014 ' + String(d.checksum.algo || '').toUpperCase() + ' matches the digest you gave';
+          cksColor = 'var(--accent)';
+        } else {
+          cks = 'CHECKSUM MISMATCH \u2014 the file does not match the ' + String(d.checksum.algo || '').toUpperCase() + ' digest you gave (do not trust this copy)';
+          cksColor = 'var(--danger)';
+        }
+      }
       var bar = '';
       var status;
       var line;
@@ -4327,6 +4387,13 @@ function downloadsPage() {
         status = 'Stopped';
         line = size;
         bar = '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div>';
+      } else if (d.state === 'queued') {
+        // The enterprise download queue (aria2 --max-concurrent-downloads):
+        // every slot taken — this row waits and starts the moment one
+        // frees. "Start now" jumps the queue on purpose.
+        status = 'Queued';
+        line = (size ? size + ' \u2014 ' : '') + 'waiting for a free download slot';
+        bar = '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div>';
       } else if (d.state === 'interrupted') {
         status = 'Failed';
         line = size;
@@ -4341,7 +4408,8 @@ function downloadsPage() {
       if (d.state === 'completed') {
         actions = '<button class="icon-btn" data-open="' + id + '">Open</button>' +
           '<button class="icon-btn" data-inapp="' + id + '">Open in Daybreak</button>' +
-          '<button class="icon-btn" data-show="' + id + '">Show in folder</button>';
+          '<button class="icon-btn" data-show="' + id + '">Show in folder</button>' +
+          '<button class="icon-btn" data-verify="' + id + '" title="Check the file against a published MD5 / SHA-1 / SHA-256 / SHA-512 digest">Verify</button>';
       } else if (d.state === 'progressing') {
         // Stop keeps bytes, Cancel deletes them — the copy makes the
         // difference explicit. Stop is the button the user asked for:
@@ -4353,6 +4421,9 @@ function downloadsPage() {
         actions = (d.resumable ? '<button class="icon-btn" data-resume="' + id + '" title="Continue from where it stopped">Resume</button>' : '') +
           (d.url ? '<button class="icon-btn" data-retry="' + id + '" title="Throw the partial away and start over">Retry from start</button>' : '') +
           '<button class="icon-btn" data-cancel="' + id + '" title="Cancel the download and delete the partial file">Cancel</button>';
+      } else if (d.state === 'queued') {
+        actions = '<button class="icon-btn" data-resume="' + id + '" title="Start it now — it jumps the queue">Start now</button>' +
+          '<button class="icon-btn" data-cancel="' + id + '" title="Remove it from the queue">Cancel</button>';
       } else if (d.state === 'interrupted' && d.resumable) {
         // Failed rows carry BOTH recovery buttons: Continue picks up from
         // the bytes already on disk (the normal path — an interrupted
@@ -4367,10 +4438,13 @@ function downloadsPage() {
       // download URL) — page-controlled, so escaped.
       return '<div class="p-row" data-filter><div class="p-main"><div class="p-title">' + escapeHtml(d.filename) + '</div><div class="p-sub">' + escapeHtml(d.url) + '</div>' +
         (line ? '<div style="font-size:11px;color:var(--text-dim);margin-top:2px">' + line + '</div>' : '') +
-        err + (diag ? '<div class="dl-diagline">' + escapeHtml(diag) + '</div>' : '') + bar +
+        err + (diag ? '<div class="dl-diagline">' + escapeHtml(diag) + '</div>' : '') +
+        (cks ? '<div style="font-size:10.5px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:' + cksColor + '">' + escapeHtml(cks) + '</div>' : '') + bar +
         '</div><span class="p-meta">' + status + '</span>' + actions + '</div>';
     }
+    var lastList = [];
     function render(list) {
+      lastList = list || [];
       var el = document.getElementById('list');
       if (!list.length) {
         el.innerHTML = '<div class="empty">No downloads yet</div>';
@@ -4397,9 +4471,56 @@ function downloadsPage() {
         el.querySelectorAll('[data-retry]').forEach(function (b) {
           b.addEventListener('click', function () { window.internalAPI.retryDownload(b.getAttribute('data-retry')); });
         });
+        el.querySelectorAll('[data-verify]').forEach(function (b) {
+          b.addEventListener('click', function () { openVerify(b.getAttribute('data-verify')); });
+        });
       }
       panelFilter();
     }
+    // ---- the verify strip (enterprise integrity, the FDM verify action) ----
+    // Lives OUTSIDE #list on purpose: the list re-renders on every store
+    // sync, and a form inside it would be destroyed mid-typing. The strip
+    // fills with the file's name, the digest goes to the main process, and
+    // the verdict lands on the entry (rendered under the row) when the
+    // streaming hash finishes.
+    var verifyId = '';
+    function openVerify(id) {
+      var d = lastList.find(function (x) { return x.id === id; });
+      if (!d) return;
+      verifyId = id;
+      document.getElementById('dlVerifyName').textContent = 'Verify ' + d.filename;
+      var errEl = document.getElementById('dlVerifyErr');
+      errEl.style.display = 'none';
+      var inp = document.getElementById('dlVerifyInput');
+      inp.value = (d.checksum && d.checksum.expected) || '';
+      document.getElementById('dlVerifyStrip').style.display = 'block';
+      inp.focus();
+    }
+    function closeVerify() {
+      verifyId = '';
+      document.getElementById('dlVerifyStrip').style.display = 'none';
+      document.getElementById('dlVerifyErr').style.display = 'none';
+      document.getElementById('dlVerifyInput').value = '';
+    }
+    function runVerify() {
+      var inp = document.getElementById('dlVerifyInput');
+      var errEl = document.getElementById('dlVerifyErr');
+      errEl.style.display = 'none';
+      if (!verifyId) return;
+      window.internalAPI.verifyDownload(verifyId, inp.value).then(function (res) {
+        if (res && res.ok) { closeVerify(); refresh(); }
+        else {
+          errEl.textContent = (res && res.error) || 'The digest could not be checked.';
+          errEl.style.display = 'block';
+        }
+      });
+    }
+    document.getElementById('dlVerifyGo').addEventListener('click', runVerify);
+    document.getElementById('dlVerifyClose').addEventListener('click', closeVerify);
+    document.getElementById('dlVerifyInput').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') runVerify();
+      if (e.key === 'Escape') closeVerify();
+    });
     var timer = null;
     function refresh() {
       window.internalAPI.getDownloads().then(function (list) {
@@ -4434,6 +4555,7 @@ function downloadsPage() {
       var retryEl = document.getElementById('dlRetry');
       var capEl = document.getElementById('dlCap');
       var rampEl = document.getElementById('dlRamp');
+      var gcapEl = document.getElementById('dlGlobalCap');
       var pick = function (el, v) {
         if (!el || !el.options) return;
         for (var i = 0; i < el.options.length; i++) {
@@ -4444,8 +4566,11 @@ function downloadsPage() {
       pick(splitEl, s.downloadSplitThreshold || 1);
       pick(retryEl, s.downloadRetries || 8);
       pick(capEl, s.downloadSpeedCap || 0);
+      pick(gcapEl, s.downloadGlobalCapKBps || 0);
+      var maxParEl = document.getElementById('dlMaxPar');
+      pick(maxParEl, s.downloadMaxParallel || 0);
       if (rampEl) rampEl.checked = s.downloadRampUp === true;
-      [connEl, splitEl, retryEl, capEl, rampEl].forEach(function (el) { if (el) el.disabled = !accel; });
+      [connEl, splitEl, retryEl, capEl, rampEl, gcapEl].forEach(function (el) { if (el) el.disabled = !accel; });
       document.querySelectorAll('[data-turbo-dep]').forEach(function (r) { r.classList.toggle('dl-off', !accel); });
     }
     function save(patch) {
@@ -4470,6 +4595,12 @@ function downloadsPage() {
     });
     document.getElementById('dlCap').addEventListener('change', function () {
       save({ downloadSpeedCap: parseInt(this.value, 10) || 0 });
+    });
+    document.getElementById('dlMaxPar').addEventListener('change', function () {
+      save({ downloadMaxParallel: parseInt(this.value, 10) || 0 });
+    });
+    document.getElementById('dlGlobalCap').addEventListener('change', function () {
+      save({ downloadGlobalCapKBps: parseInt(this.value, 10) || 0 });
     });
     var folderEl = document.getElementById('dlFolderPath');
     function paintFolder(res) {

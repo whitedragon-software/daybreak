@@ -2,7 +2,7 @@ const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Men
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
-const { randomUUID, createHmac, randomInt } = require('crypto');
+const { randomUUID, createHmac, createHash, randomInt } = require('crypto');
 const pages = require('./pages.js');
 
 // ---- main-process crash guard -------------------------------------------------
@@ -605,6 +605,21 @@ for (const d of downloads) {
     d.error = d.error || 'Daybreak closed while this download was running.';
     d.resumable = !!d.savePath;
   }
+  // A row left QUEUED by the last session has no queue controller anymore —
+  // a queued row parked forever would be worse than an honest Failed row
+  // with a working Resume button. The bytes it held (a paused item's first
+  // kilobytes) survive as the partial; Resume re-requests and re-queues it.
+  if (d && d.state === 'queued') {
+    d.state = 'interrupted';
+    d.speed = 0;
+    d.error = d.error || 'Daybreak closed while this download was waiting in the queue.';
+    d.resumable = !!d.savePath || /^https?:\/\//i.test(d.url || '');
+  }
+  // A checksum verification interrupted by the last session left its
+  // "verifying" marker on the entry — the hash process is gone, so the
+  // marker must clear or the row would read "Verifying…" forever. The
+  // verdict of a verify that FINISHED is kept, of course.
+  if (d && d.checksum && d.checksum.verifying) d.checksum.verifying = false;
 }
 // Memory Saver now defaults ON: an idle background tab holds a whole
 // renderer process (~100 MB baseline each) hostage for as long as the tab
@@ -631,7 +646,14 @@ let settings = Object.assign(
   // downloadRetries is the auto-retry budget per connection / per download;
   // downloadSpeedCap (KB/s, 0 = unlimited) throttles all of one download's
   // connections together.
-  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 0, frozenTabCap: 0, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [], downloadAccelerator: true, downloadConnections: 16, downloadSplitThreshold: 1, downloadRetries: 8, downloadSpeedCap: 0, downloadRampUp: false },
+  // The enterprise-grade additions (grounded in aria2 / IDM / FDM /
+  // AB Download Manager practice): downloadMaxParallel is the download
+  // QUEUE — how many downloads run at once, beyond that new ones wait
+  // queued and start when a slot frees (aria2 --max-concurrent-downloads,
+  // 0 = unlimited); downloadGlobalCapKBps is the TOTAL bandwidth cap shared
+  // fairly across every running download (aria2 --max-overall-download-
+  // limit, the IDM Speed Limiter, 0 = unlimited).
+  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 0, frozenTabCap: 0, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [], downloadAccelerator: true, downloadConnections: 16, downloadSplitThreshold: 1, downloadRetries: 8, downloadSpeedCap: 0, downloadRampUp: false, downloadMaxParallel: 0, downloadGlobalCapKBps: 0 },
   loadJSON('settings.json', {})
 );
 
@@ -654,6 +676,10 @@ function saveDownloads() {
   // of a private window.
   saveJSONDebounced('downloads.json', () => downloads.filter((d) => !d.priv));
   broadcastStoreDebounced('downloads');
+  // The queue pump rides every save (every state change flows through one
+  // of these two helpers): a slot freed by a completion, a failure, a
+  // pause or a cancel promotes the next queued download within a tick.
+  dlQueuePump();
 }
 // The state-flip twin of saveDownloads(): progress ticks debounce fine, but
 // the moments that CHANGE what a row says — finishing, completed, failed,
@@ -664,6 +690,7 @@ function saveDownloads() {
 function saveDownloadsNow() {
   saveJSON('downloads.json', () => downloads.filter((d) => !d.priv));
   broadcastStore('downloads');
+  dlQueuePump();
 }
 function saveSettings() {
   saveJSON('settings.json', settings);
@@ -4367,6 +4394,33 @@ function downloadFolderFor(url) {
 //   * connection ramp-up — an experimental, default-off pacing that opens
 //     half the budget and climbs only while aggregate throughput climbs
 //     (§5.5).
+//
+// The enterprise-grade layer (this build, grounded in the open-source
+// download managers — aria2, Free Download Manager, IDM, AB Download
+// Manager) adds on top of all of it, without touching a single line of the
+// correctness machinery above:
+//   * a download QUEUE — downloadMaxParallel caps how many downloads run
+//     at once; the rest park as "queued" and the pump promotes them FIFO
+//     as slots free (aria2 --max-concurrent-downloads, the IDM/FDM/ABDM
+//     queues). A queued download's probe decision is held and applied at
+//     promotion, so it starts instantly with no second round trip;
+//   * a TOTAL bandwidth cap — downloadGlobalCapKBps limits all running
+//     downloads combined, split fairly between them and rebalanced every
+//     250 ms as downloads start and finish (aria2 --max-overall-download-
+//     limit, the IDM Speed Limiter);
+//   * checksum verification — paste a published MD5 / SHA-1 / SHA-256 /
+//     SHA-512 digest on any completed download and the engine streams the
+//     file through it and records the verdict (aria2 --checksum, the FDM
+//     verify action);
+//   * a min-free-space guard — a download onto a disk that cannot hold it
+//     fails at START with the reason instead of dying mid-stream (aria2's
+//     free-space check);
+//   * file pre-allocation — the file occupies its full size from the first
+//     byte: no fragmentation from N parallel writers, a full disk surfaces
+//     immediately (aria2 --file-allocation=trunc);
+//   * congestion-aware retries — 429/502/503/504 are transient, retried
+//     from the segment's own offset with the server's Retry-After hint
+//     honored (capped), while real refusals (401/403/404…) stay fatal.
 
 const fsp = fs.promises;
 const DL_FLUSH_BYTES = 256 * 1024;   // buffered bytes before one positional write
@@ -4410,10 +4464,131 @@ function dlCfg() {
     splitMB: clamp(settings.downloadSplitThreshold, 1, 512, 1),
     retries: clamp(settings.downloadRetries, 1, 30, 8),
     capKBps: clamp(settings.downloadSpeedCap, 0, 1048576, 0),
+    // Enterprise-grade (the aria2/IDM pair): how many downloads may run at
+    // once (0 = unlimited; beyond the cap new downloads wait queued) and
+    // the TOTAL bandwidth cap shared across every running download
+    // (KB/s, 0 = unlimited). Both are read live everywhere, so a settings
+    // change applies from the next download/queue event without a restart.
+    maxParallel: clamp(settings.downloadMaxParallel, 0, 20, 0),
+    globalCapKBps: clamp(settings.downloadGlobalCapKBps, 0, 1048576, 0),
     // Connection ramp-up (plan §5.5, experiment): default OFF — see the
     // settings normalization above.
     ramp: settings.downloadRampUp === true
   };
+}
+
+// ---- Enterprise-grade download management (grounded in aria2 / IDM / FDM /
+// AB Download Manager practice) -------------------------------------------
+//
+// Three small helpers below power the three enterprise features:
+//
+//   * dlActiveDownloadCount() — how many downloads are RUNNING right now
+//     (progressing or finishing, either engine). The queue's slot counter
+//     and the global bandwidth cap's divisor both read this.
+//   * dlQueuePump() — the queue pump. While downloadMaxParallel is set and
+//     the active count is below it, parked "queued" entries are promoted in
+//     their download's start order (the list is append-ordered, so this is
+//     FIFO). The pump is called from the two downloads save helpers — the
+//     choke point every state change flows through — so a slot freed by a
+//     completion, a failure, a pause or a cancel promotes the next waiter
+//     within the same tick, and the pump's own promotions (which save too)
+//     are guarded against re-entering.
+//   * dlEffectiveCapKBps() — the per-download throttle a turbo engine
+//     should honor this instant: the user's own per-download cap, OR a fair
+//     slice of the global cap when that is tighter (global ÷ running
+//     downloads; an empty slot's share flows back to the rest). The engines
+//     re-read this in their token refill every 250 ms, so the split
+//     rebalances itself as downloads start and finish — no relaunch needed.
+//
+function dlActiveDownloadCount(excludeId) {
+  let n = 0;
+  for (const d of downloads) {
+    if (d && d.id !== excludeId && (d.state === 'progressing' || d.state === 'finishing')) n++;
+  }
+  return n;
+}
+
+let dlPumpBusy = false;
+function dlQueuePump() {
+  if (dlPumpBusy) return;
+  const limit = dlCfg().maxParallel;
+  if (!(limit > 0)) return;
+  dlPumpBusy = true;
+  try {
+    if (dlActiveDownloadCount() >= limit) return; // every slot taken — nothing to promote
+    for (const d of downloads) {
+      if (d.state !== 'queued') continue;
+      const ctl = dlControllers.get(d.id);
+      if (!ctl || !ctl.queued) {
+        // A queued row whose controller is gone (a stale entry from a
+        // restart that slipped past the startup normalization) must not
+        // block the queue forever — park it honestly instead.
+        d.state = 'interrupted';
+        d.speed = 0;
+        d.error = d.error || 'This download lost its queue slot.';
+        d.resumable = !!d.savePath || /^https?:\/\//i.test(d.url || '');
+        saveDownloadsNow();
+        continue;
+      }
+      // ONE promotion per pump pass, deferred to the next tick: the
+      // promotion itself flips states through its own save (which pumps
+      // again), so the slot count is re-checked between promotions and
+      // several slots freeing together hand out one slot each in order.
+      // The deferral also guarantees the promotion runs AFTER the
+      // will-download closure that built the queue controller has fully
+      // initialized (its takeOver/settleNative/decide constants included).
+      setImmediate(() => {
+        try { if (d.state === 'queued') ctl.resume(); } catch (err) { /* the next pump tries again */ }
+      });
+      return;
+    }
+  } finally {
+    dlPumpBusy = false;
+  }
+}
+
+function dlEffectiveCapKBps() {
+  const cfg = dlCfg();
+  if (!(cfg.globalCapKBps > 0)) return cfg.capKBps;
+  const running = Math.max(1, dlActiveDownloadCount());
+  // The global budget split evenly; sub-KB/s precision is noise, so keep
+  // integers (a 1 KB/s floor keeps the token bucket honest at absurd
+  // download counts without ever EXCEEDING the global cap by a
+  // meaningful amount).
+  const share = Math.max(1, Math.floor(cfg.globalCapKBps / running));
+  return cfg.capKBps > 0 ? Math.min(cfg.capKBps, share) : share;
+}
+
+// The min-free-space guard (aria2 refuses to start a download onto a disk
+// that cannot hold it; so do the desktop download managers). Returns true
+// whenever the answer cannot be TRUSTED — a platform without fs.statfs, a
+// statfs failure, a path on another mount — so the guard can never block a
+// download it does not understand. `needBytes` is compared against the
+// space available to an unprivileged user (bavail), which is the number
+// that matters for a browser writing into the user's own folders.
+async function dlDiskFreeOk(dir, needBytes) {
+  try {
+    if (typeof fsp.statfs !== 'function') return true; // platform without statfs — never guess
+    const st = await fsp.statfs(path.dirname(dir));
+    const free = Number(st.bsize) * Number(st.bavail);
+    if (!Number.isFinite(free)) return true;
+    return free >= needBytes;
+  } catch (err) {
+    return true; // cannot know — the write path's own ENOSPC still reports honestly
+  }
+}
+
+// File pre-allocation, the aria2 --file-allocation=trunc behavior: the file
+// occupies its full size BEFORE the first byte is written. ftruncate extends
+// with a hole (near-instant on every real filesystem), which (a) kills the
+// fragmentation that N parallel positional writers would otherwise cause,
+// (b) surfaces a full disk at START rather than mid-file, and (c) makes the
+// file size in the file manager honest from the first second (the desktop
+// download managers all do this). The received counters — not the file
+// size — stay the truth of what is valid, so the hole is never mistaken for
+// progress anywhere in the engine.
+async function dlPreallocate(fh, total) {
+  try { if (total > 0) await fh.truncate(total); } catch (err) { /* the writes still work */ }
 }
 
 // ---- The host-share dial governor (fair per-host connection sharing) ----
@@ -4971,7 +5146,13 @@ function dlTurbo(entry, job, restored) {
     // A network hold (the offline flip parked this engine on purpose) owns
     // the recovery: no budget burn, no backoff timer — the connectivity
     // watcher resumes the engine the moment the network is back (§5.3).
-    if (!ctl.resumeTimer && !ctl.netHeld) {
+    // A full disk does not heal on its own — running the auto-resume ladder
+    // against it would retry every couple of seconds and fail the same way
+    // (the min-free-space guard refuses each relaunch). Settle the row as
+    // Failed NOW with the reason; the user frees space and presses
+    // Continue or Retry.
+    const diskFatal = /not enough disk space/i.test(String(msg || ''));
+    if (!ctl.resumeTimer && !ctl.netHeld && !diskFatal) {
       // Probe-hold (§5.3 follow-up): the OS flip said "online", the engine
       // resumed, and it fell straight over again — the classic Wi-Fi that
       // reassociated before its gateway was ready. Blind resumes here burn
@@ -5128,6 +5309,22 @@ function dlTurbo(entry, job, restored) {
         if (seg.loop !== myLoop) { done(new Error('Segment was restarted.')); return; }
         const st = im.statusCode || 0;
         if (st !== 206) {
+          // Congestion answers are TRANSIENT, not fatal: 429 (rate limit)
+          // and the 5xx gateway family (502/503/504) describe a busy
+          // server or an overloaded middlebox, not a dead URL. aria2
+          // treats 503 the same way and honors the Retry-After hint when
+          // the server sends one; the desktop download managers retry
+          // these answers from the segment's own offset. The segment's
+          // retry loop re-requests with backoff inside the existing
+          // budget (the hint steers that backoff below, capped at 60 s so
+          // a hostile header cannot park a download forever). Every other
+          // 4xx+ answer stays fatal.
+          if (st === 429 || st === 502 || st === 503 || st === 504) {
+            const ra = parseInt(String((im.headers || {})['retry-after'] || ''), 10);
+            seg.retryAfterMs = (Number.isFinite(ra) && ra > 0) ? Math.min(ra * 1000, 60000) : 0;
+            done(new Error('The server is busy (HTTP ' + st + ') — the segment retries with backoff.'));
+            return;
+          }
           const e = st >= 400
             ? new Error('The server refused the download (HTTP ' + st + ').')
             : new Error('The file changed on the server during the download.');
@@ -5415,7 +5612,16 @@ function dlTurbo(entry, job, restored) {
             failState(err.message);
             return;
           }
-          const wait = Math.min(400 * n, 4000);
+          // Backoff: a Retry-After hint from a congestion answer (429 /
+          // 502 / 503 / 504) steers the wait when it is longer than the
+          // ladder step — the server asked for time, give it time (capped
+          // at 60 s by the capture side). Without a hint the familiar
+          // per-attempt ladder applies.
+          const hintMs = seg.retryAfterMs || 0;
+          seg.retryAfterMs = 0;
+          const wait = hintMs > 0
+            ? Math.min(Math.max(400 * n, hintMs), 60000)
+            : Math.min(400 * n, 4000);
           setTimeout(() => go(n + 1), wait);
         });
       });
@@ -5428,11 +5634,26 @@ function dlTurbo(entry, job, restored) {
       if (ctl.cancelled || ctl.finishing) return;
       const cfg = dlCfg(); // live settings at every (re)launch
       job.cfg = cfg;
-      ctl.tokens = cfg.capKBps > 0 ? cfg.capKBps * 1024 : Infinity;
-      if (cfg.capKBps > 0 && !ctl.refill) {
+      // Throttle tokens: the user's per-download cap OR a fair slice of the
+      // global bandwidth cap when that is tighter (dlEffectiveCapKBps
+      // divides the global budget across the RUNNING downloads). The refill
+      // interval below re-reads the effective cap every 250 ms, so the split
+      // rebalances by itself as downloads start and finish — no relaunch.
+      const capNow = dlEffectiveCapKBps();
+      ctl.tokens = capNow > 0 ? capNow * 1024 : Infinity;
+      if ((capNow > 0 || cfg.globalCapKBps > 0) && !ctl.refill) {
         ctl.refill = setInterval(() => {
-          const cap = dlCfg().capKBps * 1024;
-          if (cap <= 0) return;
+          const liveCap = dlEffectiveCapKBps();
+          if (!(liveCap > 0)) {
+            // The caps were lifted while sockets are parked on the bucket:
+            // release them, or they would wait for tokens that never come.
+            ctl.tokens = Infinity;
+            const waiting2 = ctl.waiting;
+            ctl.waiting = [];
+            for (const im of waiting2) { try { im.resume(); } catch (err) { /* gone */ } }
+            return;
+          }
+          const cap = liveCap * 1024;
           ctl.tokens = Math.min(cap, ctl.tokens + cap / 4);
           const waiting = ctl.waiting;
           ctl.waiting = [];
@@ -5440,6 +5661,20 @@ function dlTurbo(entry, job, restored) {
         }, 250);
       }
       const total = job.total;
+      // ---- enterprise min-free-space guard (the aria2 --min-free-space
+      // behavior) ----: refuse to start or resume onto a disk that cannot
+      // hold the REMAINING bytes plus a working margin (sidecar churn,
+      // filesystem overhead). Failing at byte 0 with the reason beats
+      // failing at 97% after minutes of silent writing — and with
+      // pre-allocation below it can never corrupt a file mid-way either.
+      const remaining = Math.max(0, (total || 0) - dlReceived());
+      if (remaining > 0) {
+        const spaceOk = await dlDiskFreeOk(job.savePath, remaining + (16 * 1024 * 1024));
+        if (!spaceOk) {
+          failState('Not enough disk space to save the file — free some space, then press Continue or Retry.');
+          return;
+        }
+      }
       // Splitting rule: only files at least `splitMB` big get more than one
       // connection, and the connection count is capped so every piece stays
       // at least that size (floor(total/splitMB)) and inside the user's
@@ -5470,9 +5705,14 @@ function dlTurbo(entry, job, restored) {
       if (fresh) {
         closeFile();
         ctl.fh = await fsp.open(job.savePath, 'w+');
+        await dlPreallocate(ctl.fh, total);
       } else if (!ctl.fh) {
         try {
           ctl.fh = await fsp.open(job.savePath, 'r+');
+          // Resume relaunch: extend a partial that lost bytes (external
+          // cleanup, a smaller sidecar claim) up to the full size — the
+          // received counters stay the truth of what is valid.
+          await dlPreallocate(ctl.fh, total);
         } catch (err) {
           // The partial file vanished (cleaned up, moved, disk swapped):
           // start the bytes over with fresh segment offsets.
@@ -5862,6 +6102,11 @@ function setupDownloadsFor(ses, priv) {
     let takenOver = false;
     let nativeRetries = 0;
     let nativeResuming = false;
+    // The enterprise min-free-space guard (below) cancelled this item
+    // because the disk cannot hold the file. Its verdict stands until the
+    // user acts — no native auto-resume may fight it (every retry would
+    // fail the same way, and a re-issue would loop the guard forever).
+    let diskGuardHit = false;
     // nativePaused is declared ABOVE the re-issued branch (that path pauses
     // the item on purpose so stream-while-probing cannot overwrite the
     // partial bytes a restore needs); the user's deliberate Pause (§5.2)
@@ -5880,6 +6125,7 @@ function setupDownloadsFor(ses, priv) {
     const nativeRetry = () => {
       if (entry.state === 'cancelled' || entry.state === 'completed') return;
       if (nativePaused) return;
+      if (diskGuardHit) return; // the disk guard owns this entry — no auto retry
       recordItemValidators();
       // Offline (plan §5.3): hold without burning any budget — no retry is
       // scheduled, the entry parks with its bytes until the connectivity
@@ -5990,6 +6236,7 @@ function setupDownloadsFor(ses, priv) {
     item.on('updated', (_e2, state) => {
       if (takenOver) return; // the turbo engine owns this entry now
       if (nativePaused) return; // paused rows freeze on purpose (§5.2)
+      if (entry.state === 'queued') return; // a queued row is frozen on purpose — the queue owns it
       if (entry.state === 'cancelled' || entry.state === 'completed') return;
       const rec = item.getReceivedBytes();
       const now = Date.now();
@@ -6016,6 +6263,12 @@ function setupDownloadsFor(ses, priv) {
     });
     item.on('done', (_e2, state) => {
       if (takenOver) return; // the turbo engine owns this entry now
+      // A QUEUED item reports 'done' only if its socket died while parked
+      // (the item was paused, so 'completed' here is practically
+      // impossible). Stay queued either way — promotion resumes the item,
+      // or re-issues it fresh when it cannot resume; the queue pump owns
+      // this entry until a slot opens.
+      if (entry.state === 'queued') return;
       if (state === 'completed') {
         dlControllers.delete(entry.id);
         entry.state = 'completed';
@@ -6044,6 +6297,104 @@ function setupDownloadsFor(ses, priv) {
       nativeRetry();
     });
 
+    // ---- the download queue (enterprise: aria2 --max-concurrent-downloads,
+    // the IDM / FDM / AB Download Manager queues) ----
+    // When downloadMaxParallel is set and every slot is taken, this download
+    // parks as "queued": the item is paused immediately (it never writes
+    // while it waits), the row reads Queued with a Start-now button, and the
+    // queue pump (dlQueuePump, hooked into the downloads save helpers)
+    // promotes waiters FIFO as slots free. The probe below still runs — the
+    // decision it records is simply HELD (see decide) and applied at
+    // promotion, so a promoted download starts instantly with no second
+    // probe round trip. Queuing is soft for self-healing: an interrupted
+    // download resuming on its own may momentarily exceed the limit, but a
+    // NEW download never starts past it.
+    let queueCtl = null;
+    {
+      const limit = dlCfg().maxParallel;
+      // The count EXCLUDES this download itself: the handler already set it
+      // "progressing" above, and a download must never queue behind itself.
+      if (limit > 0 && dlActiveDownloadCount(entry.id) >= limit) {
+        entry.state = 'queued';
+        entry.error = 'Waiting for a free download slot…';
+        entry.speed = 0;
+        entry.resumable = true;
+        saveDownloadsNow();
+        try { item.pause(); } catch (err) { /* a few streamed bytes — the take-over truncates them */ }
+        queueCtl = {
+          queued: true,
+          pending: null, // the probe's decision, held until a slot opens
+          resume: () => {
+            if (entry.state !== 'queued') return;
+            entry.state = 'progressing';
+            entry.error = '';
+            entry.speed = 0;
+            saveDownloadsNow();
+            dlControllers.set(entry.id, nativeController);
+            const pending = queueCtl.pending;
+            queueCtl.pending = null;
+            if (pending) {
+              decide(pending.probe, pending.restoreSegs); // the gate is open — it runs now
+            } else if (nativePaused && !dlCfg().accel) {
+              // Turbo turned off while this waited: no probe will ever
+              // decide the restore hold — release it exactly like the
+              // accel-off branch below (fresh stream overwrites the
+              // partial, sidecar with it).
+              nativePaused = false;
+              try { if (savePath) fs.unlink(savePath + '.daybreak-dl.json', () => {}); } catch (err) { /* cosmetic */ }
+              try { item.resume(); } catch (err) { /* never paused */ }
+            } else if (!nativePaused) {
+              // Probe still in flight — stream-while-probing resumes here
+              // exactly like a normal start; the decision lands when the
+              // probe answers.
+              try { item.resume(); } catch (err) { /* never paused */ }
+            }
+            // else: the restore hold owns the item and Turbo is on — the
+            // probe lands shortly and decide() runs with the gate open.
+          },
+          pause: () => { /* already parked — the queue IS the pause */ },
+          cancel: () => {
+            entry.state = 'cancelled';
+            entry.received = 0;
+            entry.speed = 0;
+            entry.resumable = false;
+            entry.error = '';
+            dlControllers.delete(entry.id);
+            try { item.cancel(); } catch (err) { /* already stopped */ }
+            if (savePath) {
+              fs.unlink(savePath, () => {});
+              fs.unlink(savePath + '.daybreak-dl.json', () => {});
+            }
+            saveDownloadsNow();
+          }
+        };
+        dlControllers.set(entry.id, queueCtl);
+      }
+    }
+
+    // ---- the enterprise min-free-space guard (native path) ----
+    // The turbo engine runs the same check at every launch; this one fires
+    // for downloads that will stay native (or are still deciding). A disk
+    // that cannot hold the file fails the download at START with the reason
+    // on the row instead of dying mid-stream minutes later.
+    (async () => {
+      try {
+        const need = (typeof item.getTotalBytes === 'function') ? item.getTotalBytes() : 0;
+        if (!(need > 0)) return;
+        if (await dlDiskFreeOk(savePath || app.getPath('downloads'), need + (16 * 1024 * 1024))) return;
+        diskGuardHit = true;
+        try { item.cancel(); } catch (err) { /* already stopped */ }
+        dlControllers.delete(entry.id); // the queue/native controller must not revive it
+        if (entry.state === 'queued' || entry.state === 'progressing') {
+          entry.state = 'interrupted';
+          entry.error = 'Not enough disk space to save the file — free some space, then press Continue or Retry.';
+          entry.speed = 0;
+          entry.resumable = true;
+          saveDownloadsNow();
+        }
+      } catch (err) { /* the guard never takes a download down */ }
+    })();
+
     // ---- the take-over decision ----
     const cfg = dlCfg();
     if (!cfg.accel) {
@@ -6052,7 +6403,9 @@ function setupDownloadsFor(ses, priv) {
       // is nothing to resume into anyway, so the fresh stream overwrites
       // the partial from byte 0 at the SAME path; the sidecar it would
       // have restored from describes bytes this stream is rewriting.
-      if (nativePaused) {
+      // A QUEUED download keeps its hold: the queue pump releases it at
+      // promotion (see the queue controller above).
+      if (nativePaused && !(queueCtl && entry.state === 'queued')) {
         nativePaused = false;
         try { if (savePath) fs.unlink(savePath + '.daybreak-dl.json', () => {}); } catch (err) { /* cosmetic */ }
         try { item.resume(); } catch (err) { /* never paused */ }
@@ -6142,6 +6495,31 @@ function setupDownloadsFor(ses, priv) {
         cfg: dlCfg()
       });
     };
+    // The one place every probe answer flows through. The queue gate lives
+    // here: a QUEUED download records the decision and lets the queue pump
+    // apply it at promotion (takeOver and settleNative both touch sockets
+    // and the item — neither may run while the download waits in the
+    // queue). The probeDeadline routes through here too, so a hung probe
+    // falls back to native no matter which gate it sits behind.
+    const decide = (probe, restoreSegs) => {
+      if (settled) return;
+      if (queueCtl && entry.state === 'queued') {
+        queueCtl.pending = { probe, restoreSegs };
+        return;
+      }
+      const cfg3 = dlCfg();
+      const big = probe.total >= cfg3.splitMB * 1024 * 1024;
+      if (probe.ok && probe.ranges && big) {
+        // A re-issued download whose on-disk bytes pass the validator
+        // check carries them into the engine; anything else starts clean.
+        takeOver(probe, restoreSegs);
+      }
+      else {
+        console.log('[downloads] native path (' + (probe.reason ||
+          (probe.ranges ? 'below split threshold' : 'no byte ranges')) + '): "' + entry.filename + '"');
+        settleNative();
+      }
+    };
     // Stream-while-probing (plan §5.1): Electron's item KEEPS STREAMING
     // while the probe decides. The old code paused it here, which made the
     // probe deadline a start-up latency floor — a slow-responding host
@@ -6160,29 +6538,25 @@ function setupDownloadsFor(ses, priv) {
     // socket (shareCap drops by one and dlShrink drops a live request), so
     // the probe dials within a round trip instead of sitting behind whole
     // segment ranges in the pool's FIFO — the other half of the "the second
-    // download makes zero progress" report.
+    // download makes zero progress" report. A QUEUED download skips the
+    // window: a download that is not allowed to run yet must not steal
+    // sockets from the ones that are.
     const probeHost = dlHostOf(entry.url);
-    dlProbePending.set(probeHost, Date.now() + 12000);
-    dlPumpHost(probeHost);
-    const probeDeadline = setTimeout(settleNative, 9500);
+    const probeGated = !!(queueCtl && entry.state === 'queued');
+    if (!probeGated) {
+      dlProbePending.set(probeHost, Date.now() + 12000);
+      dlPumpHost(probeHost);
+    }
+    const probeDeadline = setTimeout(() => decide({ ok: false, reason: 'probe-deadline' }, null), 9500);
     dlProbe(ses, entry.url, initiatorUrl).then((probe) => {
       clearTimeout(probeDeadline);
-      dlProbePending.delete(probeHost);
-      dlPumpHost(probeHost); // window closed — engines on this host re-expand
+      if (!probeGated) {
+        dlProbePending.delete(probeHost);
+        dlPumpHost(probeHost); // window closed — engines on this host re-expand
+      }
       probeMs = Date.now() - probeT0;
       if (entry.diag) entry.diag.probeMs = probeMs;
-      const cfg3 = dlCfg();
-      const big = probe.total >= cfg3.splitMB * 1024 * 1024;
-      if (probe.ok && probe.ranges && big) {
-        // A re-issued download whose on-disk bytes pass the validator
-        // check carries them into the engine; anything else starts clean.
-        takeOver(probe, dlRestoreFor(entry, savePath, probe));
-      }
-      else {
-        console.log('[downloads] native path (' + (probe.reason ||
-          (probe.ranges ? 'below split threshold' : 'no byte ranges')) + '): "' + entry.filename + '"');
-        settleNative();
-      }
+      decide(probe, dlRestoreFor(entry, savePath, probe));
     });
   });
 }
@@ -9480,6 +9854,85 @@ ipcMain.handle('downloads:retry', (_e, id) => {
   return { ok: true };
 });
 
+// ---- Enterprise integrity: checksum verification (the aria2 --checksum
+// behavior, the FDM "verify" action) ----------------------------------------
+// The publisher of a file publishes a digest (MD5 / SHA-1 / SHA-256 /
+// SHA-512); this handler streams the COMPLETED file through that hash and
+// records the verdict on the entry (entry.checksum), so the row shows
+// "Checksum verified" or "CHECKSUM MISMATCH" next to the file forever.
+// Pasted input is forgiving — "sha-256=9f86…", "SHA256: 9f86…" or a bare
+// digest (the algorithm is recognized by its length) all parse. Hashing is
+// chunked and asynchronous, so verifying a multi-GB file never blocks the
+// main process's event loop; a "verifying" marker on the entry keeps the
+// row honest while the hash runs.
+const DL_HASHES = { md5: 32, 'sha-1': 40, 'sha-256': 64, 'sha-512': 128 };
+function dlNormalizeHashAlgo(raw) {
+  const a = String(raw || '').toLowerCase().replace(/[^a-z0-9-]/g, '');
+  if (a === 'md5') return 'md5';
+  if (a === 'sha1' || a === 'sha-1') return 'sha-1';
+  if (a === 'sha256' || a === 'sha-256') return 'sha-256';
+  if (a === 'sha512' || a === 'sha-512') return 'sha-512';
+  return '';
+}
+ipcMain.handle('downloads:verify', (_e, id, pasted) => {
+  const d = downloads.find((x) => x.id === id);
+  if (!d) return { ok: false, error: 'That download is no longer in the list.' };
+  if (d.state !== 'completed') return { ok: false, error: 'Only completed downloads can be verified.' };
+  if (!d.savePath) return { ok: false, error: 'The file location is unknown.' };
+  if (!fs.existsSync(d.savePath)) return { ok: false, error: 'The file is no longer on disk.' };
+  // Parse the pasted digest: "algo=hex" / "algo: hex", a bare hex string
+  // whose length names the algorithm, or the "<digest>  <filename>" line
+  // format of a SHA256SUMS-style checksums file (the leading hex run wins).
+  let raw = String(pasted || '').trim().toLowerCase();
+  if (!raw) return { ok: false, error: 'Paste the digest the publisher published.' };
+  let algo = '';
+  const tagged = raw.match(/^([a-z0-9-]+?)\s*[=:]\s*(.+)$/);
+  if (tagged && dlNormalizeHashAlgo(tagged[1])) {
+    algo = dlNormalizeHashAlgo(tagged[1]);
+    raw = tagged[2];
+  }
+  const lead = raw.match(/^[0-9a-f]{32,128}(?![0-9a-f])/);
+  if (lead) raw = lead[0];
+  raw = raw.replace(/\s+/g, '');
+  if (!/^[0-9a-f]+$/.test(raw)) return { ok: false, error: 'That does not look like a hexadecimal digest.' };
+  if (!algo) {
+    algo = Object.keys(DL_HASHES).find((k) => DL_HASHES[k] === raw.length) || '';
+    if (!algo) return { ok: false, error: 'The digest length matches none of MD5 (32), SHA-1 (40), SHA-256 (64) or SHA-512 (128) hex digits.' };
+  }
+  if (raw.length !== DL_HASHES[algo]) {
+    return { ok: false, error: 'A ' + algo.toUpperCase() + ' digest has exactly ' + DL_HASHES[algo] + ' hex digits — this one has ' + raw.length + '.' };
+  }
+  if (d.checksum && d.checksum.verifying) return { ok: false, error: 'A verification is already running for this download.' };
+  d.checksum = { algo, expected: raw, verifying: true, at: Date.now() };
+  saveDownloadsNow(); // the row flips to "Verifying …" everywhere at once
+  // Fire-and-forget streaming hash: 16 MB windows keep the event loop
+  // responsive; the verdict lands on the entry when it is ready and the
+  // broadcast flips the row again.
+  (async () => {
+    try {
+      const hash = createHash(algo.replace('-', ''));
+      await new Promise((resolve, reject) => {
+        const stream = fs.createReadStream(d.savePath, { highWaterMark: 16 * 1024 * 1024 });
+        stream.on('data', (chunk) => { try { hash.update(chunk); } catch (e) { reject(e); } });
+        stream.on('end', () => resolve());
+        stream.on('error', reject);
+      });
+      const actual = hash.digest('hex');
+      const fresh = downloads.find((x) => x.id === id);
+      if (!fresh) return;
+      fresh.checksum = { algo, expected: raw, actual, ok: actual === raw, at: Date.now(), verifying: false };
+      console.log('[downloads] checksum ' + algo + ' "' + fresh.filename + '" — ' + (actual === raw ? 'matches the published digest' : 'MISMATCH — the file does not match'));
+      saveDownloadsNow();
+    } catch (err) {
+      const fresh = downloads.find((x) => x.id === id);
+      if (!fresh) return;
+      fresh.checksum = { algo, expected: raw, error: (err && err.message) || 'The file could not be read.', at: Date.now(), verifying: false };
+      saveDownloadsNow();
+    }
+  })();
+  return { ok: true, checksum: d.checksum };
+});
+
 // The download folder (Settings → Downloads → Location, and the toolbar
 // downloads popover's gear row). Empty string means "the system's own
 // Downloads folder" — the app's default, read through app.getPath. The
@@ -10363,6 +10816,12 @@ ipcMain.handle('settings:set', (_e, partial) => {
   settings.downloadRetries = clampNum(settings.downloadRetries, 1, 30, 8);
   settings.downloadSpeedCap = clampNum(settings.downloadSpeedCap, 0, 1048576, 0);
   settings.downloadAccelerator = settings.downloadAccelerator !== false;
+  // The enterprise pair: max parallel downloads (the queue, 0 = unlimited)
+  // and the total bandwidth cap in KB/s (0 = unlimited) — both clamped to
+  // sane ranges so a hand-edited settings.json cannot poison the queue or
+  // the throttle.
+  settings.downloadMaxParallel = clampNum(settings.downloadMaxParallel, 0, 20, 0);
+  settings.downloadGlobalCapKBps = clampNum(settings.downloadGlobalCapKBps, 0, 1048576, 0);
   // Connection ramp-up (the Download settings section's experimental row):
   // a strict boolean, default OFF — the default path must stay
   // deterministic (every connection opens at once), and only an explicit

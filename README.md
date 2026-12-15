@@ -20,7 +20,10 @@ about) served from a genuine registered `daybreak://` protocol, and private
 - `main.js` — main process: window and tab lifecycle (including tab
   groups), layout, ad blocker, downloads (with the turbo segmented
   multi-connection download engine and its probe, resume and sidecar
-  bookkeeping), bookmarks/history/settings persistence, JSON export/import
+  bookkeeping, plus the enterprise-grade layer: the download queue, the
+  total bandwidth limit, checksum verification, the min-free-space guard,
+  file pre-allocation and congestion-aware retries), bookmarks/history/
+  settings persistence, JSON export/import
   for bookmarks, history and passwords,
   the password manager, store-change broadcasts that keep the open
   internal pages in sync, the shared page store (cross-page state —
@@ -1797,20 +1800,82 @@ controls without touching any of the correctness machinery above:
   and add one connection every couple of seconds only while the total
   speed keeps climbing.
 
+**The enterprise-grade layer.** On top of everything above, 1.5.0 ports the
+control layer the serious open-source download managers (aria2, Free
+Download Manager, IDM, AB Download Manager) are known for — deliberately
+as a layer that never touches a single byte of the correctness machinery
+(resume, If-Range, the completion gate, the host-share governor), so the
+features Daybreak already ships keep behaving exactly as they did:
+
+- **A download queue** — "Max parallel downloads" in Download settings
+  caps how many downloads run at once (default: unlimited; 1–8 otherwise,
+  aria2's `--max-concurrent-downloads`). Beyond the cap a new download
+  parks as **Queued** — its item is paused before it writes a byte — and
+  the queue pump promotes waiters in start order the moment a slot frees
+  (a completion, a failure, a Pause or a Cancel all free slots within a
+  tick). A queued download's probe decision is recorded while it waits and
+  applied at promotion, so it starts instantly with no second round trip;
+  **Start now** jumps the queue on purpose, and the toolbar tray labels
+  queued rows too. The queue is soft for self-healing: an interrupted
+  download resuming on its own may momentarily exceed the limit, but a NEW
+  download never starts past it, and a queued row left by a restart
+  becomes an honest Failed row with a working Resume.
+- **A total bandwidth limit** — "Total bandwidth limit" caps ALL running
+  downloads COMBINED (aria2's `--max-overall-download-limit`, the IDM
+  Speed Limiter). The budget is split evenly between the running
+  downloads and rebalanced every 250 ms: a lone download gets the whole
+  cap, a newcomer's share flows back to the rest with no relaunch. Where
+  a per-download cap also exists, whichever is tighter wins. Turbo
+  downloads only — the native path is Electron's own streamer.
+- **Checksum verification** — a **Verify** button on every completed row
+  opens a strip where the publisher's digest is pasted: `sha-256=9f86…`,
+  `SHA256: 9f86…`, a bare hash (MD5/32, SHA-1/40, SHA-256/64, SHA-512/128
+  hex digits are recognized by length), or even a `<digest>  <filename>`
+  line from a SHA256SUMS-style checksums file. The file is hashed
+  streaming in 16 MB windows — a multi-GB verification never blocks the
+  main process — the row reads "Verifying…" meanwhile, and the verdict
+  (**Checksum verified** in the accent color, or **CHECKSUM MISMATCH — do
+  not trust this copy** in red) is recorded on the entry permanently.
+- **A min-free-space guard** — a download whose remaining bytes do not
+  fit on the target disk (plus a 16 MB working margin) fails at START
+  with the reason on the row instead of dying mid-stream minutes later
+  (the aria2 free-space check). Both engines check: the turbo engine at
+  every launch, the native path before its item streams. A full disk
+  settles as Failed immediately — no auto-resume ladder burns retries
+  against a disk that will not heal itself; free space, then Continue or
+  Retry.
+- **File pre-allocation** — the file occupies its full size before the
+  first byte is written (aria2's `--file-allocation=trunc`): no
+  fragmentation from N parallel positional writers, disk-full surfaces
+  immediately, and the size in the file manager is honest from the first
+  second. The received counters — never the file size — remain the truth
+  of what is valid, so the pre-allocated hole is never mistaken for
+  progress.
+- **Congestion-aware retries** — HTTP 429 (rate limit) and the 5xx
+  gateway family (502/503/504) are transient, not fatal: the segment
+  re-requests from its own offset inside the existing retry budget, and
+  the server's `Retry-After` hint steers the backoff (capped at 60 s so a
+  hostile header cannot park a download forever). Real refusals
+  (401/403/404 and friends) stay fatal exactly as before.
+
 The **Download settings section** on the Downloads page
 (`daybreak://downloads`) holds the whole configuration where downloads
 live: the Turbo master switch, the parallel connections per download
-(1–16), the experimental connection ramp-up switch (default off), the
+(1–32), the experimental connection ramp-up switch (default off), the
 split threshold (files below 1/2/5/10/20 MB use one
 connection — splitting tiny files costs more than it saves), the
 auto-retry attempts (3/8/16/30), the speed limit (Unlimited up to
 10 MB/s — a cap over one download's connections combined, applied with a
-smooth token bucket rather than abrupt drops), and the save Location
-(Change… / Use default). Every value reads live from the settings store —
-a change applies to the next download without a restart — and the
-dependent rows dim while Turbo is off. Running rows on the page and in
-the tray show percentage, a smoothed bytes/s speed, the active connection
-count and an ETA.
+smooth token bucket rather than abrupt drops), the **max parallel
+downloads** (the queue, Unlimited up to 8 at a time), the **total
+bandwidth limit** (all running downloads combined, Unlimited up to
+100 MB/s), and the save Location (Change… / Use default). Every value
+reads live from the settings store — a change applies to the next
+download without a restart — and the Turbo-dependent rows dim while
+Turbo is off. Running rows on the page and in the tray show percentage,
+a smoothed bytes/s speed, the active connection count and an ETA; queued
+rows read **Queued** with Start now; completed rows carry the Verify
+action and, once run, the checksum verdict.
 
 ### Ad blocking
 

@@ -3907,6 +3907,9 @@
     if (d.state === 'cancelled') return { text: 'Cancelled', cls: '' };
     if (d.state === 'finishing') return { text: 'Finishing…', cls: '' };
     if (d.state === 'interrupted') return { text: 'Failed', cls: 'err' };
+    // The enterprise download queue: the row waits for a free slot — the
+    // resume icon on it means "start now" (it jumps the queue on purpose).
+    if (d.state === 'queued') return { text: 'Queued', cls: '' };
     // Stopped rows keep their bytes on disk — the tray labels them instead
     // of pretending they are still moving; Continue picks up from the exact
     // offset, Cancel deletes (the full controls live on the Downloads page).
@@ -3948,9 +3951,9 @@
             '<button class="dl-act-stop" data-stopid="' + escapeHtml(d.id) + '" title="Stop the download — what is already downloaded is kept; Continue picks up from there" aria-label="Stop download">' + DL_ACT_SVG.stopSquare + '</button>' +
             '<button class="dl-act-cancel" data-cancelid="' + escapeHtml(d.id) + '" title="Cancel download and delete the partial file" aria-label="Cancel download">' + DL_ACT_SVG.stop + '</button>' +
             '</span>'
-          : (d.state === 'interrupted' || d.state === 'paused')
+          : (d.state === 'interrupted' || d.state === 'paused' || d.state === 'queued')
           ? '<span class="dl-act">' +
-            (d.resumable !== false ? '<button class="dl-act-resume" data-resumeid="' + escapeHtml(d.id) + '" title="Continue from where it stopped" aria-label="Continue download">' + DL_ACT_SVG.resume + '</button>' : '') +
+            (d.resumable !== false ? '<button class="dl-act-resume" data-resumeid="' + escapeHtml(d.id) + '" title="' + (d.state === 'queued' ? 'Start this download now — it jumps the queue' : 'Continue from where it stopped') + '" aria-label="Continue download">' + DL_ACT_SVG.resume + '</button>' : '') +
             (d.state === 'interrupted' ? '<button class="dl-act-cancel" data-retryid="' + escapeHtml(d.id) + '" title="Retry from the beginning" aria-label="Retry download from scratch">' + DL_ACT_SVG.stop + '</button>' : '') +
             '</span>'
           : '');

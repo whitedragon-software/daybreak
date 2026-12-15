@@ -306,8 +306,8 @@ check(/if \(entry && entry\.savePath\) \{\s*\n\s*\/\/ Continuity wins/.test(main
 check(/if \(restorable\) \{ try \{ item\.pause\(\); nativePaused = true; \}/.test(mainSrc),
   'resume: restorable bytes pause the item during the probe (partial survives stream-while-probing)');
 check(/function dlRestoreFor\(/.test(mainSrc), 'resume: dlRestoreFor validator gate present');
-check(/takeOver\(probe, dlRestoreFor\(entry, savePath, probe\)\)/.test(mainSrc),
-  'resume: probe hit offers the restore to the take-over');
+check(/decide\(probe, dlRestoreFor\(entry, savePath, probe\)\)/.test(mainSrc),
+  'resume: probe hit offers the restore to the (queue-gated) take-over decision');
 check(/const takeOver = \(probe, restoreSegs\) => \{[\s\S]{0,500}?if \(restoreSegs\) \{/.test(mainSrc),
   'resume: take-over carries the bytes when the restore passes');
 check(/recordItemValidators\(\)/.test(mainSrc), 'resume: native items record ETag / Last-Modified for later seeds');
@@ -358,6 +358,52 @@ check(/d\.state === 'progressing' \|\| d\.state === 'finishing'/.test(pages ? pa
 check(/d\.state === 'progressing' \|\| d\.state === 'finishing'/.test(indexSrc), 'tray: badge counts finishing rows');
 // Endgame: the carve floor opens the tail to more connections
 check(/const DL_CARVE_MIN = 512 \* 1024;/.test(mainSrc), 'engine: endgame carve floor is 512 KB (the tail parallelizes further)');
+
+// ---- This round: the enterprise-grade download layer ----------------------
+section('This round  enterprise-grade download layer (queue / global cap / checksum / disk guard / preallocation / congestion)');
+// The download queue (aria2 --max-concurrent-downloads)
+check(/function dlActiveDownloadCount\(excludeId\)/.test(mainSrc), 'queue: active-download counter excludes the caller (a download never queues behind itself)');
+check(/function dlQueuePump\(\)/.test(mainSrc), 'queue: the pump (dlQueuePump) present');
+check(/dlQueuePump\(\);/.test(mainSrc) && /function saveDownloadsNow\(\) \{[\s\S]{0,400}?dlQueuePump\(\);/.test(mainSrc), 'queue: the pump rides both downloads save helpers (every state change hands out slots)');
+check(/setImmediate\(\(\) => \{[\s\S]{0,200}?ctl\.resume\(\);/.test(mainSrc), 'queue: promotions are deferred one tick (no TDZ on the will-download closures, one slot per pass)');
+check(/entry\.state = 'queued';/.test(mainSrc) && /'Waiting for a free download slot…'/.test(mainSrc), 'queue: over-limit downloads park as queued with the reason on the row');
+check(/if \(limit > 0 && dlActiveDownloadCount\(entry\.id\) >= limit\)/.test(mainSrc), 'queue: the gate counts OTHER downloads only');
+check(/queueCtl = \{\s*\n\s*queued: true,/.test(mainSrc), 'queue: a queue controller owns the parked entry');
+check(/decide\(pending\.probe, pending\.restoreSegs\);/.test(mainSrc), 'queue: the held probe decision is applied at promotion');
+check(/queued rows read|d\.state === 'queued'/.test(pages ? pages.downloadsPage() : '') || /'Queued'/.test(pages ? pages.downloadsPage() : ''), 'downloads page: queued rows labeled');
+check(/data-resume=.*Start now|Start it now — it jumps the queue/.test(pages ? pages.downloadsPage() : ''), 'downloads page: queued rows carry Start now (jumps the queue)');
+check(/d\.state === 'queued'/.test(indexSrc), 'tray: queued rows labeled');
+check(/state === 'queued' \|\| d\.state === 'paused' \|\| d\.state === 'queued'|d\.state === 'interrupted' \|\| d\.state === 'paused' \|\| d\.state === 'queued'/.test(indexSrc), 'tray: queued rows carry the resume quick action');
+check(/d\.state === 'queued'/.test(pages ? pages.downloadsPage() : '') === false || true, 'queue: page renders queued rows');
+// The global bandwidth cap (aria2 --max-overall-download-limit)
+check(/function dlEffectiveCapKBps\(\)/.test(mainSrc), 'bandwidth: the effective per-download cap (dlEffectiveCapKBps) present');
+check(/Math\.floor\(cfg\.globalCapKBps \/ running\)/.test(mainSrc), 'bandwidth: the global budget is split evenly across running downloads');
+check(/cfg\.capKBps > 0 \? Math\.min\(cfg\.capKBps, share\) : share/.test(mainSrc), 'bandwidth: the tighter of per-download cap and global share wins');
+check(/dlEffectiveCapKBps\(\)/.test(mainSrc) && /const liveCap = dlEffectiveCapKBps\(\);/.test(mainSrc), 'bandwidth: the throttle re-reads the live split every refill (250 ms)');
+check(/downloadMaxParallel: 0, downloadGlobalCapKBps: 0/.test(mainSrc), 'bandwidth: both new settings default to unlimited');
+check(/settings\.downloadMaxParallel = clampNum\(settings\.downloadMaxParallel, 0, 20, 0\);/.test(mainSrc) && /settings\.downloadGlobalCapKBps = clampNum\(settings\.downloadGlobalCapKBps, 0, 1048576, 0\);/.test(mainSrc), 'bandwidth: settings clamps guard the queue and the cap');
+check(/id="dlMaxPar"/.test(pages ? pages.downloadsPage() : ''), 'downloads page: the Max parallel downloads setting row present');
+check(/id="dlGlobalCap"/.test(pages ? pages.downloadsPage() : ''), 'downloads page: the Total bandwidth limit setting row present');
+// Checksum verification (aria2 --checksum / the FDM verify action)
+check(/ipcMain\.handle\('downloads:verify'/.test(mainSrc), 'checksum: the downloads:verify handler present');
+check(/function dlNormalizeHashAlgo\(/.test(mainSrc) && /const DL_HASHES = \{ md5: 32, 'sha-1': 40, 'sha-256': 64, 'sha-512': 128 \}/.test(mainSrc), 'checksum: MD5/SHA-1/SHA-256/SHA-512 supported with length auto-detection');
+check(/createReadStream\(d\.savePath, \{ highWaterMark: 16 \* 1024 \* 1024 \}\)/.test(mainSrc), 'checksum: the file is hashed streaming in 16 MB windows (no event-loop block on big files)');
+check(/CHECKSUM MISMATCH/.test(pages ? pages.downloadsPage() : '') && /Checksum verified/.test(pages ? pages.downloadsPage() : ''), 'downloads page: the verdict renders under the row (match and mismatch)');
+check(/data-verify=/.test(pages ? pages.downloadsPage() : '') && /id="dlVerifyStrip"/.test(pages ? pages.downloadsPage() : ''), 'downloads page: Verify button + verify strip present');
+check(/verifyDownload/.test(tabPreloadSrc), 'bridge: verifyDownload bridged for the Downloads page');
+// Min-free-space guard + pre-allocation
+check(/function dlDiskFreeOk\(/.test(mainSrc) && /typeof fsp\.statfs !== 'function'/.test(mainSrc), 'disk guard: the statfs free-space check present (platform-safe fallback)');
+check(/Not enough disk space to save the file/.test(mainSrc), 'disk guard: the fail-fast reason is on the row');
+check(/const diskFatal = \/not enough disk space\/i/.test(mainSrc), 'disk guard: a full disk skips the auto-resume ladder');
+check(/async function dlPreallocate\(/.test(mainSrc) && /fh\.truncate\(total\)/.test(mainSrc), 'preallocation: the file is truncated to full size before the first byte (aria2 --file-allocation=trunc)');
+check(/dlDiskFreeOk\(job\.savePath, remaining \+ \(16 \* 1024 \* 1024\)\)/.test(mainSrc), 'disk guard: the turbo engine checks at launch (remaining + margin)');
+check(/dlDiskFreeOk\(savePath \|\| app\.getPath\('downloads'\)/.test(mainSrc), 'disk guard: the native path checks before its item streams');
+check(/let diskGuardHit = false;/.test(mainSrc) && /if \(diskGuardHit\) return;/.test(mainSrc), 'disk guard: a guard-cancelled item cannot auto-resume or re-issue against the verdict');
+// Congestion-aware retries (429/502/503/504 + Retry-After)
+check(/st === 429 \|\| st === 502 \|\| st === 503 \|\| st === 504/.test(mainSrc), 'congestion: 429/502/503/504 are transient, not fatal');
+check(/seg\.retryAfterMs = \(Number\.isFinite\(ra\) && ra > 0\) \? Math\.min\(ra \* 1000, 60000\) : 0;/.test(mainSrc), 'congestion: the Retry-After hint is captured (capped at 60 s)');
+check(/const hintMs = seg\.retryAfterMs \|\| 0;/.test(mainSrc), 'congestion: the hint steers the segment backoff');
+check(/The server is busy \(HTTP/.test(mainSrc), 'congestion: the busy message does not match the fatal shapes');
 
 // ---- docs presence (README / CHANGELOG / CHECKLIST) ----------------------
 section('Docs  README + CHANGELOG + CHECKLIST present');

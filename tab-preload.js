@@ -621,6 +621,11 @@ if (window.location.protocol === 'daybreak:') {
     // Retry a failed download from scratch: the partial bytes are deleted
     // and the URL is re-requested fresh, attached to the SAME history row.
     retryDownload: (id) => ipcRenderer.invoke('downloads:retry', id),
+    // Enterprise integrity: verify a completed download against a published
+    // digest ("sha-256=…", "md5: …" or a bare hash — the algorithm is
+    // recognized automatically). The verdict lands on the entry as
+    // entry.checksum and the row renders it.
+    verifyDownload: (id, digest) => ipcRenderer.invoke('downloads:verify', id, digest),
     // The download folder (Settings → Downloads → Location). choose opens
     // the native directory picker in the main process; the page only ever
     // sees the folder path for display.
