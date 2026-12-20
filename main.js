@@ -6644,7 +6644,7 @@ function serveInternalPage(key, build) {
 // whole third-party set ships as a single file instead of 65 (KaTeX's 60 font
 // files collapsed into 20 woff2 data URIs, GitHub's light and dark README
 // stylesheets embedded as strings, all inside one script):
-//   notes-render.js — KaTeX (formulas) + marked (GFM parser) as plain UMD
+//   notes_render.js — KaTeX (formulas) + marked (GFM parser) as plain UMD
 //     scripts that set window.katex/window.marked, PLUS a style injector that
 //     appends <style id="ghLightCss"> (KaTeX css with inlined fonts + GitHub's
 //     light README css) and <style id="ghDarkCss"> (GitHub's dark README css,
@@ -6659,7 +6659,7 @@ function serveInternalPage(key, build) {
 // for provenance — nothing here reads node_modules.
 const VENDOR_ROOT = path.join(__dirname, 'vendor');
 const VENDOR_DIST = {
-  'notes-render.js': { file: () => path.join(VENDOR_ROOT, 'notes-render.js'), mime: 'text/javascript; charset=utf-8' }
+  'notes_render.js': { file: () => path.join(VENDOR_ROOT, 'notes_render.js'), mime: 'text/javascript; charset=utf-8' }
 };
 const vendorCache = new Map();
 function serveVendorAsset(request) {

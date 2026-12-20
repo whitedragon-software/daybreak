@@ -8761,7 +8761,7 @@ function notesPage() {
         // <style id="ghDarkCss"> dark, injected disabled) — same ids as the
         // old <link> pair, so the toggle below works unchanged. One file,
         // one request, hard-cached.
-        '<script src="daybreak://vendor/notes-render.js"><\\/script>' +
+        '<script src="daybreak://vendor/notes_render.js"><\\/script>' +
         '<style>html,body{margin:0;background:transparent}' +
         '.markdown-body{max-width:980px;margin:0 auto;padding:45px 32px;box-sizing:border-box;min-height:100vh}' +
         '.ntx{display:inline-block}.ntx-block{display:block;text-align:center;margin:8px 0}</style>' +
@@ -9004,7 +9004,7 @@ function notesPage() {
      DOMContentLoaded, so the rules land after the page's own stylesheet and
      win the ties against the page's .nt-doc rules — the same "loads last"
      discipline the old body-end <link> had, in one file and one request. -->
-<script src="daybreak://vendor/notes-render.js"></script>
+<script src="daybreak://vendor/notes_render.js"></script>
 <style>${BASE_STYLE}${body}</style>
 </head>
 <body>

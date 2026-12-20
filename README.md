@@ -12,18 +12,18 @@ about) served from a genuine registered `daybreak://` protocol, and private
 ## Contents
 
 - `package.json` — app manifest, start script, Electron dependency
-- `preflight.js` — the automated pre-flight as ONE runnable script:
-  `node preflight.js` re-checks the mechanical failure classes on every
+- `test/preflight.js` — the automated pre-flight as ONE runnable script:
+  `node test/preflight.js` re-checks the mechanical failure classes on every
   delivery (syntax, manifest, page rendering, IPC/bridge cross-wiring,
   wiring markers, inline-script parsing, docs rules) and exits non-zero
-  on any failure — the terminal-only half of CHECKLIST.md section 0
+  on any failure — the terminal-only half of CHECKLIST.md section 0;
+  `test/download-queue-test.js` (queue / bandwidth-governor gates) and
+  `test/download-verify-test.js` (checksum-verify gates) live beside it,
+  so the whole automated suite is the `test/` folder
 - `main.js` — main process: window and tab lifecycle (including tab
   groups), layout, ad blocker, downloads (with the turbo segmented
   multi-connection download engine and its probe, resume and sidecar
-  bookkeeping, plus the enterprise-grade layer: the download queue, the
-  total bandwidth limit, checksum verification, the min-free-space guard,
-  file pre-allocation and congestion-aware retries), bookmarks/history/
-  settings persistence, JSON export/import
+  bookkeeping), bookmarks/history/settings persistence, JSON export/import
   for bookmarks, history and passwords,
   the password manager, store-change broadcasts that keep the open
   internal pages in sync, the shared page store (cross-page state —
@@ -53,7 +53,7 @@ about) served from a genuine registered `daybreak://` protocol, and private
 - `2FA.html` — a self-contained bundled app (local TOTP authenticator),
   served as-is at `daybreak://2FA`; an entry in the Apps hub
 - `vendor/` — the Notes app's third-party renderer, packed into ONE
-  self-contained file: `notes-render.js` — KaTeX (formulas) + `marked` (the
+  self-contained file: `notes_render.js` — KaTeX (formulas) + `marked` (the
   GFM parser) as plain scripts, plus a style injector that appends GitHub's
   own markdown stylesheets (light and dark) and the KaTeX stylesheet with
   its 20 woff2 fonts inlined as data URIs to whatever document loads it.
@@ -1011,7 +1011,7 @@ math-y character, so prose like "cost $5 to $10 today" stays prose while
 `$x^2 + y^2$` becomes math.
 
 Formulas render through the bundled KaTeX, served inside the whitelisted
-`daybreak://vendor/notes-render.js` bundle (script + stylesheets with the
+`daybreak://vendor/notes_render.js` bundle (script + stylesheets with the
 fonts inlined, all in one file): `$…$` renders inline, `$$…$$` as a centered display block, and
 double-clicking any formula opens a live-preview TeX editor. Rich content
 pasted into a document is sanitized on the way in — scripts, event-handler
@@ -1725,13 +1725,7 @@ downloads can never break. Stability rides on top of speed:
   watchdog's whole silence window), and every state flip — Finishing,
   Completed, Failed, Paused, held for the network — broadcasts to every
   window IMMEDIATELY instead of riding the debounced store write, so the
-  gap from 100% to Done is the file close, not a silence. The percent
-  itself is honest too: it is FLOORED, with one decimal inside the last
-  percent (a 99.4% tail used to round UP to a frozen-looking "100%" while
-  the final megabytes still crawled), and the endgame carve floor dropped
-  from 2 MB to 512 KB so the last pieces split and download on up to the
-  full connection budget instead of one throttled socket crawling the tail
-  alone.
+  gap from 100% to Done is the file close, not a silence.
 - **Failed shows fast when the internet dies** — the OS connectivity flag
   can stay "online" while the actual route is dead (router up, WAN down,
   a captive portal, a VPN tunnel that dropped inside a still-connected
@@ -1772,24 +1766,11 @@ controls without touching any of the correctness machinery above:
   the retry budget, resuming from the exact offsets the instant one probe
   gets a real answer. That is what shrank the "it reconnected, but I
   waited up to a minute for it to continue" gap down to about a second.
-- **Concurrent downloads share the host fairly (the host-share dial
-  governor)** — Chromium's stock HTTP/1.1 pool allows only 6 sockets per
-  host (the `max-connections-per-host` switch Daybreak sets is a
-  Bromite/ungoogled-chromium patch that stock builds silently ignore), and
-  the engine's whole connection budget used to queue INSIDE that pool,
-  served FIFO: a second download from the same host — its probe, its first
-  segments, even its native fallback — waited behind the first download's
-  entire queued pile and sat at 0% until the first one fully drained. The
-  engine now dials every ranged request through a per-engine slot gate
-  sized to its fair share (connections ÷ live engines on that host — a
-  download alone keeps the full budget and behaves exactly as before);
-  when a newcomer appears, the established engines shrink by dropping
-  their NEWEST — queued — requests first (live sockets keep streaming,
-  dropped requests re-dial from their own offsets with no retry-budget
-  burn and no backoff); and while a probe is pending on a host, every
-  engine there halves its share so the probe dials within a round trip.
-  Two downloads of one site now progress side by side instead of one
-  starving the other.
+- **The whole connection budget can actually dial** — Chromium's per-host
+  socket ceiling is raised to 32, so on HTTP/1.1 servers that throttle
+  each TCP stream the engine's parallel connections no longer queue
+  ten-deep behind the stock 6-socket pool; that idle queue was the real
+  speed cap on those hosts.
 - **Per-download diagnostics** — each row shows a dim line with the time
   to first byte, the probe duration, live/peak/average socket count,
   retries, stalls, dynamic splits and the slowest segment; the main
@@ -1800,82 +1781,20 @@ controls without touching any of the correctness machinery above:
   and add one connection every couple of seconds only while the total
   speed keeps climbing.
 
-**The enterprise-grade layer.** On top of everything above, 1.5.0 ports the
-control layer the serious open-source download managers (aria2, Free
-Download Manager, IDM, AB Download Manager) are known for — deliberately
-as a layer that never touches a single byte of the correctness machinery
-(resume, If-Range, the completion gate, the host-share governor), so the
-features Daybreak already ships keep behaving exactly as they did:
-
-- **A download queue** — "Max parallel downloads" in Download settings
-  caps how many downloads run at once (default: unlimited; 1–8 otherwise,
-  aria2's `--max-concurrent-downloads`). Beyond the cap a new download
-  parks as **Queued** — its item is paused before it writes a byte — and
-  the queue pump promotes waiters in start order the moment a slot frees
-  (a completion, a failure, a Pause or a Cancel all free slots within a
-  tick). A queued download's probe decision is recorded while it waits and
-  applied at promotion, so it starts instantly with no second round trip;
-  **Start now** jumps the queue on purpose, and the toolbar tray labels
-  queued rows too. The queue is soft for self-healing: an interrupted
-  download resuming on its own may momentarily exceed the limit, but a NEW
-  download never starts past it, and a queued row left by a restart
-  becomes an honest Failed row with a working Resume.
-- **A total bandwidth limit** — "Total bandwidth limit" caps ALL running
-  downloads COMBINED (aria2's `--max-overall-download-limit`, the IDM
-  Speed Limiter). The budget is split evenly between the running
-  downloads and rebalanced every 250 ms: a lone download gets the whole
-  cap, a newcomer's share flows back to the rest with no relaunch. Where
-  a per-download cap also exists, whichever is tighter wins. Turbo
-  downloads only — the native path is Electron's own streamer.
-- **Checksum verification** — a **Verify** button on every completed row
-  opens a strip where the publisher's digest is pasted: `sha-256=9f86…`,
-  `SHA256: 9f86…`, a bare hash (MD5/32, SHA-1/40, SHA-256/64, SHA-512/128
-  hex digits are recognized by length), or even a `<digest>  <filename>`
-  line from a SHA256SUMS-style checksums file. The file is hashed
-  streaming in 16 MB windows — a multi-GB verification never blocks the
-  main process — the row reads "Verifying…" meanwhile, and the verdict
-  (**Checksum verified** in the accent color, or **CHECKSUM MISMATCH — do
-  not trust this copy** in red) is recorded on the entry permanently.
-- **A min-free-space guard** — a download whose remaining bytes do not
-  fit on the target disk (plus a 16 MB working margin) fails at START
-  with the reason on the row instead of dying mid-stream minutes later
-  (the aria2 free-space check). Both engines check: the turbo engine at
-  every launch, the native path before its item streams. A full disk
-  settles as Failed immediately — no auto-resume ladder burns retries
-  against a disk that will not heal itself; free space, then Continue or
-  Retry.
-- **File pre-allocation** — the file occupies its full size before the
-  first byte is written (aria2's `--file-allocation=trunc`): no
-  fragmentation from N parallel positional writers, disk-full surfaces
-  immediately, and the size in the file manager is honest from the first
-  second. The received counters — never the file size — remain the truth
-  of what is valid, so the pre-allocated hole is never mistaken for
-  progress.
-- **Congestion-aware retries** — HTTP 429 (rate limit) and the 5xx
-  gateway family (502/503/504) are transient, not fatal: the segment
-  re-requests from its own offset inside the existing retry budget, and
-  the server's `Retry-After` hint steers the backoff (capped at 60 s so a
-  hostile header cannot park a download forever). Real refusals
-  (401/403/404 and friends) stay fatal exactly as before.
-
 The **Download settings section** on the Downloads page
 (`daybreak://downloads`) holds the whole configuration where downloads
 live: the Turbo master switch, the parallel connections per download
-(1–32), the experimental connection ramp-up switch (default off), the
+(1–16), the experimental connection ramp-up switch (default off), the
 split threshold (files below 1/2/5/10/20 MB use one
 connection — splitting tiny files costs more than it saves), the
 auto-retry attempts (3/8/16/30), the speed limit (Unlimited up to
 10 MB/s — a cap over one download's connections combined, applied with a
-smooth token bucket rather than abrupt drops), the **max parallel
-downloads** (the queue, Unlimited up to 8 at a time), the **total
-bandwidth limit** (all running downloads combined, Unlimited up to
-100 MB/s), and the save Location (Change… / Use default). Every value
-reads live from the settings store — a change applies to the next
-download without a restart — and the Turbo-dependent rows dim while
-Turbo is off. Running rows on the page and in the tray show percentage,
-a smoothed bytes/s speed, the active connection count and an ETA; queued
-rows read **Queued** with Start now; completed rows carry the Verify
-action and, once run, the checksum verdict.
+smooth token bucket rather than abrupt drops), and the save Location
+(Change… / Use default). Every value reads live from the settings store —
+a change applies to the next download without a restart — and the
+dependent rows dim while Turbo is off. Running rows on the page and in
+the tray show percentage, a smoothed bytes/s speed, the active connection
+count and an ETA.
 
 ### Ad blocking
 
@@ -1992,7 +1911,7 @@ used for the installer or executable icon.
 
 ## Testing checklist
 
-Before every delivery, run the automated half first: `node preflight.js`
+Before every delivery, run the automated half first: `node test/preflight.js`
 (the mechanical failure classes — syntax, manifest, rendering, IPC and
 bridge cross-wiring, inline-script parsing — checked in one command;
 section 0 of CHECKLIST.md). Work through the rows below in order after
@@ -2255,6 +2174,6 @@ pages.js                   → generators for the daybreak:// pages (incl.
                              settings section) + the store-sync wiring +
                              APPS hub
 2FA.html                   → self-contained TOTP authenticator app
-preflight.js               → the runnable automated pre-flight (section 0
-                             of CHECKLIST.md): node preflight.js
+test/preflight.js         → the runnable automated pre-flight (section 0
+                             of CHECKLIST.md): node test/preflight.js
 ```

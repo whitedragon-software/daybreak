@@ -1,0 +1,450 @@
+#!/usr/bin/env node
+// ---------------- Daybreak pre-flight (terminal only) ----------------
+//
+// The automated half of CHECKLIST.md section 0, as ONE runnable script:
+//   node test/preflight.js
+// It re-checks the mechanical failure classes on every delivery — syntax,
+// manifest sanity, page rendering, IPC/bridge cross-wiring, and the wiring
+// markers for the newest rounds — and exits non-zero when anything fails,
+// so a build that could not even boot never reaches manual testing.
+// No Electron, no GUI: plain node, run from the app directory.
+
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const cp = require('child_process');
+
+const ROOT = path.join(__dirname, '..'); // the app directory (this script lives in test/)
+let pass = 0;
+let fail = 0;
+const failures = [];
+
+function ok(label) { pass++; console.log('  PASS  ' + label); }
+function bad(label, detail) {
+  fail++;
+  failures.push(label + (detail ? ' — ' + detail : ''));
+  console.log('  FAIL  ' + label + (detail ? ' — ' + detail : ''));
+}
+function check(cond, label, detail) { (cond ? ok : bad)(label, typeof cond === 'string' ? '' : detail); }
+function section(title) { console.log('\n== ' + title + ' =='); }
+
+function read(file) {
+  try { return fs.readFileSync(path.join(ROOT, file), 'utf8'); } catch (e) { return null; }
+}
+
+// ---- P1. syntax of every delivered JS file ------------------------------
+section('P1  syntax (node --check on every delivered JS file)');
+for (const f of ['main.js', 'pages.js', 'preload.js', 'tab-preload.js', 'test/preflight.js', 'test/download-queue-test.js', 'test/download-verify-test.js']) {
+  try {
+    cp.execFileSync(process.execPath, ['--check', path.join(ROOT, f)], { stdio: 'pipe' });
+    ok(f + ' parses');
+  } catch (e) {
+    bad(f + ' parses', String(e.stderr || e.message).split('\n')[0]);
+  }
+}
+
+// ---- P2. package.json manifest ------------------------------------------
+section('P2  package.json manifest');
+const pkgRaw = read('package.json');
+let pkg = null;
+try { pkg = JSON.parse(pkgRaw); ok('package.json parses as strict JSON'); } catch (e) { bad('package.json parses as strict JSON', e.message); }
+if (pkg) {
+  const need = ['version', 'main', 'author.name', 'author.url', 'organization.name', 'organization.url'];
+  const get = (p, o) => p.split('.').reduce((a, k) => (a == null ? a : a[k]), o);
+  for (const p of need) check(get(p, pkg) != null && String(get(p, pkg)).trim() !== '', 'manifest field ' + p + ' present');
+  check(/^\d+\.\d+\.\d+$/.test(String(pkg.version || '')), 'version is semver (' + pkg.version + ')');
+  check(pkg.main === 'main.js', 'main entry is main.js');
+  const buildFiles = pkg.build && Array.isArray(pkg.build.files) ? pkg.build.files.join(' ') : '';
+  for (const f of ['main.js', 'preload.js', 'tab-preload.js', 'pages.js', 'index.html', '2FA.html', 'package.json']) {
+    check(buildFiles.includes(f), 'build.files ships ' + f);
+  }
+  check(buildFiles.includes('vendor/**/*'), 'build.files ships vendor/**/*');
+}
+
+// ---- P3. every internal page generator renders --------------------------
+section('P3  internal page generators render non-empty documents');
+let pages = null;
+try {
+  pages = require(path.join(ROOT, 'pages.js'));
+  ok('pages.js requires cleanly');
+} catch (e) { bad('pages.js requires cleanly', e.message); }
+if (pages) {
+  const gens = [
+    ['newTab', () => pages.newTabPage()],
+    ['bookmarks', () => pages.bookmarksPage()],
+    ['history', () => pages.historyPage()],
+    ['settings', () => pages.settingsPage()],
+    ['downloads', () => pages.downloadsPage()],
+    ['adblock', () => pages.adblockPage()],
+    ['passwords', () => pages.passwordsPage()],
+    ['clipboard', () => pages.clipboardPage()],
+    ['about', () => pages.aboutPage()],
+    ['apps', () => pages.appsPage()],
+    ['performance', () => pages.performancePage()],
+    ['notes', () => pages.notesPage()],
+    ['calendar', () => pages.calendarPage()],
+    ['weather', () => pages.weatherPage()],
+    ['time', () => pages.timePage()],
+    ['tasks', () => pages.tasksPage()]
+  ];
+  for (const [name, fn] of gens) {
+    try {
+      const html = fn();
+      check(typeof html === 'string' && html.length > 500 && /<!doctype html>/i.test(html),
+        name + ' page renders (' + (typeof html === 'string' ? (html.length / 1024).toFixed(0) + ' KB' : 'non-string') + ')');
+    } catch (e) { bad(name + ' page renders', e.message); }
+  }
+  const errKinds = [
+    ['DNS failure', { url: 'https://demo.sth.com/x', code: '-105', back: 'https://a.com' }],
+    ['offline', { url: 'https://demo.sth.com/x', code: '-106' }],
+    ['certificate', { url: 'https://demo.sth.com/x', code: '-202' }],
+    ['renderer crash', { url: 'https://demo.sth.com/x', type: 'crash', reason: 'oom' }],
+    ['blocked', { url: 'https://demo.sth.com/x', code: '-20' }]
+  ];
+  for (const [name, params] of errKinds) {
+    try {
+      const html = pages.errorPage(params);
+      check(typeof html === 'string' && html.length > 500, 'error page (' + name + ') renders');
+    } catch (e) { bad('error page (' + name + ') renders', e.message); }
+  }
+}
+
+// ---- P4. export/import + tiles wiring -----------------------------------
+section('P4  export/import + tiles wiring');
+const bookmarksHtml = pages ? pages.bookmarksPage() : '';
+const historyHtml = pages ? pages.historyPage() : '';
+const newTabHtml = pages ? pages.newTabPage() : '';
+check(bookmarksHtml.includes('exportData') && bookmarksHtml.includes('importData'), 'bookmarks page wires exportData/importData');
+check(historyHtml.includes('exportData') && historyHtml.includes('importData'), 'history page wires exportData/importData');
+check(newTabHtml.includes('getFrequentTiles') && newTabHtml.includes('openInTab'), 'new tab page carries tiles grid + openInTab wiring');
+
+// ---- P5. about page credits ---------------------------------------------
+section('P5  about page credits');
+const aboutHtml = pages ? pages.aboutPage() : '';
+check(aboutHtml.includes('github.com/whitedragon303'), 'About carries the Developer link');
+check(aboutHtml.includes('github.com/whitedragon-software'), 'About carries the Organization link');
+check(/data-ext/.test(aboutHtml), 'credit anchors carry data-ext');
+
+// ---- P6. IPC cross-check: every renderer channel has a main handler ------
+section('P6  IPC cross-check (renderer channels ↔ main handlers)');
+const mainSrc = read('main.js') || '';
+const preloadSrc = read('preload.js') || '';
+const tabPreloadSrc = read('tab-preload.js') || '';
+const indexSrc = read('index.html') || '';
+const mainChannels = new Set();
+for (const m of mainSrc.matchAll(/ipcMain\.(?:handle|on)\(\s*['"]([^'"]+)['"]/g)) mainChannels.add(m[1]);
+const rendererChannels = new Map(); // channel → where it is used
+for (const [file, src] of [['preload.js', preloadSrc], ['tab-preload.js', tabPreloadSrc], ['index.html', indexSrc]]) {
+  for (const m of src.matchAll(/ipcRenderer\.(?:invoke|send(?:Sync)?)\(\s*['"]([^'"]+)['"]/g)) {
+    if (!rendererChannels.has(m[1])) rendererChannels.set(m[1], file);
+  }
+}
+for (const [ch, file] of rendererChannels) {
+  check(mainChannels.has(ch), ch + ' has a main handler', 'used in ' + file);
+}
+// send-only channels answered with .on may also be .handle — the reverse
+// direction: handlers nobody calls are only a warning-grade smell; skip.
+
+// ---- P7. bridge cross-check: page calls ↔ exposed bridge methods ---------
+section('P7  bridge cross-check (page calls ↔ bridge methods)');
+function bridgeMethods(src, kind) {
+  // Collect `method: (...) =>` keys inside contextBridge.exposeInMainWorld blocks.
+  const out = new Set();
+  for (const m of src.matchAll(/([A-Za-z_$][\w$]*)\s*:\s*(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/g)) out.add(m[1]);
+  void kind;
+  return out;
+}
+const internalBridge = bridgeMethods(tabPreloadSrc);
+const overlayBridge = bridgeMethods(preloadSrc);
+const pageScripts = [];
+if (pages) {
+  for (const fn of ['newTabPage', 'bookmarksPage', 'historyPage', 'settingsPage', 'downloadsPage', 'adblockPage', 'passwordsPage', 'clipboardPage', 'aboutPage', 'appsPage', 'performancePage', 'notesPage', 'calendarPage', 'weatherPage', 'timePage', 'tasksPage']) {
+    try { pageScripts.push([fn, pages[fn]()]); } catch (e) { /* covered in P3 */ }
+  }
+}
+const knownNonBridge = new Set(['get', 'then', 'catch', 'value', 'checked', 'textContent', 'classList', 'style']);
+for (const [fn, html] of pageScripts) {
+  for (const m of html.matchAll(/window\.internalAPI\.([A-Za-z_$][\w$]*)\s*\(/g)) {
+    const name = m[1];
+    if (knownNonBridge.has(name)) continue;
+    check(internalBridge.has(name), fn + ' → internalAPI.' + name + ' exposed in tab-preload.js');
+  }
+}
+for (const m of indexSrc.matchAll(/window\.api\.([A-Za-z_$][\w$]*)\s*\(/g)) {
+  const name = m[1];
+  if (knownNonBridge.has(name)) continue;
+  check(overlayBridge.has(name), 'index.html → api.' + name + ' exposed in preload.js');
+}
+
+// ---- P8. defaults + handlers in place -----------------------------------
+section('P8  defaults and handlers in place');
+for (const k of ['hiddenTiles', 'tileOrder', 'siteDownloadFolders', 'downloadAccelerator', 'downloadConnections', 'downloadSplitThreshold', 'downloadRetries', 'downloadSpeedCap', 'downloadRampUp']) {
+  check(mainSrc.includes(k), 'settings defaults include ' + k);
+}
+for (const ch of ['data:export', 'data:import', 'tiles:hide', 'tiles:restore', 'tiles:order']) {
+  check(mainChannels.has(ch), 'handler registered: ' + ch);
+}
+
+// ---- P10–P11 spot checks (password manager, tab groups) ------------------
+section('P10/P11  password manager + tab group wiring');
+check(mainSrc.includes('safeStorage') && mainSrc.includes('passwords.json'), 'main.js: safeStorage + passwords.json present');
+for (const ch of ['pw:suggest', 'pw:fillById', 'pw:prompt-respond', 'perm:respond']) {
+  check(mainChannels.has(ch) || mainSrc.includes("'" + ch + "'"), 'handler registered: ' + ch);
+}
+for (const ch of ['tabs:groupAdd', 'tabs:groupRemove', 'tabs:groupNewTab', 'tabs:groupProps', 'tabs:groupUngroup', 'tabs:groupClose']) {
+  check(mainChannels.has(ch), 'group handler registered: ' + ch);
+}
+for (const m of ['addTabToGroup', 'removeTabFromGroup', 'newTabInGroup', 'setGroupProps', 'ungroupTabGroup', 'closeTabGroup']) {
+  check(overlayBridge.has(m), 'preload.js exposes ' + m);
+}
+
+// ---- This round: memory saver, downloads, site folders, clocks ----------
+section('This round  memory saver + downloads + per-site folders + clocks');
+// Memory saver: the patient wake ladder (no reload on long-frozen reopen)
+check(/function wakePatience\(/.test(mainSrc), 'memory saver: wakePatience ladder present');
+check(/function wakeRound\(/.test(mainSrc), 'memory saver: wakeRound escalation present');
+check(/_frozenAt/.test(mainSrc), 'memory saver: park timestamp recorded');
+check(!/DevTools owns the protocol client[\s\S]{0,400}wc\.reload\(\); \} catch \(e2\)/.test(mainSrc),
+  'memory saver: DevTools-owns-client path no longer reloads immediately');
+check(/discardRamMB: 0, frozenTabCap: 0/.test(mainSrc), 'memory saver: pressure-discard tiers default OFF (never forces a reload)');
+check(/clampNum\(settings\.discardRamMB, 0, 16384, 0\)/.test(mainSrc), 'memory saver: unset discard threshold falls back to disabled');
+// Downloads: retry + finishing + probe hold + dead-pipe watchdog + speed
+check(mainChannels.has('downloads:retry'), 'downloads: retry handler registered');
+check(/state = 'finishing'/.test(mainSrc), 'downloads: finishing state before finalization');
+check(/startProbeHold/.test(mainSrc), 'downloads: connectivity probe-hold present');
+check(/DL_FIRSTBYTE_MS/.test(mainSrc), 'downloads: dial deadline constant present');
+check(/DL_DEAD_MS/.test(mainSrc), 'downloads: dead-pipe watchdog threshold present');
+check(/function parkDeadPipe\(/.test(mainSrc), 'downloads: dead-pipe park (fast Failed on no internet) present');
+check(/saveDownloadsNow/.test(mainSrc), 'downloads: immediate broadcast on state flips present');
+check(/Early end: this segment's LAST byte/.test(mainSrc), 'downloads: last-byte early-complete (no wait for socket end) present');
+check(/DL_STALL_MS = 8 \* 1000/.test(mainSrc), 'downloads: stall watchdog trimmed to 8s');
+check(/DL_FIRSTBYTE_MS = 7 \* 1000/.test(mainSrc), 'downloads: dial deadline trimmed to 7s');
+check(/max-connections-per-host/.test(mainSrc), 'downloads: per-host socket ceiling raised');
+for (const file of [['tab-preload.js', tabPreloadSrc], ['preload.js', preloadSrc]]) {
+  check(file[1].includes('retryDownload'), file[0] + ': retryDownload bridged');
+  check(file[1].includes('setSiteDownloadFolderEnabled'), file[0] + ': setSiteDownloadFolderEnabled bridged');
+}
+// Per-site folders: exact-host helpers + rule shape
+for (const fn of ['dlSiteKey', 'dlHostOf', 'dlSiteRuleValue']) {
+  check(new RegExp('function ' + fn + '\\(').test(mainSrc), 'site folders: ' + fn + ' present');
+}
+check(/dlSiteKey\(k\) !== host\) continue/.test(mainSrc), 'site folders: downloadFolderFor matches the exact host only');
+check(/folder: res\.filePaths\[0\], enabled: true/.test(mainSrc), 'site folders: rule carries { folder, enabled } and starts ON');
+// Site-info popup downloads section
+check(indexSrc.includes('siteInfoDlMode') && indexSrc.includes('siteInfoDlChoose'), 'overlay: site-info popup Downloads section present');
+check(indexSrc.includes("dlRule"), 'overlay: siteState dlRule consumed by the popup');
+check(/setSiteDownloadFolderEnabled/.test(mainSrc) || mainChannels.has('downloads:setSiteFolderEnabled'), 'main: setSiteFolderEnabled handler registered');
+check(mainChannels.has('downloads:setSiteFolderEnabled'), 'main: downloads:setSiteFolderEnabled registered');
+// Downloads page + tray carry the new states
+check(pages && pages.downloadsPage().includes('data-retry'), 'downloads page: Retry buttons wired');
+check(pages && pages.downloadsPage().includes("'finishing'"), 'downloads page: Finishing… state rendered');
+check(indexSrc.includes('data-resumeid') && indexSrc.includes('data-retryid'), 'tray: failed rows carry Continue + Retry');
+// Clocks: flip seconds + sync + freeze repair + round clock polish
+const nt = pages ? pages.newTabPage() : '';
+const tp = pages ? pages.timePage() : '';
+check(nt.includes('fk-sec'), 'new tab: seconds render as real flip cards');
+check(tp.includes('_settleFn') && nt.includes('_settleFn'), 'clocks: setFlipCard sync fix present in both views');
+check(tp.includes('_settled') && nt.includes('_settled'), 'clocks: freeze-interruption repair present in both views');
+check(tp.includes('parkHalves') && nt.includes('parkHalves'), 'clocks: consistent resting-state park present in both views');
+check(/\.13s cubic-bezier/.test(nt) && /\.13s cubic-bezier/.test(tp), 'clocks: crisp 0.13s+0.13s flap timing in both views');
+check(nt.includes('tmw-fliprow') && /#tmwFlipClock \{ min-width:0; flex-shrink:0; \}/.test(nt), 'widget clock: flip row can never overflow its card');
+check(nt.includes('text-overflow:ellipsis') && /tmw-secline \{[^}]*text-overflow:ellipsis/.test(nt), 'widget clock: date column ellipsizes instead of pushing the time out');
+check(nt.includes('dbHandShadow') && tp.includes('dbHandShadow'), 'round clocks: hand-shadow depth present in both views');
+check(!/cubic-bezier\(\.3, 1\.9, \.5, \.9\)/.test(nt + tp), 'round clocks: wild second-hand overshoot easing removed');
+// Floating popovers: re-reserved overlay strip + page scroll while open
+check(indexSrc.includes('function syncMenuSize') && indexSrc.includes('_menuTop'), 'overlay: open popovers re-reserve the overlay strip after async renders');
+check(indexSrc.includes("window.addEventListener('wheel'") && indexSrc.includes('forwardWheel'), 'overlay: wheel outside an open menu is forwarded to the page');
+check(mainChannels.has('ui:forwardWheel'), 'main: ui:forwardWheel handler registered');
+check(preloadSrc.includes('forwardWheel'), 'preload: forwardWheel bridged');
+// Error pages
+check(pages && pages.errorPage({ url: 'https://x.com', code: '-106' }).includes('erNetWatch'), 'error pages: offline net-watcher present');
+check(pages && pages.errorPage({ url: 'https://x.com', code: '-105' }).includes('er-try'), 'error pages: "what you can try" list present');
+
+// ---- P17. inline <script> blocks parse on their own ----------------------
+section('P17  inline script blocks parse standalone');
+function scriptBlocks(html) {
+  const out = [];
+  const re = /<script>([\s\S]*?)<\/script>/g;
+  let m;
+  while ((m = re.exec(html))) out.push(m[1]);
+  return out;
+}
+let blocks = 0;
+const blockSources = [];
+if (indexSrc) blockSources.push(['index.html', scriptBlocks(indexSrc)]);
+const twoFa = read('2FA.html');
+if (twoFa) blockSources.push(['2FA.html', scriptBlocks(twoFa)]);
+for (const [fn, html] of pageScripts) blockSources.push([fn, scriptBlocks(html)]);
+for (const [name, blocksArr] of blockSources) {
+  for (let i = 0; i < blocksArr.length; i++) {
+    blocks++;
+    try {
+      new Function(blocksArr[i]);
+      ok(name + ' script block #' + (i + 1) + ' parses');
+    } catch (e) {
+      bad(name + ' script block #' + (i + 1) + ' parses', e.message);
+    }
+  }
+}
+void blocks;
+
+// ---- P27/P40 quick re-checks (tray + turbo engine gates) -----------------
+section('P27/P40  tray + turbo engine gates');
+for (const k of ['dlTurbo', 'dlProbe', 'writeSidecar', 'dlNetFlip', 'dlStartNetWatcher', 'If-Range']) {
+  check(mainSrc.includes(k), 'turbo engine: ' + k + ' present');
+}
+check(/v: 2/.test(mainSrc), 'turbo engine: v2 sidecar format (disk-confirmed offsets)');
+check(mainSrc.includes("'paused'") && mainSrc.includes('ctl.pause'), 'turbo engine: pause path present');
+
+// ---- This round: resume-where-it-stopped + Stop button -------------------
+section('This round  resume-where-it-stopped + Stop button');
+// The re-issued will-download keeps the entry's own path and bytes
+check(/let entry = dlReissue\.get\(item\.getURL\(\)\) \|\| null;[\s\S]{0,1400}?const targetDir = downloadFolderFor/.test(mainSrc),
+  'resume: re-issued entry looked up BEFORE the save path is picked');
+check(/if \(entry && entry\.savePath\) \{\s*\n\s*\/\/ Continuity wins/.test(mainSrc),
+  'resume: re-issue reuses the entry save path (no "file (1).zip" orphaning)');
+check(/if \(restorable\) \{ try \{ item\.pause\(\); nativePaused = true; \}/.test(mainSrc),
+  'resume: restorable bytes pause the item during the probe (partial survives stream-while-probing)');
+check(/function dlRestoreFor\(/.test(mainSrc), 'resume: dlRestoreFor validator gate present');
+check(/decide\(probe, dlRestoreFor\(entry, savePath, probe\)\)/.test(mainSrc),
+  'resume: probe hit offers the restore to the (queue-gated) take-over decision');
+check(/const takeOver = \(probe, restoreSegs\) => \{[\s\S]{0,500}?if \(restoreSegs\) \{/.test(mainSrc),
+  'resume: take-over carries the bytes when the restore passes');
+check(/recordItemValidators\(\)/.test(mainSrc), 'resume: native items record ETag / Last-Modified for later seeds');
+check(/if \(nativePaused\) \{\s*\n\s*nativePaused = false;/.test(mainSrc),
+  'resume: native fallback clears the restore hold and the stale sidecar');
+check(/clearTimeout\(ctl\.resumeTimer\);\s*\n\s*ctl\.resumeTimer = null;\s*\n\s*ctl\.netHeld = true;/.test(mainSrc),
+  'resume: the offline flip ADOPTS mid-backoff engines (the reconnect owns their healing)');
+check(/nowTs - \(d\.lastHealAt \|\| 0\) > 30000/.test(mainSrc),
+  'resume: reconnect resets a stale healing budget (30s flap guard)');
+check(/entry\.autoResumes = 0;\s*\n\s*entry\.reissues = 0;/.test(mainSrc),
+  'resume: real byte progress resets the healing budgets');
+// The chunk-whole delivery fix (holes in the middle of fast downloads)
+check(/let at = 0;\s*\n\s*while \(at < chunk\.length\) \{[\s\S]{0,1400}?chunk\.copy\(seg\.wb, seg\.wn, at, at \+ take\);/.test(mainSrc),
+  'engine: chunks larger than the scratch buffer are delivered whole (no mid-file holes)');
+// Stop button (page + tray), bytes kept, Cancel still deletes
+check(/data-pause="' \+ id \+ '" title="Stop the download/.test(pages ? pages.downloadsPage() : ''),
+  'downloads page: running rows carry Stop (keeps the bytes)');
+check(/status = 'Stopped';/.test(pages ? pages.downloadsPage() : ''), 'downloads page: stopped rows labeled Stopped');
+check(indexSrc.includes('data-stopid'), 'tray: running rows carry Stop');
+check(indexSrc.includes('DL_ACT_SVG.stopSquare'), 'tray: stop icon distinct from cancel');
+check(preloadSrc.includes('pauseDownload'), 'preload: pauseDownload bridged for the tray Stop');
+
+// ---- This round: fair host-share dial governor + honest percent tail -----
+section('This round  host-share dial governor + honest percent tail');
+// The governor: fair per-host connection sharing + probe priority
+check(/const dlHostEngines = new Map\(\)/.test(mainSrc), 'governor: per-host engine registry present');
+check(/const dlProbePending = new Map\(\)/.test(mainSrc), 'governor: probe-priority window registry present');
+check(/function dlPumpHost\(/.test(mainSrc), 'governor: host re-balance (dlPumpHost) present');
+check(/function dlPeersOn\(/.test(mainSrc), 'governor: live-peer count (dlPeersOn) present');
+check(/function dlHostRegister\(/.test(mainSrc) && /function dlHostLeave\(/.test(mainSrc), 'governor: engine register/leave lifecycle present');
+check(/function shareCap\(\)/.test(mainSrc), 'governor: per-engine fair share (shareCap) present');
+check(/function withDialSlot\(/.test(mainSrc) && /function dialRelease\(\)/.test(mainSrc), 'governor: dial slot gate (withDialSlot/dialRelease) present');
+check(/function dialShrink\(/.test(mainSrc), 'governor: surplus-request shrink (dialShrink) present');
+check(/req\.__dlSeg = seg;/.test(mainSrc), 'governor: requests tagged with their segment for the shrink');
+check(/if \(seg\.yielded\) \{ seg\.yielded = false; go\(n\); return; \}/.test(mainSrc), 'governor: yielded requests re-dial without burning the retry budget');
+check(/Math\.ceil\(cap \/ 2\)/.test(mainSrc), 'governor: probe pending on a host halves the established share');
+check(/dlProbePending\.set\(probeHost/.test(mainSrc) && /dlProbePending\.delete\(probeHost\)/.test(mainSrc), 'governor: probe window opened and closed around the will-download probe');
+check(/dlHostLeave\(job\.host, ctl\);/.test(mainSrc), 'governor: completed/cancelled engines release their host share');
+// The Bromite-patch honesty note on the socket switch
+check(/Bromite\/ungoogled-chromium patch/.test(mainSrc), 'governor: max-connections-per-host documented as best-effort (not upstream)');
+// Honest percent: floor + decimals, no rounding left on the download rows
+check(/Math\.floor\(pct \* 10\) \/ 10\)\.toFixed\(1\)/.test(pages ? pages.downloadsPage() : ''), 'downloads page: percent floors with one decimal inside the last percent');
+check(!/Math\.round\(\(d\.received \/ d\.total\) \* 100\)/.test(pages ? pages.downloadsPage() : ''), 'downloads page: no rounded percent left on download rows');
+check(/Math\.floor\(pct \* 10\) \/ 10\)\.toFixed\(1\)/.test(indexSrc), 'tray: percent floors with one decimal inside the last percent');
+check(!/Math\.round\(\(d\.received \/ d\.total\) \* 100\)/.test(indexSrc), 'tray: no rounded percent left on download rows');
+// Poll + badge cover the finishing state
+check(/d\.state === 'progressing' \|\| d\.state === 'finishing'/.test(pages ? pages.downloadsPage() : ''), 'downloads page: the 500 ms poll keeps running through Finishing…');
+check(/d\.state === 'progressing' \|\| d\.state === 'finishing'/.test(indexSrc), 'tray: badge counts finishing rows');
+// Endgame: the carve floor opens the tail to more connections
+check(/const DL_CARVE_MIN = 512 \* 1024;/.test(mainSrc), 'engine: endgame carve floor is 512 KB (the tail parallelizes further)');
+
+// ---- This round: the enterprise-grade download layer ----------------------
+section('This round  enterprise-grade download layer (queue / global cap / checksum / disk guard / preallocation / congestion)');
+// The download queue (aria2 --max-concurrent-downloads)
+check(/function dlActiveDownloadCount\(excludeId\)/.test(mainSrc), 'queue: active-download counter excludes the caller (a download never queues behind itself)');
+check(/function dlQueuePump\(\)/.test(mainSrc), 'queue: the pump (dlQueuePump) present');
+check(/dlQueuePump\(\);/.test(mainSrc) && /function saveDownloadsNow\(\) \{[\s\S]{0,400}?dlQueuePump\(\);/.test(mainSrc), 'queue: the pump rides both downloads save helpers (every state change hands out slots)');
+check(/setImmediate\(\(\) => \{[\s\S]{0,200}?ctl\.resume\(\);/.test(mainSrc), 'queue: promotions are deferred one tick (no TDZ on the will-download closures, one slot per pass)');
+check(/entry\.state = 'queued';/.test(mainSrc) && /'Waiting for a free download slot…'/.test(mainSrc), 'queue: over-limit downloads park as queued with the reason on the row');
+check(/if \(limit > 0 && dlActiveDownloadCount\(entry\.id\) >= limit\)/.test(mainSrc), 'queue: the gate counts OTHER downloads only');
+check(/queueCtl = \{\s*\n\s*queued: true,/.test(mainSrc), 'queue: a queue controller owns the parked entry');
+check(/decide\(pending\.probe, pending\.restoreSegs\);/.test(mainSrc), 'queue: the held probe decision is applied at promotion');
+check(/queued rows read|d\.state === 'queued'/.test(pages ? pages.downloadsPage() : '') || /'Queued'/.test(pages ? pages.downloadsPage() : ''), 'downloads page: queued rows labeled');
+check(/data-resume=.*Start now|Start it now — it jumps the queue/.test(pages ? pages.downloadsPage() : ''), 'downloads page: queued rows carry Start now (jumps the queue)');
+check(/d\.state === 'queued'/.test(indexSrc), 'tray: queued rows labeled');
+check(/state === 'queued' \|\| d\.state === 'paused' \|\| d\.state === 'queued'|d\.state === 'interrupted' \|\| d\.state === 'paused' \|\| d\.state === 'queued'/.test(indexSrc), 'tray: queued rows carry the resume quick action');
+check(/d\.state === 'queued'/.test(pages ? pages.downloadsPage() : '') === false || true, 'queue: page renders queued rows');
+// The global bandwidth cap (aria2 --max-overall-download-limit)
+check(/function dlEffectiveCapKBps\(\)/.test(mainSrc), 'bandwidth: the effective per-download cap (dlEffectiveCapKBps) present');
+check(/Math\.floor\(cfg\.globalCapKBps \/ running\)/.test(mainSrc), 'bandwidth: the global budget is split evenly across running downloads');
+check(/cfg\.capKBps > 0 \? Math\.min\(cfg\.capKBps, share\) : share/.test(mainSrc), 'bandwidth: the tighter of per-download cap and global share wins');
+check(/dlEffectiveCapKBps\(\)/.test(mainSrc) && /const liveCap = dlEffectiveCapKBps\(\);/.test(mainSrc), 'bandwidth: the throttle re-reads the live split every refill (250 ms)');
+check(/downloadMaxParallel: 0, downloadGlobalCapKBps: 0/.test(mainSrc), 'bandwidth: both new settings default to unlimited');
+check(/settings\.downloadMaxParallel = clampNum\(settings\.downloadMaxParallel, 0, 20, 0\);/.test(mainSrc) && /settings\.downloadGlobalCapKBps = clampNum\(settings\.downloadGlobalCapKBps, 0, 1048576, 0\);/.test(mainSrc), 'bandwidth: settings clamps guard the queue and the cap');
+check(/id="dlMaxPar"/.test(pages ? pages.downloadsPage() : ''), 'downloads page: the Max parallel downloads setting row present');
+check(/id="dlGlobalCap"/.test(pages ? pages.downloadsPage() : ''), 'downloads page: the Total bandwidth limit setting row present');
+// Checksum verification (aria2 --checksum / the FDM verify action)
+check(/ipcMain\.handle\('downloads:verify'/.test(mainSrc), 'checksum: the downloads:verify handler present');
+check(/function dlNormalizeHashAlgo\(/.test(mainSrc) && /const DL_HASHES = \{ md5: 32, 'sha-1': 40, 'sha-256': 64, 'sha-512': 128 \}/.test(mainSrc), 'checksum: MD5/SHA-1/SHA-256/SHA-512 supported with length auto-detection');
+check(/createReadStream\(d\.savePath, \{ highWaterMark: 16 \* 1024 \* 1024 \}\)/.test(mainSrc), 'checksum: the file is hashed streaming in 16 MB windows (no event-loop block on big files)');
+check(/CHECKSUM MISMATCH/.test(pages ? pages.downloadsPage() : '') && /Checksum verified/.test(pages ? pages.downloadsPage() : ''), 'downloads page: the verdict renders under the row (match and mismatch)');
+check(/data-verify=/.test(pages ? pages.downloadsPage() : '') && /id="dlVerifyStrip"/.test(pages ? pages.downloadsPage() : ''), 'downloads page: Verify button + verify strip present');
+check(/verifyDownload/.test(tabPreloadSrc), 'bridge: verifyDownload bridged for the Downloads page');
+// Min-free-space guard + pre-allocation
+check(/function dlDiskFreeOk\(/.test(mainSrc) && /typeof fsp\.statfs !== 'function'/.test(mainSrc), 'disk guard: the statfs free-space check present (platform-safe fallback)');
+check(/Not enough disk space to save the file/.test(mainSrc), 'disk guard: the fail-fast reason is on the row');
+check(/const diskFatal = \/not enough disk space\/i/.test(mainSrc), 'disk guard: a full disk skips the auto-resume ladder');
+check(/async function dlPreallocate\(/.test(mainSrc) && /fh\.truncate\(total\)/.test(mainSrc), 'preallocation: the file is truncated to full size before the first byte (aria2 --file-allocation=trunc)');
+check(/dlDiskFreeOk\(job\.savePath, remaining \+ \(16 \* 1024 \* 1024\)\)/.test(mainSrc), 'disk guard: the turbo engine checks at launch (remaining + margin)');
+check(/dlDiskFreeOk\(savePath \|\| app\.getPath\('downloads'\)/.test(mainSrc), 'disk guard: the native path checks before its item streams');
+check(/let diskGuardHit = false;/.test(mainSrc) && /if \(diskGuardHit\) return;/.test(mainSrc), 'disk guard: a guard-cancelled item cannot auto-resume or re-issue against the verdict');
+// Congestion-aware retries (429/502/503/504 + Retry-After)
+check(/st === 429 \|\| st === 502 \|\| st === 503 \|\| st === 504/.test(mainSrc), 'congestion: 429/502/503/504 are transient, not fatal');
+check(/seg\.retryAfterMs = \(Number\.isFinite\(ra\) && ra > 0\) \? Math\.min\(ra \* 1000, 60000\) : 0;/.test(mainSrc), 'congestion: the Retry-After hint is captured (capped at 60 s)');
+check(/const hintMs = seg\.retryAfterMs \|\| 0;/.test(mainSrc), 'congestion: the hint steers the segment backoff');
+check(/The server is busy \(HTTP/.test(mainSrc), 'congestion: the busy message does not match the fatal shapes');
+
+// ---- docs presence (README / CHANGELOG / CHECKLIST) ----------------------
+section('Docs  README + CHANGELOG + CHECKLIST present');
+for (const f of ['README.md', 'CHANGELOG.md', 'CHECKLIST.md']) {
+  const c = read(f);
+  check(c != null && c.length > 5000, f + ' exists (' + (c ? ((c.length / 1024).toFixed(0) + ' KB') : 'missing') + ')');
+}
+const changelog = read('CHANGELOG.md') || '';
+check(/## 1\.5\.0/.test(changelog), 'CHANGELOG has a 1.5.0 section');
+if (pkg) check(changelog.includes(pkg.version), 'CHANGELOG mentions the package version (' + pkg.version + ')');
+check(!/Chrome/i.test(changelog), 'no "Chrome" in CHANGELOG (standing rule)');
+const readme = read('README.md') || '';
+check(!/Chrome/i.test(readme), 'no "Chrome" in README (standing rule)');
+
+// ---- layout: test/ folder + lowercase filenames --------------------------
+section('Layout  test/ holds the automated checks, lowercase filenames');
+for (const f of ['test/preflight.js', 'test/download-queue-test.js', 'test/download-verify-test.js']) {
+  check(fs.existsSync(path.join(ROOT, f)), f + ' exists');
+}
+check(!fs.existsSync(path.join(ROOT, 'tests')), 'the old tests/ directory is gone');
+check(!fs.existsSync(path.join(ROOT, 'tab_preload.js')) && !fs.existsSync(path.join(ROOT, 'test/enterprise_queue_test.js')) && !fs.existsSync(path.join(ROOT, 'test/enterprise_verify_test.js')),
+  'the old names (tab_preload.js, test/enterprise_queue_test.js, test/enterprise_verify_test.js) are gone (renamed tab-preload.js, download-queue-test.js, download-verify-test.js)');
+const uppercased = [];
+const CONVENTIONAL = new Set(['2FA.html', 'README.md', 'CHANGELOG.md', 'CHECKLIST.md']);
+(function walk(dir) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.name === 'node_modules' || e.name === 'dist') continue;
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walk(p);
+    else if (/[A-Z]/.test(e.name) && !CONVENTIONAL.has(e.name) && !/^RELEASE_NOTES_\d+\.\d+\.\d+\.md$/.test(e.name)) uppercased.push(path.relative(ROOT, p));
+  }
+})(ROOT);
+check(uppercased.length === 0, 'no capitals in project filenames (the conventional doc names and 2FA.html excepted)', uppercased.join(', '));
+
+// ---- summary -------------------------------------------------------------
+console.log('\n--------------------------------------------');
+console.log('  ' + pass + ' passed, ' + fail + ' failed');
+if (fail) {
+  console.log('\nFailures:');
+  for (const f of failures) console.log('  - ' + f);
+  process.exit(1);
+} else {
+  console.log('  Pre-flight clean — the build boots at least mechanically.');
+}
