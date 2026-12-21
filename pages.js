@@ -11,24 +11,31 @@
 
 const pkg = require('./package.json');
 
-// Developer identity shown on the About page. The author / organization
-// fields in package.json are the source of truth — aboutPage() reads those
-// first and only falls back to these constants when a field is missing,
-// so the package metadata and the rendered credits cannot drift apart.
-// The source-code entry deliberately displays as "Daybreak" (the tooltip
-// and the href carry the real repository URL).
+// Developer identity shown on the About page. The Organization row follows
+// package.json's `organization` field (the company of record — the same
+// name the exe's Company metadata and the installer publisher carry);
+// the Developer row stays the person who wrote the app, because package
+// json's `author` field is consumed by electron-builder as the LEGAL
+// COMPANY name (it becomes the exe's CompanyName), so it can no longer
+// double as the developer credit without the two drifting apart. These
+// constants are the source of truth for the Developer row; aboutPage()
+// reads `organization` first and only falls back here when the field is
+// missing, so the package metadata and the rendered credits cannot drift
+// apart. The source-code entry deliberately displays as "Daybreak" (the
+// tooltip and the href carry the real repository URL).
 const DEVELOPER = { name: 'WhiteDragon303', url: 'https://github.com/whitedragon303' };
 const ORGANIZATION = { name: 'WhiteDragon Software', url: 'https://github.com/whitedragon-software' };
 const SOURCE_CODE = { name: 'Daybreak', url: 'https://github.com/whitedragon-software/daybreak' };
 
 // Normalizes a package.json author-style field: npm allows it to be either
 // a plain string ("Name") or an object ({ name, url }). `fallback` supplies
-// whatever the field itself does not carry.
+// whatever the field itself does not carry (it may be omitted entirely).
 function credit(meta, fallback) {
+  const fb = fallback || {};
   const m = (meta && typeof meta === 'object') ? meta : (meta ? { name: String(meta) } : {});
   return {
-    name: m.name || fallback.name,
-    url: m.url || fallback.url || ''
+    name: m.name || fb.name,
+    url: m.url || fb.url || ''
   };
 }
 
@@ -3281,7 +3288,10 @@ function historyPage() {
 //   memorySaverEnabled      → Performance
 //   (Downloads / About are actions and links, no new keys)
 function settingsPage() {
-  const dev = credit(pkg.author, DEVELOPER);
+  // The Developer row is the person (DEVELOPER above — package.json's
+  // `author` is the legal company name now, see the constants' comment);
+  // the Organization row still follows package.json when present.
+  const dev = credit(DEVELOPER, DEVELOPER);
   const org = credit(pkg.organization, ORGANIZATION);
   const link = (c, label) => c.url
     ? `<a data-ext href="${escapeHtml(c.url)}" title="${escapeHtml(c.url)}" style="color:var(--accent);text-decoration:none;font-size:inherit">${escapeHtml(label || c.name)}</a>`
@@ -6531,7 +6541,10 @@ ${script}</script>
 }
 
 function aboutPage() {
-  const dev = credit(pkg.author, DEVELOPER);
+  // The Developer row is the person (DEVELOPER above — package.json's
+  // `author` is the legal company name now, see the constants' comment);
+  // the Organization row still follows package.json when present.
+  const dev = credit(DEVELOPER, DEVELOPER);
   const org = credit(pkg.organization, ORGANIZATION);
   const link = (c, label) => c.url
     ? `<a data-ext href="${escapeHtml(c.url)}" title="${escapeHtml(c.url)}" style="color:var(--accent);text-decoration:none;font-size:inherit">${escapeHtml(label || c.name)}</a>`

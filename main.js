@@ -395,6 +395,16 @@ function stateFromSender(sender) {
     for (const [, tab] of st.tabs) {
       if (tab.view && !tab.view.webContents.isDestroyed() && tab.view.webContents === sender) return st;
     }
+    // Parked spare views are not tabs yet, but a spare parked on an internal
+    // page is ALREADY RUNNING that page — its boot-time IPC (env, settings,
+    // tiles, the shared store) must resolve to the window that owns the
+    // pool, or the parked page would boot on defaults and the park-hit
+    // reopen path in createTab would surface that wrong boot as the tab.
+    if (st.spareViews && st.spareViews.length) {
+      for (const spare of st.spareViews) {
+        if (spare && !spare.webContents.isDestroyed() && spare.webContents === sender) return st;
+      }
+    }
   }
   return null;
 }
@@ -499,6 +509,19 @@ function broadcastStore(kind) {
       if (!url.startsWith('daybreak:')) continue;
       try { tab.view.webContents.send('store:changed', kind); } catch (e) { /* never let a notice break a save */ }
     }
+    // Parked spares run internal pages too (the park-hit instant reopen) —
+    // they listen for exactly the same announcements, or a page that became
+    // a tab while parked would show pre-park data until something else
+    // happened to refresh it.
+    if (st.spareViews && st.spareViews.length) {
+      for (const spare of st.spareViews) {
+        if (!spare || spare.webContents.isDestroyed()) continue;
+        let url = '';
+        try { url = spare.webContents.getURL(); } catch (e) { continue; }
+        if (!url.startsWith('daybreak:')) continue;
+        try { spare.webContents.send('store:changed', kind); } catch (e) { /* never let a notice break a save */ }
+      }
+    }
   }
 }
 const broadcastTimers = {};
@@ -555,6 +578,18 @@ ipcMain.handle('sharedstore:set', (e, key, value) => {
       try { url = tab.view.webContents.getURL(); } catch (err) { continue; }
       if (!url.startsWith('daybreak:')) continue;
       try { tab.view.webContents.send('dbstore:changed', { key, value }); } catch (err) { /* cosmetic */ }
+    }
+    // The same rule the store:changed broadcast follows: parked spares are
+    // live internal pages and must see the echo, or the park-hit reopen
+    // would surface a Tasks/Weather widget frozen at park time.
+    if (st.spareViews && st.spareViews.length) {
+      for (const spare of st.spareViews) {
+        if (!spare || spare.webContents.isDestroyed()) continue;
+        let url = '';
+        try { url = spare.webContents.getURL(); } catch (err) { continue; }
+        if (!url.startsWith('daybreak:')) continue;
+        try { spare.webContents.send('dbstore:changed', { key, value }); } catch (err) { /* cosmetic */ }
+      }
     }
   }
   return true;
@@ -2126,10 +2161,21 @@ function tabViewWebPreferences(st) {
 // open — a few hundred milliseconds before the requested page could even
 // begin to parse, very visible on internal pages whose HTML is otherwise
 // served from memory. One spare WebContentsView per window is kept
-// pre-created and parked on about:blank: its renderer process is already
-// alive, so createTab hands the user's URL to a view that EXISTS instead of
-// first spawning one. topUpSpareView refills the pool a beat after each
-// pop, so the tab after this one is covered too.
+// pre-created: its renderer process is already alive, so createTab hands
+// the user's URL to a view that EXISTS instead of first spawning one.
+// topUpSpareView refills the pool a beat after each pop, so the tab after
+// this one is covered too.
+//
+// And the park goes further than "renderer is warm": when the homepage is
+// an internal page (the default daybreak://newtab is), the spare is parked
+// ON it, so the page boots, parses from the memory cache, paints and
+// hydrates while it waits. createTab then detects that the view already
+// shows the exact URL the new tab wants and simply claims it — the new tab
+// opens with the dashboard already on screen, no navigation at all (the
+// park-hit path in createTab). createTabView itself no longer stops or
+// clears the view it returns: stopping would abort a parked page's
+// in-flight subresources, and only the caller knows whether it will
+// navigate (and needs the cleanup) or claim the park as-is.
 function createTabView(st) {
   let view = null;
   while (st.spareViews && st.spareViews.length) {
@@ -2145,11 +2191,34 @@ function createTabView(st) {
   // feels slow" signal — removing it makes even a short load read as
   // instant, and it is one call per view, not per navigation.
   try { view.setBackgroundColor(pageBackgroundColor()); } catch (e) { /* cosmetic */ }
-  // The spare was parked on about:blank so its process would spawn; that
-  // placeholder must never surface as a back-button entry in the real tab.
-  try { view.webContents.stop(); } catch (e) { /* nothing loading */ }
-  try { view.webContents.navigationHistory.clear(); } catch (e) { /* fresh enough */ }
   return view;
+}
+
+// The URL a spare renderer parks on. The internal homepage (daybreak://…
+// by default) makes the spare a pre-built, pre-painted copy of exactly
+// what a new tab opens; any other homepage parks neutral on about:blank —
+// an external site must never be fetched for a hidden view nobody asked
+// for.
+function spareParkUrl() {
+  try {
+    const home = normalizeUrl(settings.homepage || 'daybreak://newtab');
+    if (home.startsWith('daybreak://')) return home;
+  } catch (e) { /* unparseable homepage — park neutral */ }
+  return 'about:blank';
+}
+
+// Do two URLs name the same daybreak:// page? A parked page commits with a
+// trailing slash (daybreak://newtab → daybreak://newtab/), which would
+// never string-equal the homepage the tab was asked to open — compare
+// protocol + host + path + query with trailing slashes folded away.
+function internalUrlMatches(a, b) {
+  try {
+    const pa = new URL(a), pb = new URL(b);
+    return pa.protocol === pb.protocol &&
+      pa.hostname.toLowerCase() === pb.hostname.toLowerCase() &&
+      pa.pathname.replace(/\/+$/, '') === pb.pathname.replace(/\/+$/, '') &&
+      pa.search === pb.search;
+  } catch (e) { return a === b; }
 }
 
 // The background a tab view paints while its next page parses: the theme's
@@ -2178,9 +2247,16 @@ function topUpSpareView(st) {
   const view = new WebContentsView({ webPreferences: tabViewWebPreferences(st) });
   view.setBackgroundColor(pageBackgroundColor());
   st.spareViews.push(view);
-  // Park on about:blank: the navigation is what forces Chromium to allocate
-  // the renderer process — an un-navigated view would stay a husk.
-  view.webContents.loadURL('about:blank').catch(() => { /* a spare may die mid-load */ });
+  // Park the spare on the internal homepage when there is one: the
+  // navigation is what forces Chromium to allocate the renderer process —
+  // an un-navigated view would stay a husk — and a daybreak:// park ALSO
+  // pre-boots the page the next new tab will show, so that open needs no
+  // navigation at all (createTab's park-hit path). A non-internal homepage
+  // parks neutral on about:blank (spareParkUrl never fetches a web site
+  // for a hidden view). The parked page's boot IPC resolves through
+  // stateFromSender's spare check and broadcastStore keeps it synced, so
+  // the page it shows is current, not a stale draft.
+  view.webContents.loadURL(spareParkUrl()).catch(() => { /* a spare may die mid-load */ });
 }
 
 // Wires up everything a tab's WebContentsView needs. Used both when a tab
@@ -2493,23 +2569,33 @@ function attachTabListeners(st, id, tab) {
     showTabError(st, id, tab, { url: tab.url || '', code: null, type: 'crash', reason: (details && details.reason) || '', backTo });
   });
 
-  wc.on('dom-ready', () => {
-    // The lifecycle's live-connection tracker rides every document: wraps
-    // WebSocket/EventSource/RTCPeerConnection/getUserMedia so the freeze
-    // tier can tell a chat page from a static one.
-    wc.executeJavaScript(LIFE_TRACKER_SCRIPT, true).catch(() => {});
-    // Cosmetic hiding follows the same per-site policy as the network
-    // blocklist: a site the user allowed ads on keeps its own markup.
-    if (settings.adBlockEnabled) {
-      let topSite = '';
-      try { topSite = adSiteKey(new URL(tab.url).hostname); } catch (e) { /* non-web URL */ }
-      if (!topSite || !adAllowSiteSet.has(topSite)) wc.insertCSS(AD_COSMETIC_CSS).catch(() => {});
-    }
-    // Auto-fill runs from the same moment: the page is parsed, login forms
-    // baked into the HTML exist already, and the retries inside
-    // autoFillForTab cover the script-built ones.
-    autoFillForTab(st, id, 0);
-  });
+  wc.on('dom-ready', () => { onTabDomReady(st, id, tab); });
+}
+
+// The work every tab's dom-ready must do — the live-connection tracker,
+// cosmetic ad hiding, auto-fill. Lived inline in the dom-ready listener
+// until the park-hit reopen path needed to replay it: a spare parked on an
+// internal page fires its dom-ready while still OUTSIDE st.tabs, so no
+// listener received it — when that view becomes a tab, this runs once
+// directly, exactly as the event would have.
+function onTabDomReady(st, id, tab) {
+  const tabWc = tab.view && tab.view.webContents;
+  if (!tabWc || tabWc.isDestroyed()) return;
+  // The lifecycle's live-connection tracker rides every document: wraps
+  // WebSocket/EventSource/RTCPeerConnection/getUserMedia so the freeze
+  // tier can tell a chat page from a static one.
+  tabWc.executeJavaScript(LIFE_TRACKER_SCRIPT, true).catch(() => {});
+  // Cosmetic hiding follows the same per-site policy as the network
+  // blocklist: a site the user allowed ads on keeps its own markup.
+  if (settings.adBlockEnabled) {
+    let topSite = '';
+    try { topSite = adSiteKey(new URL(tab.url).hostname); } catch (e) { /* non-web URL */ }
+    if (!topSite || !adAllowSiteSet.has(topSite)) tabWc.insertCSS(AD_COSMETIC_CSS).catch(() => {});
+  }
+  // Auto-fill runs from the same moment: the page is parsed, login forms
+  // baked into the HTML exist already, and the retries inside
+  // autoFillForTab cover the script-built ones.
+  autoFillForTab(st, id, 0);
 }
 
 // ---------------- error pages ----------------
@@ -2651,9 +2737,35 @@ function createTab(st, url, opts) {
   st.win.contentView.addChildView(view, 0);
 
   attachTabListeners(st, id, tab);
-  view.webContents.loadURL(normalizeUrl(initialUrl))
-    .then(() => restorePageState(st, id))
-    .catch(() => { /* error page or aborted load — nothing to restore into */ });
+  const target = normalizeUrl(initialUrl);
+  // Park-hit instant open: a spare parked on the internal homepage already
+  // committed the EXACT page this tab wants — parsed from the memory cache,
+  // painted, hydrated, and kept current by the store broadcasts (its boot
+  // IPC resolved to this window through stateFromSender's spare check).
+  // Re-navigating would re-pay a parse the renderer already holds, so the
+  // parked document simply BECOMES the tab. Anything off about the match —
+  // still loading, a crashed renderer, a different URL — falls through to
+  // the normal navigate path below.
+  const parkHit = target.startsWith('daybreak://') &&
+    !view.webContents.isLoading() &&
+    !view.webContents.isCrashed() &&
+    internalUrlMatches(view.webContents.getURL(), target);
+  if (parkHit) {
+    // Replay the dom-ready work: the parked page's own dom-ready fired
+    // before this view had listeners (it was not a tab yet), so the
+    // tracker / cosmetic CSS / auto-fill never ran — run them now.
+    onTabDomReady(st, id, tab);
+  } else {
+    // The park page is not what this tab wants (or the view is cold):
+    // abort any half-finished park load and wipe its history entry, so the
+    // user's first Back never lands on a hidden park page. On a cold view
+    // both calls are safe no-ops.
+    try { view.webContents.stop(); } catch (e) { /* nothing loading */ }
+    try { view.webContents.navigationHistory.clear(); } catch (e) { /* fresh enough */ }
+    view.webContents.loadURL(target)
+      .then(() => restorePageState(st, id))
+      .catch(() => { /* error page or aborted load — nothing to restore into */ });
+  }
 
   if (opts && opts.background) {
     // Background open (middle-click / Ctrl+click on a bookmark chip): the
@@ -3277,6 +3389,11 @@ function reviveTab(st, id) {
   tab.statsDirty = true;
   st.win.contentView.addChildView(tab.view, 0);
   attachTabListeners(st, id, tab);
+  // A spare popped here may be parked on the internal homepage (possibly
+  // mid-boot) — the revived tab's fresh document starts from a clean
+  // history with nothing in flight, exactly like createTab's navigate path.
+  try { tab.view.webContents.stop(); } catch (e) { /* nothing loading */ }
+  try { tab.view.webContents.navigationHistory.clear(); } catch (e) { /* fresh enough */ }
   tab.view.webContents.loadURL(normalizeUrl(tab.url))
     .then(() => restorePageState(st, id))
     .catch(() => { /* error page or aborted load — nothing to restore into */ });
@@ -3520,8 +3637,10 @@ function discardUnderPressure() {
   if (!pressure && capLeft <= 0) return;
 
   // The spare renderer pool is the cheapest RAM in the app to give back:
-  // each is a full Chromium renderer parked on about:blank. Under real
-  // pressure they go first, then the parked tabs above.
+  // each is a full Chromium renderer, parked on the internal homepage when
+  // there is one (more RAM than about:blank, which makes them an even
+  // better first victim). Under real pressure they go first, then the
+  // parked tabs above.
   for (const st of windows) {
     if (st.spareViews && st.spareViews.length) {
       for (const v of st.spareViews) {
@@ -4107,8 +4226,8 @@ function createBrowserWindow(priv, firstUrl, atPoint, opts) {
       try { st.divider.webContents.close(); } catch (err) { /* already gone */ }
     }
     st.divider = null;
-    // The spare renderer pool dies with its window — an about:blank view
-    // nobody owns would linger as an invisible orphan otherwise.
+    // The spare renderer pool dies with its window — a parked spare nobody
+    // owns would linger as an invisible orphan otherwise.
     (st.spareViews || []).forEach((v) => {
       try { if (v && !v.webContents.isDestroyed()) v.webContents.close(); } catch (err) { /* already gone */ }
     });
@@ -6515,8 +6634,21 @@ function setupDownloadsFor(ses, priv) {
         takeOver(probe, restoreSegs);
       }
       else {
-        console.log('[downloads] native path (' + (probe.reason ||
-          (probe.ranges ? 'below split threshold' : 'no byte ranges')) + '): "' + entry.filename + '"');
+        // The fallback line must read as a decision, not a crash report:
+        // a probe that cannot complete (offline, hung host, blocked
+        // request) is a perfectly healthy way to end up on the native
+        // path, so transport-level probe misses say "probe unavailable"
+        // instead of surfacing an error word. Status-based reasons
+        // (probe-status-403 …) stay literal — they explain a real server
+        // answer.
+        const rawReason = probe.reason ||
+          (probe.ranges ? 'below split threshold' : 'no byte ranges');
+        const why = (rawReason === 'probe-error' || rawReason === 'probe-request' ||
+                     rawReason === 'probe-headers' || rawReason === 'probe-slow' ||
+                     rawReason === 'probe-deadline')
+          ? 'probe unavailable — the native downloader keeps it moving'
+          : rawReason;
+        console.log('[downloads] native path (' + why + '): "' + entry.filename + '"');
         settleNative();
       }
     };
