@@ -427,7 +427,14 @@ check(/function lockBrowser\(/.test(mainSrc) && /function unlockBrowser\(/.test(
 check(/function attachLockView\(/.test(mainSrc) && /daybreak:\/\/lock/.test(mainSrc), 'lock: the per-window cover view hosts daybreak://lock');
 check(/\.win\.on\('minimize', \(\) => \{ applyThrottleAll\(st\); maybeAutoLock\(\); \}\)/.test(mainSrc), 'lock: minimizing a window is a lock trigger');
 check(/powerMonitor\.on\('suspend', \(\) => maybeAutoLock\(\)\)/.test(mainSrc), 'lock: OS suspend is a lock trigger');
-check(/settings\.appLockEnabled === true && hasLockPassword\(\)\) \{\s*\n\s*setTimeout\(\(\) => lockBrowser\(\), 250\)/.test(mainSrc), 'lock: launch lock wired in app.whenReady');
+// The launch flash fix: the browser is born locked BEFORE the first window
+// exists, the cover is attached during window creation, and the window's
+// show-gate waits for the cover's own load — the first visible frame is
+// the lock screen, never the session underneath it.
+check(/if \(settings\.appLockEnabled === true && hasLockPassword\(\)\) browserLocked = true;\s*\n\s*createBrowserWindow\(false\);/.test(mainSrc), 'lock: launch lock is armed BEFORE the first window is created');
+check(/if \(browserLocked\) attachLockView\(st\);/.test(mainSrc), 'lock: the cover is attached during window creation, before any show');
+check(/let lockReady = !browserLocked;/.test(mainSrc) && /const winShowFallback = setTimeout\(showWhenReady, browserLocked \? 3000 : 1500\);/.test(mainSrc), 'lock: the window show-gate waits for the cover to load (no launch flash)');
+check(/function lockBackdrop\(\)/.test(mainSrc) && /pages\.lockPage\(lockBackdrop\(\)\)/.test(mainSrc), 'lock: the cover is served with its resolved backdrop baked in');
 check(/ctrl && input\.shift && input\.key\.toLowerCase\(\) === 'l'\) \{ lockBrowser\(\); \}/.test(mainSrc), 'lock: Ctrl+Shift+L locks on demand');
 check(/if \(!browserLocked\) \{\s*\n\s*settings\.appLockEnabled = settings\.appLockEnabled === true;/.test(mainSrc), 'lock: settings:set may not flip the switches while the browser is locked');
 check(/browserLocked\) return \{ ok: false, error: 'Unlock the browser first\.' \}/.test(mainSrc), 'lock: password changes are refused while locked');
@@ -458,6 +465,32 @@ check(/nbBgBtn|nbBgPop/.test(pages ? pages.newTabPage() : ''), 'new tab: the Bac
 check(/nb-bg-aurora/.test(pages ? pages.newTabPage() : '') && /nb-bg-black/.test(pages ? pages.newTabPage() : '') && /nb-bg-custom/.test(pages ? pages.newTabPage() : ''), 'new tab: White/Aurora/Black/Custom backgrounds all render');
 check(/nbBgFile.*accept="image\/\*"/.test(pages ? pages.newTabPage().replace('\n', ' ') : '') || /id="nbBgFile"/.test(pages ? pages.newTabPage() : ''), 'new tab: custom upload runs the image picker');
 check(/toDataURL\('image\/jpeg'/.test(pages ? pages.newTabPage() : ''), 'new tab: the custom picture is downscaled before it is stored');
+// ---- Refinement round (still 1.6.0): theme-synced lock cover, no launch
+// ---- flash, seal-first vault gate, bottom Background pill, motion ----
+section('Refinement  lock theme sync + no flash + bottom pill + smooth UI');
+const lockPageHtml = pages ? pages.lockPage({ mode: 'aurora' }) : '';
+const lockPageBlack = pages ? pages.lockPage({ mode: 'black' }) : '';
+const pagesSrc = read('pages.js') || '';
+check(/function lockPage\(opts\)/.test(pagesSrc), 'lock page: the generator takes the resolved backdrop');
+check(lockPageHtml.includes('lk-aurora') && lockPageBlack.includes('lk-black') && lockPageHtml.includes('lk-white') && lockPageHtml.includes('lk-custom'), 'lock page: all four backdrops (white/aurora/black/custom) render');
+check(!lockPageHtml.includes('#e8b34b') && !lockPageHtml.includes('e8b34b'), 'lock page: the fixed gold trim is gone (accent follows the theme)');
+check(lockPageHtml.includes('--lk-accent') && lockPageHtml.includes('var(--lk-accent)'), 'lock page: mark, input focus and button drive off the theme accent');
+check(/lk-in \{/.test(lockPageHtml) && /lk-mark \{/.test(lockPageHtml) && /lk-bye/.test(lockPageHtml), 'lock page: entrance + unlock-fade animations present');
+check(/prefers-reduced-motion/.test(lockPageHtml), 'lock page: reduced-motion users get a still cover');
+check(/onLockBye/.test(tabPreloadSrc), 'tab-preload.js bridges onLockBye (the cover exit cue)');
+check(/lock:bye/.test(mainSrc) && /unlockSeq/.test(mainSrc), 'lock: unlock plays the cover fade (lock:bye + re-lock guard)');
+check(/lockBackground: 'auto', lockBackgroundCustom: ''/.test(mainSrc), 'lock background: settings default is Auto (follow the home page)');
+check(/\['auto', 'white', 'aurora', 'black', 'custom'\]\.includes\(settings\.lockBackground\)/.test(mainSrc), 'lock background: settings:set validates the list');
+check(/id="lockBgSelect"/.test(pages ? pages.settingsPage() : '') && /lockBgSelect/.test(pages ? pages.settingsPage() : ''), 'settings: the Lock screen background row is wired');
+check(/"nb-bottom"/.test(pages ? pages.newTabPage() : '') || /class="nb-bottom"/.test(pages ? pages.newTabPage() : ''), 'new tab: the Background pill sits at the BOTTOM of the page');
+const ntb = pages ? pages.newTabPage() : '';
+check(/id="nbBgA"/.test(ntb) && /id="nbBgB"/.test(ntb) && /nbBgStyleFor/.test(ntb), 'new tab: two crossfade layers paint the backdrop (changes glide)');
+check(/nb-enter/.test(ntb), 'new tab: one-shot card entrance stagger present (cleaned up on animationend)');
+check(!/aref="/.test(ntb), 'new tab: no malformed CSS selectors');
+const pwHtml = pages ? pages.passwordsPage() : '';
+check(/id="pwGate" style="position:fixed;inset:0;z-index:90;background:var\(--bg\);align-items:center;justify-content:center;display:flex"/.test(pwHtml), 'vault gate: the seal is visible from the FIRST paint (seal-first, no content flash)');
+check(/id="pwGateCard"/.test(pwHtml) && /pwg-shake/.test(pwHtml), 'vault gate: the card waits for the state read + shakes on a wrong password');
+check(/else gateHide\(\);/.test(pwHtml), 'vault gate: an unarmed vault hides the gate after the state read');
 // Currency: handler + sources + offline fallback + app + widget
 check(mainChannels.has('currency:rates'), 'currency: handler registered');
 check(/open\.er-api\.com\/v6\/latest\/USD/.test(mainSrc), 'currency: open.er-api.com is the primary source');

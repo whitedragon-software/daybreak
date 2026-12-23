@@ -650,7 +650,7 @@ function newTabPage() {
          "stuck to the glass", so the floor is generous and the clamp only
          then scales it down with the window — the margins shrink WITH the
          window but the 28px floor is guaranteed at any width. */
-      .nb-dash { width:100%; max-width:1000px; margin:24px auto 0; padding:0 clamp(28px, 7vw, 88px) 26px; box-sizing:border-box; }
+      .nb-dash { width:100%; max-width:1000px; margin:24px auto 0; padding:0 clamp(28px, 7vw, 88px) 86px; box-sizing:border-box; }
       /* The column count steps down EARLY — 3-up only above 1080px, 2-up
          above 720px — so a narrowing window drops a column while the cards
          are still comfortable instead of squeezing three into cramped
@@ -804,7 +804,13 @@ function newTabPage() {
          page to a dark base with light hero ink, and Custom lays the
          uploaded picture under everything. The cards keep their own panel
          surfaces, so only the HERO elements sit directly on the backdrop —
-         those get light-ink overrides on the dark backdrops. */
+         those get light-ink overrides on the dark backdrops.
+         The visible backdrop is painted by two fixed full-viewport layers
+         (see nbApplyBackground): a change crossfades the new layer in over
+         the old one, so even White→Black glides instead of snapping. The
+         body classes below stay as the base beneath the layers (overscroll
+         rubber-banding never bares white under a Black backdrop) and drive
+         the ink overrides. */
       body.nb-bg-aurora {
         background:
           radial-gradient(900px 520px at 12% -8%, rgba(232, 179, 75, .20), transparent 60%),
@@ -814,16 +820,50 @@ function newTabPage() {
       }
       body.nb-bg-black { background: #0b0c10; background-attachment: fixed; }
       body.nb-bg-custom { background-size: cover; background-position: center; background-repeat: no-repeat; background-attachment: fixed; }
+      .nb-bglayer { position:fixed; inset:0; z-index:-1; pointer-events:none; opacity:0;
+                    background-size:cover; background-position:center; background-repeat:no-repeat;
+                    transition:opacity .5s ease; }
+      .nb-bglayer.show { opacity:1; }
       body.nb-bg-black .nb-wordmark, body.nb-bg-custom .nb-wordmark { color: rgba(255, 255, 255, .93); text-shadow: 0 1px 16px rgba(0, 0, 0, .4); }
-      body.nb-bg-black .nb-hero #nbBgBtn, body.nb-bg-custom .nb-hero #nbBgBtn,
-      body.nb-bg-black .nb-hero a[href="daybreak://apps"], body.nb-bg-custom .nb-hero a[href="daybreak://apps"] {
-        color: rgba(255, 255, 255, .72); border-color: rgba(255, 255, 255, .24); background: rgba(10, 11, 14, .34);
+      .nb-wordmark { transition: color .5s ease; }
+      /* ---- the Background button, at the BOTTOM of the page ----
+         A quiet fixed pill centered on the bottom edge — out of the hero's
+         way, reachable at any scroll position, and its picker opens UPWARD
+         from it. The wrapper (not the body) is the positioning parent, so
+         the popover needs no coordinate math at open time. */
+      .nb-bottom { position:fixed; left:0; right:0; bottom:16px; display:flex; justify-content:center; z-index:55; pointer-events:none; }
+      .nb-bottomwrap { position:relative; pointer-events:auto; }
+      #nbBgBtn {
+        display:flex; align-items:center; gap:6px; font-size:11.5px; color:var(--text-dim);
+        border:1px solid var(--border); border-radius:999px; padding:6px 14px 6px 12px; cursor:pointer;
+        background:var(--panel); box-shadow:0 2px 14px rgba(15, 23, 42, .10);
+        transition:border-color .15s ease, color .15s ease, background-color .3s ease, box-shadow .15s ease;
       }
-      body.nb-bg-black .nb-hero #nbBgBtn:hover, body.nb-bg-custom .nb-hero #nbBgBtn:hover,
-      body.nb-bg-black .nb-hero a[href="daybreak://apps"]:hover, body.nb-bg-custom .nb-hero a[href="daybreak://apps"]:hover {
-        color: #fff; border-color: rgba(255, 255, 255, .55);
+      #nbBgBtn:hover { border-color:var(--accent); color:var(--text); }
+      body.nb-bg-black #nbBgBtn, body.nb-bg-custom #nbBgBtn {
+        color: rgba(255, 255, 255, .72); border-color: rgba(255, 255, 255, .24); background: rgba(10, 11, 14, .55);
+        box-shadow: 0 2px 14px rgba(0, 0, 0, .4);
       }
-      /* the picker popover + its swatches */
+      body.nb-bg-black #nbBgBtn:hover, body.nb-bg-custom #nbBgBtn:hover {
+        color:#fff; border-color: rgba(255, 255, 255, .55);
+      }
+      /* the picker popover: anchored above the bottom pill, it scales in
+         from its own bottom edge (one .16s motion, no layout thrash) */
+      #nbBgPop {
+        position:absolute; bottom:calc(100% + 10px); left:50%;
+        width:230px; background:var(--bg); border:1px solid var(--border);
+        border-radius:12px; box-shadow:0 12px 40px rgba(0,0,0,.24); padding:8px;
+        transform-origin:50% 100%;
+        transform:translateX(-50%) translateY(6px) scale(.96);
+        opacity:0; visibility:hidden; pointer-events:none;
+        transition:opacity .16s ease, transform .16s ease, visibility 0s linear .16s;
+      }
+      #nbBgPop.open {
+        opacity:1; visibility:visible; pointer-events:auto;
+        transform:translateX(-50%) translateY(0) scale(1);
+        transition:opacity .16s ease, transform .16s ease;
+      }
+      /* the picker swatches */
       .nb-bg-opt {
         display:flex; align-items:center; gap:9px; width:100%; text-align:left;
         padding:7px 9px; border:none; border-radius:8px; background:transparent;
@@ -836,6 +876,26 @@ function newTabPage() {
       .nb-sw-aurora { background: radial-gradient(circle at 30% 30%, rgba(232,179,75,.9), rgba(96,165,250,.75) 70%); }
       .nb-sw-black { background:#0b0c10; }
       .nb-sw-custom { background: repeating-linear-gradient(45deg, #d9dce3 0 4px, #f2f4f8 4px 8px); }
+      /* ---- motion (1.6.0 polish) ----
+         One-shot entrance animations only: the hero blocks rise into place
+         on the first paint, and the widget cards run the same small
+         rise-in with a tiny per-card stagger (the .nb-enter class carries
+         it; the page script removes the class again the moment each
+         animation ends, so a later reorder can never re-trigger anything).
+         Nothing loops, so the resting CPU cost is exactly zero. Users who
+         ask the OS for reduced motion get the page without any of it. */
+      .nb-hero > * { animation: nb-in .4s cubic-bezier(.22,.7,.3,1) both; }
+      .nb-hero > .nb-hero-row { animation-delay: .06s; }
+      .nb-card.nb-enter { animation: nb-in .45s cubic-bezier(.22,.7,.3,1) both; }
+      .nb-addrow.nb-enter { animation: nb-in .45s cubic-bezier(.22,.7,.3,1) both; }
+      @keyframes nb-in {
+        from { opacity:0; transform:translateY(10px) scale(.985); }
+        to { opacity:1; transform:none; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .nb-hero > *, .nb-card.nb-enter, .nb-addrow.nb-enter, #nbBgPop { animation:none !important; transition:none !important; }
+        .nb-bglayer { transition:none !important; }
+      }
       /* weather location picker — positioned absolutely in DOCUMENT
          coordinates, so scrolling the page carries it together with the
          button that opened it (a fixed popover stayed glued to the
@@ -1025,7 +1085,7 @@ function newTabPage() {
         .fk-colon { font-size:16px; }
       }
       @media (max-width: 760px) {
-        .nb-dash { padding-bottom:16px; }
+        .nb-dash { padding-bottom:86px; }
         /* the brand shrinks with the window: on a short/narrow viewport the
            hero must not eat the widget board's room */
         .nb-hero { padding-top:24px; }
@@ -1055,7 +1115,7 @@ function newTabPage() {
                  font-size:14px;outline:none;color:var(--text);background:var(--panel);transition:border-color .12s ease,box-shadow .12s ease">
       </div>
 
-      <div style="display:flex;gap:8px;margin-top:14px">
+      <div class="nb-hero-row" style="display:flex;gap:8px;margin-top:14px">
         <a href="daybreak://apps" style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-dim);text-decoration:none;
            border:1px solid var(--border);border-radius:999px;padding:6px 14px 6px 12px;transition:border-color .12s ease,color .12s ease"
            onmouseover="this.style.borderColor='var(--accent)';this.style.color='var(--text)'"
@@ -1066,29 +1126,6 @@ function newTabPage() {
           </svg>
           Apps
         </a>
-        <button id="nbBgBtn" style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-dim);
-           border:1px solid var(--border);border-radius:999px;padding:6px 14px 6px 12px;cursor:pointer;background:transparent;
-           transition:border-color .12s ease,color .12s ease"
-           onmouseover="this.style.borderColor='var(--accent)';this.style.color='var(--text)'"
-           onmouseout="this.style.borderColor='var(--border)';this.style.color='var(--text-dim)'">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
-            <rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/><path d="M3.5 15.5 9 10l6.5 6.5"/><circle cx="15.5" cy="8" r="1.6"/>
-          </svg>
-          Background
-        </button>
-      </div>
-      <!-- The background picker: a small popover anchored to the chip.
-           White is the plain theme surface, Aurora the soft dawn gradient,
-           Black a dark backdrop with light hero ink, and Custom picture
-           opens the native image picker (the image is downscaled here and
-           stored as a data URL in settings, so it follows the profile). -->
-      <div id="nbBgPop" style="position:absolute;z-index:60;display:none;width:230px;background:var(--bg);border:1px solid var(--border);
-           border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.24);padding:8px">
-        <button class="nb-bg-opt" data-bg="white"><span class="nb-swatch nb-sw-white"></span>White</button>
-        <button class="nb-bg-opt" data-bg="aurora"><span class="nb-swatch nb-sw-aurora"></span>Aurora</button>
-        <button class="nb-bg-opt" data-bg="black"><span class="nb-swatch nb-sw-black"></span>Black</button>
-        <button class="nb-bg-opt" data-bg="custom" id="nbBgCustomOpt"><span class="nb-swatch nb-sw-custom"></span>Custom picture&hellip;</button>
-        <input type="file" id="nbBgFile" accept="image/*" style="display:none">
       </div>
     </div>
 
@@ -1253,6 +1290,35 @@ function newTabPage() {
         <button class="nb-addbtn" id="nbAddBtn">
           <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add widget
         </button>
+      </div>
+    </div>
+
+    <!-- The Background control lives at the BOTTOM of the page (1.6.0): a
+         quiet fixed pill on the bottom edge, with its picker opening upward
+         from it. White is the plain theme surface, Aurora the soft dawn
+         gradient, Black a dark backdrop with light hero ink, and Custom
+         picture opens the native image picker (the image is downscaled here
+         and stored as a data URL in settings, so it follows the profile).
+         The two layers above the dash are the crossfade pair: a change
+         paints the new backdrop on the hidden layer and fades it in over
+         the old one, so the switch glides instead of snapping. -->
+    <div class="nb-bglayer" id="nbBgA" aria-hidden="true"></div>
+    <div class="nb-bglayer" id="nbBgB" aria-hidden="true"></div>
+    <div class="nb-bottom">
+      <div class="nb-bottomwrap">
+        <button id="nbBgBtn" aria-haspopup="true" aria-expanded="false">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+            <rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/><path d="M3.5 15.5 9 10l6.5 6.5"/><circle cx="15.5" cy="8" r="1.6"/>
+          </svg>
+          Background
+        </button>
+        <div id="nbBgPop" role="menu" aria-label="Home background">
+          <button class="nb-bg-opt" data-bg="white"><span class="nb-swatch nb-sw-white"></span>White</button>
+          <button class="nb-bg-opt" data-bg="aurora"><span class="nb-swatch nb-sw-aurora"></span>Aurora</button>
+          <button class="nb-bg-opt" data-bg="black"><span class="nb-swatch nb-sw-black"></span>Black</button>
+          <button class="nb-bg-opt" data-bg="custom" id="nbBgCustomOpt"><span class="nb-swatch nb-sw-custom"></span>Custom picture&hellip;</button>
+          <input type="file" id="nbBgFile" accept="image/*" style="display:none">
+        </div>
       </div>
     </div>
 
@@ -2175,13 +2241,29 @@ function newTabPage() {
       else if (wxCardShown() && wxSig() !== wxLoadedSig) wxLoad();
     });
 
-    // ---- Home background (1.6.0) ----
+    // ---- Home background (1.6.0, the bottom-pill picker + crossfade) ----
     // The page's own backdrop picker, persisted in the global settings (not
     // this page's localStorage) so every new tab opens the same way and the
     // choice follows the profile. White = the plain theme surface, Aurora =
     // a fixed soft gradient, Black = a dark base with light hero ink, and
     // Custom lays the uploaded picture under everything (the picture is
     // downscaled HERE before it is stored, so settings.json stays small).
+    // ---- backdrop painting (two crossfade layers) ----
+    // The backdrop is painted by two fixed layers (#nbBgA / #nbBgB): the
+    // active one shows, and a change paints the NEW backdrop on the hidden
+    // layer and crossfades it in over the old one — White→Black glides
+    // instead of snapping. The first application (before the page has ever
+    // shown a backdrop) is instant, no pointless fade from nothing. The
+    // body classes still flip alongside, driving the light-ink overrides
+    // and the base color beneath the layers.
+    var nbBgLayerId = null;   // which layer is showing: 'A', 'B', or null (nothing yet)
+    var nbBgStyle = '';       // the style string the active layer carries
+    function nbBgStyleFor(b, custom) {
+      if (b === 'aurora') return 'radial-gradient(900px 520px at 12% -8%, rgba(232,179,75,.20), transparent 60%), radial-gradient(1100px 640px at 88% 12%, rgba(96,165,250,.16), transparent 62%), radial-gradient(900px 600px at 50% 108%, rgba(45,212,191,.12), transparent 58%)';
+      if (b === 'black') return '#0b0c10';
+      if (b === 'custom') return custom ? 'url("' + custom + '")' : '';
+      return 'var(--bg)'; // white: the plain theme surface (theme-aware in private windows too)
+    }
     function nbApplyBackground(s) {
       var b = (s && typeof s.homeBackground === 'string') ? s.homeBackground : 'white';
       var custom = (s && typeof s.homeBackgroundCustom === 'string') ? s.homeBackgroundCustom : '';
@@ -2190,41 +2272,86 @@ function newTabPage() {
       document.body.classList.add('nb-bg-' + b);
       if (b === 'custom') document.body.style.backgroundImage = 'url("' + custom + '")';
       else document.body.style.backgroundImage = '';
+      var style = nbBgStyleFor(b, custom);
+      var a = document.getElementById('nbBgA'), c = document.getElementById('nbBgB');
+      if (nbBgLayerId === null || style === nbBgStyle) {
+        // First paint (or the same backdrop re-applied by a store push):
+        // put it on the active layer with no transition at all.
+        var el = nbBgLayerId === 'B' ? c : a;
+        el.style.transition = 'none';
+        el.style.background = style;
+        el.style.opacity = '';
+        el.classList.add('show');
+        void el.offsetWidth;
+        el.style.transition = '';
+        (el === a ? c : a).classList.remove('show');
+        nbBgLayerId = (el === a) ? 'A' : 'B';
+        nbBgStyle = style;
+      } else {
+        // A real change: paint the hidden layer with the new backdrop and
+        // crossfade the pair (.5s, one-shot — the layers then sit still).
+        var showEl = nbBgLayerId === 'A' ? c : a;
+        var hideEl = nbBgLayerId === 'A' ? a : c;
+        showEl.style.background = style;
+        void showEl.offsetWidth;
+        showEl.classList.add('show');
+        hideEl.classList.remove('show');
+        nbBgLayerId = (showEl === a) ? 'A' : 'B';
+        nbBgStyle = style;
+      }
       document.querySelectorAll('.nb-bg-opt').forEach(function (o) {
         o.classList.toggle('active', o.getAttribute('data-bg') === b);
       });
     }
+    // The cards' one-shot entrance: each visible card gets the .nb-enter
+    // class with a small per-card delay, and the class (plus the inline
+    // delay) is removed the moment its animation ends — so a later drag
+    // reorder or size flip can never re-trigger anything, and the resting
+    // page is fully static. The one-card form plays the same rise-in for a
+    // freshly re-added widget (delay 0 — instant feedback for the add).
+    function nbPlayEntrance(card) {
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      if (card) {
+        card.classList.add('nb-enter');
+        card.addEventListener('animationend', function h() {
+          card.classList.remove('nb-enter');
+          card.style.animationDelay = '';
+          card.removeEventListener('animationend', h);
+        });
+        return;
+      }
+      var i = 0;
+      document.querySelectorAll('.nb-grid .nb-card').forEach(function (c) {
+        if (c.style.display === 'none') return;
+        c.style.animationDelay = (i++ * 45) + 'ms';
+        nbPlayEntrance(c);
+      });
+      var addrow = document.querySelector('.nb-dash .nb-addrow');
+      if (addrow) { addrow.style.animationDelay = (i * 45) + 'ms'; nbPlayEntrance(addrow); }
+    }
+    nbPlayEntrance();
     function nbBgRefresh() {
       window.internalAPI.getSettings().then(nbApplyBackground).catch(function () { /* keep the current backdrop */ });
     }
     (function () {
       var pop = document.getElementById('nbBgPop');
       var btn = document.getElementById('nbBgBtn');
-      function closePop() { pop.style.display = 'none'; }
+      function closePop() {
+        pop.classList.remove('open');
+        btn.setAttribute('aria-expanded', 'false');
+      }
       function openPop() {
-        pop.style.display = 'block';
-        var b = btn.getBoundingClientRect();
-        var r = pop.getBoundingClientRect();
-        // Absolute positioning measures from the document origin, but
-        // getBoundingClientRect() measures from the viewport — add the
-        // current scroll offsets so the card lands exactly under the
-        // button and travels with the page when it scrolls (the same
-        // rule the weather picker's popover follows).
-        pop.style.left = Math.max(8, Math.min(b.left + window.scrollX, window.innerWidth + window.scrollX - r.width - 10)) + 'px';
-        var top = b.bottom + window.scrollY + 6;
-        if (top + r.height > document.documentElement.scrollHeight - 8) {
-          top = Math.max(8, b.top + window.scrollY - r.height - 6);
-        }
-        pop.style.top = top + 'px';
+        pop.classList.add('open');
+        btn.setAttribute('aria-expanded', 'true');
         nbBgRefresh();
       }
       btn.addEventListener('click', function (e) {
         e.stopPropagation();
-        if (pop.style.display === 'block') { closePop(); return; }
+        if (pop.classList.contains('open')) { closePop(); return; }
         openPop();
       });
       document.addEventListener('mousedown', function (e) {
-        if (pop.style.display === 'block' && !pop.contains(e.target) && e.target !== btn && !btn.contains(e.target)) closePop();
+        if (pop.classList.contains('open') && !pop.contains(e.target) && e.target !== btn && !btn.contains(e.target)) closePop();
       });
       document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closePop(); });
       window.addEventListener('blur', closePop);
@@ -2881,6 +3008,7 @@ function newTabPage() {
             saveWidgetOrder();
             applyWidgetLayout();
             renderAddMenu();
+            nbPlayEntrance(widgetCard(id)); // the restored card rises in once, on its own
             if (id === 'weather') { if (!wxCur()) wxDetect(false); else wxLoad(); } // a restored card never shows stale data
             if (id === 'currency') cwLoad(); // a restored card fetches the shared table immediately
             if (id === 'notes') refreshNotesWidget();
@@ -3735,7 +3863,7 @@ function settingsPage() {
               <div class="srow">
                 <div class="s-main">
                   <div class="s-title">New tab background</div>
-                  <div class="s-desc">White, the Aurora gradient, Black, or your own picture — picked on the home page itself with its Background button</div>
+                  <div class="s-desc">White, the Aurora gradient, Black, or your own picture — picked on the home page itself with its Background button at the bottom of the page</div>
                 </div>
                 <div class="s-ctl"><button class="secondary" id="openHomeBackground">Open home page</button></div>
               </div>
@@ -3807,6 +3935,22 @@ function settingsPage() {
                   </div>
                 </div>
                 <div class="s-ctl"><button class="secondary" id="lockPwBtn">Set…</button><button class="secondary danger-text" id="lockPwRemove" style="display:none">Remove</button></div>
+              </div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Lock screen background</div>
+                  <div class="s-desc" id="lockBgDesc">Automatically follows the home page's backdrop — White with White, Aurora with Aurora, Black with Black — or pin the lock screen to its own choice here</div>
+                </div>
+                <div class="s-ctl">
+                  <select id="lockBgSelect" aria-label="Lock screen background">
+                    <option value="auto">Auto — follow the home page</option>
+                    <option value="white">White</option>
+                    <option value="aurora">Aurora</option>
+                    <option value="black">Black</option>
+                    <option value="custom">Custom picture…</option>
+                  </select>
+                  <input type="file" id="lockBgFile" accept="image/*" style="display:none">
+                </div>
               </div>
               <div class="srow">
                 <div class="s-main">
@@ -4045,6 +4189,7 @@ function settingsPage() {
       document.getElementById('homepage').value = s.homepage || 'daybreak://newtab';
       var radio = document.querySelector('input[name="searchEngine"][value="' + (s.searchEngine || 'google') + '"]');
       if (radio) radio.checked = true;
+      lockBgPaint(s);
       __dbApplyDark(s);
     }).catch(function () {});
 
@@ -4081,6 +4226,7 @@ function settingsPage() {
     }
     lockStateRefresh();
     onStoreSync('settings', lockStateRefresh);
+    onStoreSync('settings', lockBgSync); // a backdrop change made in another window repaints the row live
     document.getElementById('lockPwBtn').addEventListener('click', function () {
       var ed = document.getElementById('lockPwEditor');
       ed.style.display = ed.style.display === 'none' ? '' : 'none';
@@ -4158,6 +4304,80 @@ function settingsPage() {
     document.getElementById('openHomeBackground').addEventListener('click', function () {
       if (API && typeof API.openInTab === 'function') API.openInTab('daybreak://newtab');
       else window.location.href = 'daybreak://newtab';
+    });
+
+    // ---------- lock screen background (1.6.0) ----------
+    // The lock cover mirrors the home page's backdrop by default ('auto' —
+    // the same auto rule main.js's lockBackdrop applies when it serves the
+    // cover); picking an explicit value here pins it. The custom picture
+    // runs the same in-page downscale → JPEG → data-URL pipeline as the
+    // home page's picker, so settings.json stays small and the cover never
+    // loads anything but the stored image.
+    function lockBgEffective(lb, hb, hasCustom) {
+      if (lb === 'white' || lb === 'aurora' || lb === 'black') return lb;
+      if (lb === 'custom' && hasCustom) return 'custom';
+      return (hb === 'aurora' || hb === 'black') ? hb : 'white';
+    }
+    function lockBgPaint(s) {
+      s = s || {};
+      var lb = typeof s.lockBackground === 'string' ? s.lockBackground : 'auto';
+      var sel = document.getElementById('lockBgSelect');
+      if (sel) {
+        if (document.activeElement !== sel) sel.value = lb;
+        var eff = lockBgEffective(lb, s.homeBackground, typeof s.lockBackgroundCustom === 'string' && s.lockBackgroundCustom.length > 0);
+        var names = { white: 'White', aurora: 'Aurora', black: 'Black', custom: 'your picture' };
+        var desc = document.getElementById('lockBgDesc');
+        if (desc) desc.textContent = lb === 'auto'
+          ? 'Following the home page \u2014 the lock screen shows ' + (names[eff] || 'White') + '.'
+          : 'Pinned to ' + (names[eff] || 'White') + ' \u2014 the home page no longer drives it.';
+      }
+    }
+    function lockBgSync() {
+      API.getSettings().then(lockBgPaint).catch(function () { /* keep what is shown */ });
+    }
+    document.getElementById('lockBgSelect').addEventListener('change', function (e) {
+      var v = e.target.value;
+      if (v === 'custom') {
+        document.getElementById('lockBgFile').click(); // the paint happens when the picture lands
+        return;
+      }
+      save({ lockBackground: v }, lockBgPaint);
+    });
+    document.getElementById('lockBgFile').addEventListener('change', function () {
+      var file = this.files && this.files[0];
+      this.value = '';
+      if (!file) { lockBgSync(); return; } // the dialog was cancelled — snap the select back to the truth
+      if (!/^image\\//.test(file.type)) { showToast('That file is not an image'); lockBgSync(); return; }
+      var reader = new FileReader();
+      reader.onload = function () {
+        var img = new Image();
+        img.onload = function () {
+          try {
+            var maxW = 1920;
+            var w = img.naturalWidth || img.width;
+            var h = img.naturalHeight || img.height;
+            if (w > maxW) { h = Math.round(h * maxW / w); w = maxW; }
+            var cv = document.createElement('canvas');
+            cv.width = w; cv.height = h;
+            cv.getContext('2d').drawImage(img, 0, 0, w, h);
+            var data = cv.toDataURL('image/jpeg', 0.85);
+            if (data.length > 3145728) {
+              // Re-encode once at 1280px / lower quality before giving up.
+              w = 1280;
+              h = Math.round((img.naturalHeight || img.height) * 1280 / (img.naturalWidth || img.width));
+              cv.width = w; cv.height = h;
+              cv.getContext('2d').drawImage(img, 0, 0, w, h);
+              data = cv.toDataURL('image/jpeg', 0.72);
+            }
+            if (data.length > 3145728) { showToast('That picture is too large'); lockBgSync(); return; }
+            save({ lockBackground: 'custom', lockBackgroundCustom: data }, lockBgPaint);
+          } catch (err) { showToast('That picture could not be used'); lockBgSync(); }
+        };
+        img.onerror = function () { showToast('That picture could not be read'); lockBgSync(); };
+        img.src = reader.result;
+      };
+      reader.onerror = function () { showToast('That picture could not be read'); lockBgSync(); };
+      reader.readAsDataURL(file);
     });
 
     // ---------- save on change (no Save button) ----------
@@ -5598,18 +5818,38 @@ function passwordsPage() {
       <!-- Vault lock (1.6.0): the full-cover gate shown while the vault is
            locked. It paints over the panes, so nothing underneath can be
            read; main.js refuses every secret-serving call while the gate is
-           up, so the gate is enforced on both sides of the IPC. -->
-      <div id="pwGate" style="display:none;position:fixed;inset:0;z-index:90;background:var(--bg);align-items:center;justify-content:center">
-        <div style="width:min(360px,86vw);text-align:center;background:var(--pw-sidebg);border:1px solid var(--border);border-radius:18px;padding:34px 30px 28px">
+           up, so the gate is enforced on both sides of the IPC.
+           SEAL-FIRST: the gate's opaque backdrop is visible from the very
+           first paint — the page never renders its panes in the clear and
+           then covers them (the content flash that used to precede the
+           gate). Only the card waits for the state read: an unarmed vault
+           hides the gate within its first beat and shows just its own
+           background, a sealed vault animates the card in. -->
+      <div id="pwGate" style="position:fixed;inset:0;z-index:90;background:var(--bg);align-items:center;justify-content:center;display:flex">
+        <div id="pwGateCard" style="display:none;width:min(360px,86vw);text-align:center;background:var(--pw-sidebg);border:1px solid var(--border);border-radius:18px;padding:34px 30px 28px;box-shadow:0 18px 60px rgba(0,0,0,.18);animation:pwg-in .42s cubic-bezier(.22,.7,.3,1) both">
           <div class="pwpro-mark" style="width:30px;height:30px;margin:0 auto 16px;"></div>
           <div style="font-size:16px;font-weight:600;color:var(--text);margin-bottom:6px">Vault locked</div>
           <div style="font-size:12px;color:var(--text-dim);margin-bottom:20px">Enter your lock password to open the Passwords page</div>
           <input type="password" id="pwGateInput" autocomplete="off" spellcheck="false" aria-label="Lock password"
-            style="width:100%;box-sizing:border-box;padding:11px 14px;border:1px solid var(--border);border-radius:10px;background:var(--bg);color:var(--text);font-size:14px;outline:none;text-align:center;letter-spacing:.12em">
-          <button id="pwGateGo" style="width:100%;margin-top:12px;padding:10px;border:none;border-radius:10px;background:var(--accent);color:#fff;font-size:13px;font-weight:600;cursor:pointer">Unlock vault</button>
+            style="width:100%;box-sizing:border-box;padding:11px 14px;border:1px solid var(--border);border-radius:10px;background:var(--bg);color:var(--text);font-size:14px;outline:none;text-align:center;letter-spacing:.12em;transition:border-color .18s ease">
+          <button id="pwGateGo" style="width:100%;margin-top:12px;padding:10px;border:none;border-radius:10px;background:var(--accent);color:#fff;font-size:13px;font-weight:600;cursor:pointer;transition:filter .15s ease,transform .15s ease">Unlock vault</button>
           <div id="pwGateErr" style="min-height:18px;margin-top:14px;font-size:12px;color:var(--danger)"></div>
         </div>
       </div>
+      <style>
+        @keyframes pwg-in { from { opacity:0; transform:translateY(12px) scale(.965); } to { opacity:1; transform:none; } }
+        #pwGateCard.shake { animation: pwg-shake .38s cubic-bezier(.36,.07,.19,.97); }
+        @keyframes pwg-shake {
+          10%, 90% { transform: translateX(-1px); }
+          20%, 80% { transform: translateX(2px); }
+          30%, 50%, 70% { transform: translateX(-4px); }
+          40%, 60% { transform: translateX(4px); }
+        }
+        #pwGateGo:hover { filter: brightness(1.06); }
+        #pwGateGo:active { transform: scale(.985); }
+        #pwGateInput:focus { border-color: var(--accent); }
+        @media (prefers-reduced-motion: reduce) { #pwGateCard, #pwGateCard.shake { animation: none !important; } }
+      </style>
       <div class="pwpro">
         <aside class="pwpro-side">
           <div class="pwpro-brand"><span class="pwpro-mark" aria-hidden="true"></span>Passwords</div>
@@ -6788,9 +7028,19 @@ function passwordsPage() {
     // the gate holds even against a misbehaving caller. "Lock now" in the
     // sidebar closes it again at once. Without the setting (or with no
     // password set) the vault behaves exactly as before.
+    // SEAL-FIRST (the security fix): the gate's opaque backdrop ships
+    // visible from the first paint, so no pane, list or note is ever on
+    // screen before the state read comes back — the content flash that
+    // used to precede the gate is structurally impossible now. Only the
+    // CARD waits: an unarmed vault hides the whole gate inside its first
+    // beat, a sealed one animates the card in.
     function gateShow() {
       var g = document.getElementById('pwGate');
+      var c = document.getElementById('pwGateCard');
       g.style.display = 'flex';
+      c.style.display = 'block';
+      c.classList.remove('shake');
+      void c.offsetWidth; // restart the entrance animation on every seal
       var inp = document.getElementById('pwGateInput');
       inp.value = '';
       document.getElementById('pwGateErr').textContent = '';
@@ -6801,12 +7051,16 @@ function passwordsPage() {
     }
     function gateAttempt() {
       var inp = document.getElementById('pwGateInput');
+      var card = document.getElementById('pwGateCard');
       var pw = inp.value;
       if (!pw) { inp.focus(); return; }
       api.vaultUnlock(pw).then(function (res) {
         if (res && res.ok) { gateHide(); }
         else {
           document.getElementById('pwGateErr').textContent = (res && res.error) || 'Wrong password.';
+          card.classList.remove('shake');
+          void card.offsetWidth; // the same wrong-password shake the lock cover gives
+          card.classList.add('shake');
           inp.value = '';
           inp.focus();
         }
@@ -6823,10 +7077,11 @@ function passwordsPage() {
       api.vaultLock().then(function () { gateShow(); }).catch(function () { /* cosmetic */ });
     });
     (function () {
-      if (!api.vaultState) return; // an older main process — the gate simply never arms
+      if (!api.vaultState) { gateHide(); return; } // an older main process — the gate simply never arms
       api.vaultState().then(function (s) {
         if (s && s.pwVaultLock === true && s.vaultUnlocked !== true) gateShow();
-      }).catch(function () { /* cosmetic */ });
+        else gateHide();
+      }).catch(function () { gateHide(); /* same face an unarmed vault wears */ });
     })();
 
     // ---- data load + top-level wiring ----
@@ -12393,14 +12648,27 @@ function tasksPage() {
 
 // The full-window screen the main process stacks ON TOP of everything while
 // the browser is locked. Deliberately NOT the shared panel shell: it must
-// stand alone, carry no links, no search and no data, and it always runs
-// dark — a lock screen's look does not follow the session theme. It owns
-// exactly one interaction: type the lock password, press Enter (or
-// Unlock). The verdict comes from main.js's constant-time scrypt check;
-// a wrong answer shakes the card and counts the attempts, a right one is
-// answered by the cover being torn off entirely. The page never learns
-// anything about the session underneath it — it is part of the lock.
-function lockPage() {
+// stand alone, carry no links, no search and no data, and it owns exactly
+// one interaction: type the lock password, press Enter (or Unlock). The
+// verdict comes from main.js's constant-time scrypt check; a wrong answer
+// shakes the card and counts the attempts, a right one is answered by the
+// cover fading out and being torn off.
+//
+// The backdrop is resolved by main.js at serve time (see lockBackdrop there)
+// and passed in here, so the page is BORN in its theme — no IPC round trip,
+// no wrong-color first frame. 'auto' (the default) mirrors the home page's
+// background choice — White stays White, Aurora stays Aurora, Black stays
+// Black, a custom picture is mirrored too — and an explicit pick in
+// Settings → Lock pins the lock screen to its own backdrop. Everything is
+// driven by CSS variables per mode; the interactive accent follows the
+// theme (the old fixed gold trim read as "yellow widgets" on every
+// backdrop and is gone).
+function lockPage(opts) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const mode = ['white', 'aurora', 'black', 'custom'].includes(o.mode) ? o.mode : 'white';
+  const custom = (mode === 'custom' && typeof o.custom === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(o.custom) && o.custom.length <= 3145728) ? o.custom : '';
+  const safeMode = custom ? 'custom' : (mode === 'custom' ? 'white' : mode);
+  const customCss = custom ? 'background-image:url("' + custom + '")' : '';
   return `<!doctype html>
 <html>
 <head>
@@ -12409,19 +12677,80 @@ function lockPage() {
 <style>
   html, body { height: 100%; margin: 0; }
   body {
-    background: radial-gradient(1200px 700px at 20% -10%, #262a3d 0%, #101014 55%) #101014;
-    color: #e8eaf2;
+    color: var(--lk-ink);
     font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
     display: flex; align-items: center; justify-content: center;
     -webkit-user-select: none; user-select: none;
     overflow: hidden;
+    transition: opacity .28s ease;
+  }
+  /* ---- the four backdrops, resolved server-side (no flash of the wrong
+     theme): White is the plain light surface, Aurora mirrors the home
+     page's dawn gradient, Black the dark base, Custom the user's picture
+     under a legibility scrim. Each sets its own ink, card and accent. ---- */
+  body.lk-white {
+    --lk-bg: radial-gradient(1100px 640px at 18% -12%, #ffffff 0%, #f2f4f8 58%) #f2f4f8;
+    --lk-ink: #1f2430; --lk-sub: rgba(31, 36, 48, .55);
+    --lk-card: #ffffff; --lk-card-border: rgba(31, 36, 48, .10);
+    --lk-shadow: 0 18px 60px rgba(30, 41, 82, .12);
+    --lk-input: #f3f4f8; --lk-input-border: rgba(31, 36, 48, .16);
+    --lk-accent: #1a73e8; --lk-on-accent: #ffffff;
+    --lk-err: #d93025;
+  }
+  body.lk-aurora {
+    --lk-bg:
+      radial-gradient(900px 520px at 12% -8%, rgba(232, 179, 75, .20), transparent 60%),
+      radial-gradient(1100px 640px at 88% 12%, rgba(96, 165, 250, .16), transparent 62%),
+      radial-gradient(900px 600px at 50% 108%, rgba(45, 212, 191, .12), transparent 58%),
+      #f4f6fb;
+    --lk-ink: #1f2430; --lk-sub: rgba(31, 36, 48, .55);
+    --lk-card: rgba(255, 255, 255, .68); --lk-card-border: rgba(31, 36, 48, .10);
+    --lk-shadow: 0 18px 60px rgba(30, 41, 82, .14);
+    --lk-input: rgba(255, 255, 255, .75); --lk-input-border: rgba(31, 36, 48, .16);
+    --lk-accent: #1a73e8; --lk-on-accent: #ffffff;
+    --lk-err: #d93025;
+  }
+  body.lk-black {
+    --lk-bg: radial-gradient(1200px 700px at 20% -10%, #1a1e2c 0%, #0b0c10 55%) #0b0c10;
+    --lk-ink: #e8eaf2; --lk-sub: rgba(232, 234, 242, .55);
+    --lk-card: rgba(255, 255, 255, .05); --lk-card-border: rgba(255, 255, 255, .09);
+    --lk-shadow: 0 18px 60px rgba(0, 0, 0, .45);
+    --lk-input: rgba(0, 0, 0, .35); --lk-input-border: rgba(255, 255, 255, .14);
+    --lk-accent: #8ab4f8; --lk-on-accent: #10131a;
+    --lk-err: #ff8d8d;
+  }
+  body.lk-custom {
+    --lk-bg: linear-gradient(rgba(8, 10, 14, .34), rgba(8, 10, 14, .52));
+    --lk-ink: #ffffff; --lk-sub: rgba(255, 255, 255, .66);
+    --lk-card: rgba(10, 12, 16, .44); --lk-card-border: rgba(255, 255, 255, .16);
+    --lk-shadow: 0 18px 60px rgba(0, 0, 0, .5);
+    --lk-input: rgba(8, 10, 14, .45); --lk-input-border: rgba(255, 255, 255, .22);
+    --lk-accent: #8ab4f8; --lk-on-accent: #10131a;
+    --lk-err: #ffb3b3;
+  }
+  body.lk-white, body.lk-aurora, body.lk-black {
+    background: var(--lk-bg);
+  }
+  body.lk-custom {
+    background-color: #0b0c10;
+    background-image: var(--lk-bg), ${customCss ? 'url("' + custom + '")' : 'none'};
+    background-size: cover; background-position: center; background-repeat: no-repeat;
   }
   .lk-card {
     width: min(360px, 86vw); text-align: center;
-    background: rgba(255, 255, 255, .045);
-    border: 1px solid rgba(255, 255, 255, .09);
+    background: var(--lk-card);
+    border: 1px solid var(--lk-card-border);
     border-radius: 18px; padding: 34px 30px 28px;
-    box-shadow: 0 18px 60px rgba(0, 0, 0, .45);
+    box-shadow: var(--lk-shadow);
+    -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
+    /* entrance: the card rises into place once — a one-shot animation,
+       never a loop, so a locked machine idles at zero CPU */
+    animation: lk-in .5s cubic-bezier(.22, .7, .3, 1) both;
+  }
+  body.lk-custom .lk-card { -webkit-backdrop-filter: blur(22px); backdrop-filter: blur(22px); }
+  @keyframes lk-in {
+    from { opacity: 0; transform: translateY(14px) scale(.965); }
+    to { opacity: 1; transform: none; }
   }
   .lk-card.shake { animation: lk-shake .38s cubic-bezier(.36,.07,.19,.97); }
   @keyframes lk-shake {
@@ -12432,29 +12761,50 @@ function lockPage() {
   }
   .lk-mark {
     width: 42px; height: 42px; margin: 0 auto 16px; border-radius: 50%;
-    border: 3px solid #e8b34b; border-bottom-color: transparent;
+    border: 3px solid var(--lk-accent); border-bottom-color: transparent;
     transform: rotate(-45deg);
+    animation: lk-mark .8s cubic-bezier(.22, .7, .3, 1) .06s both;
   }
-  .lk-title { font-size: 17px; font-weight: 600; letter-spacing: .01em; margin: 0 0 6px; }
-  .lk-sub { font-size: 12.5px; color: rgba(232, 234, 242, .55); margin: 0 0 22px; }
+  @keyframes lk-mark {
+    from { opacity: 0; transform: rotate(-235deg) scale(.8); }
+    to { opacity: 1; transform: rotate(-45deg) scale(1); }
+  }
+  .lk-title { font-size: 17px; font-weight: 600; letter-spacing: .01em; margin: 0 0 6px; animation: lk-fade .45s ease .1s both; }
+  .lk-sub { font-size: 12.5px; color: var(--lk-sub); margin: 0 0 22px; animation: lk-fade .45s ease .14s both; }
   .lk-input {
     width: 100%; box-sizing: border-box; padding: 11px 14px;
-    border: 1px solid rgba(255, 255, 255, .14); border-radius: 10px;
-    background: rgba(0, 0, 0, .35); color: #e8eaf2; font-size: 14px;
+    border: 1px solid var(--lk-input-border); border-radius: 10px;
+    background: var(--lk-input); color: var(--lk-ink); font-size: 14px;
     outline: none; text-align: center; letter-spacing: .12em;
+    animation: lk-fade .45s ease .18s both;
+    transition: border-color .18s ease, background-color .18s ease;
   }
-  .lk-input:focus { border-color: rgba(232, 179, 75, .7); }
+  .lk-input:focus { border-color: var(--lk-accent); }
   .lk-btn {
     width: 100%; margin-top: 12px; padding: 10px; border: none; border-radius: 10px;
-    background: #e8b34b; color: #191510; font-size: 13.5px; font-weight: 600;
+    background: var(--lk-accent); color: var(--lk-on-accent); font-size: 13.5px; font-weight: 600;
     cursor: pointer;
+    animation: lk-fade .45s ease .22s both;
+    transition: filter .15s ease, transform .15s ease;
   }
   .lk-btn:hover { filter: brightness(1.06); }
-  .lk-err { min-height: 18px; margin-top: 14px; font-size: 12px; color: #ff8d8d; }
-  .lk-err.ok { color: rgba(232, 234, 242, .55); }
+  .lk-btn:active { transform: scale(.985); }
+  .lk-err { min-height: 18px; margin-top: 14px; font-size: 12px; color: var(--lk-err); animation: lk-fade .45s ease .26s both; }
+  .lk-err.ok { color: var(--lk-sub); }
+  @keyframes lk-fade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  /* the exit: main.js sends lock:bye after a correct unlock, the card
+     lifts away and the cover fades — the session underneath reappears as
+     one motion instead of a hard cut (the view itself is torn off just
+     after, see unlockBrowser) */
+  body.lk-bye { opacity: 0; }
+  body.lk-bye .lk-card { transform: translateY(-10px) scale(.98); opacity: 0; transition: transform .26s ease, opacity .26s ease; }
+  @media (prefers-reduced-motion: reduce) {
+    .lk-card, .lk-mark, .lk-title, .lk-sub, .lk-input, .lk-btn, .lk-err { animation: none !important; }
+    body, .lk-card, .lk-input, .lk-btn { transition: none !important; }
+  }
 </style>
 </head>
-<body>
+<body class="lk-${safeMode}">
   <div class="lk-card" id="lkCard">
     <div class="lk-mark" aria-hidden="true"></div>
     <div class="lk-title">Daybreak is locked</div>
@@ -12480,7 +12830,7 @@ function lockPage() {
         err.textContent = '';
         sub.textContent = 'Unlocking\u2026';
         input.value = '';
-        return; // main.js tears the cover off — nothing else to do here
+        return; // main.js plays the fade and tears the cover off — nothing else to do here
       }
       attempts++;
       err.textContent = (res && res.error) || 'Wrong password.';
@@ -12497,6 +12847,11 @@ function lockPage() {
   }
   document.getElementById('lkGo').addEventListener('click', attempt);
   input.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); attempt(); } });
+  // The unlock cue: main.js broadcasts lock:bye to every cover at once, and
+  // each plays the same exit animation before its view is removed.
+  if (api() && typeof api().onLockBye === 'function') {
+    api().onLockBye(function () { document.body.classList.add('lk-bye'); });
+  }
   // A cover that is somehow showing while the browser is NOT locked (a race
   // at unlock) states the truth instead of asking for a password.
   if (api() && typeof api().lockState === 'function') {

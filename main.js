@@ -709,7 +709,7 @@ let settings = Object.assign(
   // holds the user's own uploaded image as a data URL (the page downscales
   // it before saving, so settings.json stays small); when set it wins over
   // the named presets.
-  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 0, frozenTabCap: 0, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [], downloadAccelerator: true, downloadConnections: 16, downloadSplitThreshold: 1, downloadRetries: 8, downloadSpeedCap: 0, downloadRampUp: false, downloadMaxParallel: 0, downloadGlobalCapKBps: 0, appLockEnabled: false, pwVaultLock: false, homeBackground: 'white', homeBackgroundCustom: '' },
+  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 0, frozenTabCap: 0, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [], downloadAccelerator: true, downloadConnections: 16, downloadSplitThreshold: 1, downloadRetries: 8, downloadSpeedCap: 0, downloadRampUp: false, downloadMaxParallel: 0, downloadGlobalCapKBps: 0, appLockEnabled: false, pwVaultLock: false, homeBackground: 'white', homeBackgroundCustom: '', lockBackground: 'auto', lockBackgroundCustom: '' },
   loadJSON('settings.json', {})
 );
 
@@ -1303,6 +1303,28 @@ function removeLockPassword() {
 let browserLocked = false;   // the whole browser is behind the lock cover
 let vaultUnlocked = false;   // the Passwords page's session gate is open
 
+// The lock screen's backdrop (1.6.0): 'auto' — the shipped default —
+// mirrors the home page's background, so the cover reads as part of the
+// same session (White home → White cover, Aurora → Aurora, Black → Black,
+// a custom picture is mirrored too). An explicit pick in Settings → Lock
+// pins the cover to its own backdrop instead. Resolved ONCE per serve in
+// the main process and passed into the page generator, so the cover is
+// BORN in its theme — no IPC round trip, no wrong-color first frame on a
+// screen that is supposed to give nothing away.
+function lockBackdrop() {
+  const validCustom = (c) => typeof c === 'string' && /^data:image\/(png|jpeg|webp);base64,/.test(c) && c.length <= 3145728;
+  const pick = (mode, custom) => ({ mode, custom: custom || '' });
+  let lb = typeof settings.lockBackground === 'string' ? settings.lockBackground : 'auto';
+  if (lb === 'white' || lb === 'aurora' || lb === 'black') return pick(lb, '');
+  if (lb === 'custom' && validCustom(settings.lockBackgroundCustom)) return pick('custom', settings.lockBackgroundCustom);
+  // 'auto' (or a custom pick whose picture failed validation) follows the
+  // home page; a home-custom without a usable picture falls back to White.
+  let hb = typeof settings.homeBackground === 'string' ? settings.homeBackground : 'white';
+  if (hb === 'custom' && validCustom(settings.homeBackgroundCustom)) return pick('custom', settings.homeBackgroundCustom);
+  if (hb !== 'aurora' && hb !== 'black') hb = 'white';
+  return pick(hb, '');
+}
+
 // The per-window lock cover: a WebContentsView hosting daybreak://lock,
 // stacked ON TOP of the overlay and every tab view (last child added wins
 // the z-order). It is created once per window and kept for the window's
@@ -1320,7 +1342,10 @@ function attachLockView(st) {
         v8CacheOptions: 'bypassHeatCheckAndEagerCompile'
       }
     });
-    st.lockView.setBackgroundColor('#101014');
+    // The view's base color matches the resolved backdrop, so even the
+    // first frame before the page paints is already in the cover's theme.
+    const m = lockBackdrop().mode;
+    try { st.lockView.setBackgroundColor(m === 'black' || m === 'custom' ? '#0b0c10' : '#f4f6f8'); } catch (e) { /* cosmetic */ }
   }
   try { st.lockView.webContents.loadURL('daybreak://lock'); } catch (e) { /* cosmetic */ }
   try { st.win.contentView.addChildView(st.lockView); } catch (e) { /* already attached */ }
@@ -1333,9 +1358,13 @@ function detachLockView(st) {
   try { st.win.contentView.removeChildView(st.lockView); } catch (e) { /* not attached */ }
 }
 
+// Monotonic token so the unlock fade-out can never tear off a cover that a
+// re-lock attached while the fade was still running.
+let unlockSeq = 0;
 function lockBrowser() {
   if (browserLocked || !hasLockPassword()) return;
   browserLocked = true;
+  unlockSeq++; // any fade-out in flight from a just-past unlock is stale now
   vaultUnlocked = false; // the vault gates itself again with everything else
   for (const st of windows) {
     if (!winAlive(st)) continue;
@@ -1346,12 +1375,25 @@ function lockBrowser() {
 function unlockBrowser() {
   if (!browserLocked) return;
   browserLocked = false;
+  const seq = unlockSeq;
+  // The exit is a motion, not a cut: every cover is told to play its
+  // fade-out first, and the views come off one beat later. Unlocking once
+  // still unlocks every window at once.
   for (const st of windows) {
     if (!winAlive(st)) continue;
-    detachLockView(st);
-    if (overlayAlive(st)) { try { st.overlay.webContents.send('lock:changed', false); } catch (err) { /* cosmetic */ } }
-    try { st.win.focus(); } catch (err) { /* cosmetic */ }
+    if (st.lockView && !st.lockView.webContents.isDestroyed()) {
+      try { st.lockView.webContents.send('lock:bye'); } catch (err) { /* cosmetic */ }
+    }
   }
+  setTimeout(() => {
+    if (seq !== unlockSeq) return; // a re-lock happened mid-fade — hands off
+    for (const st of windows) {
+      if (!winAlive(st)) continue;
+      detachLockView(st);
+      if (overlayAlive(st)) { try { st.overlay.webContents.send('lock:changed', false); } catch (err) { /* cosmetic */ } }
+      try { st.win.focus(); } catch (err) { /* cosmetic */ }
+    }
+  }, 240);
 }
 
 // The auto-lock triggers. Minimize is the everyday one (lock the browser
@@ -4538,6 +4580,14 @@ function createBrowserWindow(priv, firstUrl, atPoint, opts) {
     }
   });
 
+  // App lock (1.6.0): a browser born locked gets its cover as part of the
+  // window itself — attached here, before the window is ever visible, and
+  // stacked last so it sits on top of the overlay and every tab. The
+  // show-gate below then waits for THIS view's load as well, so the
+  // window's first visible frame is the lock screen, never the session
+  // underneath it (the flash the cover-at-250 ms wiring used to leak).
+  if (browserLocked) attachLockView(st);
+
   // On Windows in particular, minimizing can fire a 'resize' event reporting
   // a bogus near-zero content size; applying that to the tab/overlay bounds
   // leaves everything zero-sized, which is why restoring showed a blank,
@@ -4570,9 +4620,15 @@ function createBrowserWindow(priv, firstUrl, atPoint, opts) {
   // did-finish-load is the fallback for renderers where it never fires,
   // and the timeout below is the last-resort guard for a window whose
   // overlay failed to load at all.
+  //
+  // The lock cover (1.6.0) rides the same gate: while the browser is
+  // locked, the window does not show until the cover's OWN load finished
+  // too — the first visible frame is the lock screen, so the session
+  // underneath is never on screen, not even for one frame.
   let winShown = false;
+  let lockReady = !browserLocked; // unlocked windows don't wait on a cover
   const showWhenReady = () => {
-    if (winShown) return;
+    if (winShown || !lockReady) return;
     winShown = true;
     clearTimeout(winShowFallback);
     if (st.win.isDestroyed()) return;
@@ -4582,7 +4638,17 @@ function createBrowserWindow(priv, firstUrl, atPoint, opts) {
     try { layout(st); } catch (err) { /* never block the show */ }
     try { st.win.show(); } catch (err) { /* window closed mid-load */ }
   };
-  const winShowFallback = setTimeout(showWhenReady, 1500);
+  if (browserLocked && st.lockView && !st.lockView.webContents.isDestroyed()) {
+    const lv = st.lockView.webContents;
+    const coverReady = () => { lockReady = true; showWhenReady(); };
+    if (lv.isLoading()) {
+      lv.once('did-finish-load', coverReady);
+      lv.once('did-fail-load', coverReady); // a failed cover still shows — the fallback window, never a stuck invisible one
+    } else {
+      coverReady();
+    }
+  }
+  const winShowFallback = setTimeout(showWhenReady, browserLocked ? 3000 : 1500);
   st.overlay.webContents.once('ready-to-show', showWhenReady);
   st.overlay.webContents.once('did-finish-load', () => {
     showWhenReady();
@@ -7227,8 +7293,10 @@ function handleDaybreakRequest(request) {
     // The app-lock cover (1.6.0): the full-window screen shown while the
     // browser is locked. Served per request (it is deliberately stateless —
     // every attach reloads it fresh) and kept out of the warm cache on
-    // purpose: with the lock off it would be dead weight.
-    case 'lock': return new Response(pages.lockPage(), { headers: { 'content-type': 'text/html; charset=utf-8' } });
+    // purpose: with the lock off it would be dead weight. The backdrop is
+    // resolved here (see lockBackdrop) and baked into the page, so the
+    // cover is born in its theme.
+    case 'lock': return new Response(pages.lockPage(lockBackdrop()), { headers: { 'content-type': 'text/html; charset=utf-8' } });
     // The Notes app's single renderer bundle (KaTeX + marked + GitHub's README
     // stylesheets in one file — see VENDOR_ROOT above).
     case 'vendor': return serveVendorAsset(request);
@@ -7326,15 +7394,17 @@ app.whenReady().then(async () => {
   } catch (e) { /* older Electron: leave defaults */ }
   startClipboardWatcher();
   startReminderScheduler();
+  // App lock on launch: with the switch armed and a password on file, the
+  // browser is born locked — browserLocked flips BEFORE the first window
+  // exists, so createBrowserWindow builds the lock cover as part of the
+  // window itself and the window's show-gate below waits for the cover's
+  // own load. The first frame the user ever sees is the lock screen; the
+  // session underneath (tabs, toolbar, page content) is never painted, not
+  // even for the single frame the old "cover rides in 250 ms after show"
+  // wiring leaked.
+  if (settings.appLockEnabled === true && hasLockPassword()) browserLocked = true;
   createBrowserWindow(false);
   startTabLifecycle();
-  // App lock on launch: with the switch armed and a password on file, the
-  // browser is born locked — the cover rides in right after the first
-  // window shows, so nothing of the session is ever readable without the
-  // password.
-  if (settings.appLockEnabled === true && hasLockPassword()) {
-    setTimeout(() => lockBrowser(), 250);
-  }
   // Lock when the OS suspends too (laptop lid closed, sleep): whatever is
   // on screen when the machine comes back stays behind the password.
   try {
@@ -11450,6 +11520,15 @@ ipcMain.handle('settings:set', (_e, partial) => {
   if (typeof settings.homeBackgroundCustom !== 'string' || !/^data:image\/(png|jpeg|webp);base64,/.test(settings.homeBackgroundCustom) || settings.homeBackgroundCustom.length > 3145728) {
     settings.homeBackgroundCustom = '';
     if (settings.homeBackground === 'custom') settings.homeBackground = 'white';
+  }
+  // Lock screen background (1.6.0): 'auto' (follow the home page) or one of
+  // the same three presets / custom. The custom picture obeys the exact
+  // same data-URL rules as the home page's; a bad picture falls back to
+  // 'auto', never to a broken cover.
+  if (!['auto', 'white', 'aurora', 'black', 'custom'].includes(settings.lockBackground)) settings.lockBackground = 'auto';
+  if (typeof settings.lockBackgroundCustom !== 'string' || !/^data:image\/(png|jpeg|webp);base64,/.test(settings.lockBackgroundCustom) || settings.lockBackgroundCustom.length > 3145728) {
+    settings.lockBackgroundCustom = '';
+    if (settings.lockBackground === 'custom') settings.lockBackground = 'auto';
   }
   saveSettings();
   refreshAdBlockSets();

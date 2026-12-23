@@ -835,6 +835,17 @@ if (window.location.protocol === 'daybreak:') {
     lockRemovePassword: (current) => ipcRenderer.invoke('lock:removePassword', current),
     lockUnlock: (pw) => ipcRenderer.invoke('lock:unlock', pw),
     lockNow: () => ipcRenderer.invoke('lock:lockNow'),
+    // The cover's exit cue (1.6.0): main.js broadcasts lock:bye to every
+    // window's cover right after a correct unlock, and each lock page plays
+    // its fade-out with it — the views themselves come off one beat later
+    // (see unlockBrowser), so the reveal reads as one motion.
+    onLockBye: (callback) => {
+      const listener = () => {
+        try { callback(); } catch (err) { /* a broken page must not kill the push */ }
+      };
+      ipcRenderer.on('lock:bye', listener);
+      return () => ipcRenderer.removeListener('lock:bye', listener);
+    },
     // The Passwords page's vault gate: state read at boot, unlock by
     // password, and the sidebar's "Lock now" — all answered by main.js,
     // which also refuses reveal/copy/TOTP while the vault is sealed.
