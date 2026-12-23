@@ -296,6 +296,29 @@ contextBridge.exposeInMainWorld('api', {
   // map lives in site-images.json in the main process.
   setSiteImages: (origin, mode) => ipcRenderer.invoke('site:setImages', { origin, mode }),
 
+  // Offline reading (1.6.0): the site-info popup's "Save page for offline
+  // use" action saves the CURRENT tab of this window as one self-contained
+  // MHTML file; when that tab is a saved page, the popup's Remove action
+  // deletes the copy again. The list/open pair serves the popup's link
+  // into the Saved pages manager. Everything is validated and persisted in
+  // the main process — this bridge never touches the store or the disk.
+  savePageOffline: () => ipcRenderer.invoke('page:saveOffline'),
+  getSavedPages: () => ipcRenderer.invoke('page:savedList'),
+  openSavedPage: (id) => ipcRenderer.invoke('page:savedOpen', id),
+  removeSavedPage: (id) => ipcRenderer.invoke('page:savedRemove', id),
+
+  // App lock (1.6.0): the main menu's "Lock Daybreak" action (the toolbar
+  // overlay is unlocked when the menu is reachable, so locking from here is
+  // always legitimate) plus the push that grays the chrome while the lock
+  // cover is up.
+  lockNow: () => ipcRenderer.invoke('lock:lockNow'),
+  lockState: () => ipcRenderer.invoke('lock:state'),
+  onLockChanged: (callback) => {
+    const listener = (_event, locked) => callback(locked);
+    ipcRenderer.on('lock:changed', listener);
+    return () => ipcRenderer.removeListener('lock:changed', listener);
+  },
+
   // Private-window theme: the window is the private unit, so the dark-look
   // override (and the way back to the light chrome) is per window.
   togglePrivateTheme: () => ipcRenderer.invoke('win:togglePrivateTheme')

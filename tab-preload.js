@@ -812,16 +812,50 @@ if (window.location.protocol === 'daybreak:') {
 
     // Store-change push from main.js: every persistence funnel announces
     // the changed data kind ('bookmarks', 'passwords', 'history',
-    // 'downloads', 'settings'), and the internal pages re-fetch and
-    // re-render themselves in place — no manual reload after a change made
-    // somewhere else. Regular websites never get this bridge, so they can
-    // neither subscribe nor be affected by the message.
+    // 'downloads', 'settings', 'savedpages'), and the internal pages
+    // re-fetch and re-render themselves in place — no manual reload after a
+    // change made somewhere else. Regular websites never get this bridge,
+    // so they can neither subscribe nor be affected by the message.
     onStoreChanged: (callback) => {
       const listener = (_event, kind) => {
         try { callback(kind); } catch (err) { /* a broken page must not kill the push */ }
       };
       ipcRenderer.on('store:changed', listener);
       return () => ipcRenderer.removeListener('store:changed', listener);
-    }
+    },
+
+    // ---- app lock + vault lock (1.6.0, internal pages only) ----
+    // lockState is read by the Settings page's Lock section and by the
+    // lock cover itself; lockUnlock is the cover's one call, and
+    // lockSetPassword / lockLockNow serve the Settings page (main.js
+    // validates the sender side of every one of these and refuses
+    // destructive calls while the browser is locked).
+    lockState: () => ipcRenderer.invoke('lock:state'),
+    lockSetPassword: (current, next) => ipcRenderer.invoke('lock:setPassword', current, next),
+    lockRemovePassword: (current) => ipcRenderer.invoke('lock:removePassword', current),
+    lockUnlock: (pw) => ipcRenderer.invoke('lock:unlock', pw),
+    lockNow: () => ipcRenderer.invoke('lock:lockNow'),
+    // The Passwords page's vault gate: state read at boot, unlock by
+    // password, and the sidebar's "Lock now" — all answered by main.js,
+    // which also refuses reveal/copy/TOTP while the vault is sealed.
+    vaultState: () => ipcRenderer.invoke('lock:state'),
+    vaultUnlock: (pw) => ipcRenderer.invoke('pw:vaultUnlock', pw),
+    vaultLock: () => ipcRenderer.invoke('pw:vaultLock'),
+
+    // ---- currency (1.6.0, the app + the New Tab widget) ----
+    // One call returns the shared USD rates table — main.js owns the
+    // network, the 30-minute cache and the offline fallback, so the page
+    // never polls. force=true (the app's Refresh button) skips the cache.
+    currencyRates: (force) => ipcRenderer.invoke('currency:rates', force === true),
+
+    // ---- saved pages (1.6.0, offline reading) ----
+    // The manager page lists what is on disk; save runs on the CURRENT tab
+    // of the asking window (used by the site-info popup through the overlay
+    // bridge, so the sender resolves to that tab), open loads a saved copy
+    // as a new tab, remove deletes the file and the entry.
+    getSavedPages: () => ipcRenderer.invoke('page:savedList'),
+    savePageOffline: () => ipcRenderer.invoke('page:saveOffline'),
+    openSavedPage: (id) => ipcRenderer.invoke('page:savedOpen', id),
+    removeSavedPage: (id) => ipcRenderer.invoke('page:savedRemove', id)
   });
 }

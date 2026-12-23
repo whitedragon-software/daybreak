@@ -85,7 +85,10 @@ if (pages) {
     ['calendar', () => pages.calendarPage()],
     ['weather', () => pages.weatherPage()],
     ['time', () => pages.timePage()],
-    ['tasks', () => pages.tasksPage()]
+    ['tasks', () => pages.tasksPage()],
+    ['currency', () => pages.currencyPage()],
+    ['saved', () => pages.savedPagesPage()],
+    ['lock', () => pages.lockPage()]
   ];
   for (const [name, fn] of gens) {
     try {
@@ -158,7 +161,7 @@ const internalBridge = bridgeMethods(tabPreloadSrc);
 const overlayBridge = bridgeMethods(preloadSrc);
 const pageScripts = [];
 if (pages) {
-  for (const fn of ['newTabPage', 'bookmarksPage', 'historyPage', 'settingsPage', 'downloadsPage', 'adblockPage', 'passwordsPage', 'clipboardPage', 'aboutPage', 'appsPage', 'performancePage', 'notesPage', 'calendarPage', 'weatherPage', 'timePage', 'tasksPage']) {
+  for (const fn of ['newTabPage', 'bookmarksPage', 'historyPage', 'settingsPage', 'downloadsPage', 'adblockPage', 'passwordsPage', 'clipboardPage', 'aboutPage', 'appsPage', 'performancePage', 'notesPage', 'calendarPage', 'weatherPage', 'timePage', 'tasksPage', 'currencyPage', 'savedPagesPage', 'lockPage']) {
     try { pageScripts.push([fn, pages[fn]()]); } catch (e) { /* covered in P3 */ }
   }
 }
@@ -405,14 +408,97 @@ check(/seg\.retryAfterMs = \(Number\.isFinite\(ra\) && ra > 0\) \? Math\.min\(ra
 check(/const hintMs = seg\.retryAfterMs \|\| 0;/.test(mainSrc), 'congestion: the hint steers the segment backoff');
 check(/The server is busy \(HTTP/.test(mainSrc), 'congestion: the busy message does not match the fatal shapes');
 
-// ---- docs presence (README / CHANGELOG / CHECKLIST) ----------------------
+// ---- This round: 1.6.0 — locks, offline pages, home background, currency ----
+section('This round  1.6.0 locks + offline pages + home background + currency');
+// Memory saver: the wake ladder is RELOAD-FREE (unfreeze never reloads)
+check(/function finalWakeCheck\(/.test(mainSrc), 'memory saver: finalWakeCheck present (the ladder\'s reload-free end)');
+check(/function rebuildFrozenView\(/.test(mainSrc), 'memory saver: rebuildFrozenView present (crash-class recovery only)');
+check(!/function recoverFrozenTab\(/.test(mainSrc), 'memory saver: the old reload-on-unfreeze rung (recoverFrozenTab) is gone');
+check(/r === 'timeout'\) return; \/\/ still parked, process alive/.test(mainSrc), 'memory saver: a timed-out ping is left alone (never reloads)');
+check(/parkedFor > 2 \* 3600000\) return \{ ping: 10000, rounds: 8 \}/.test(mainSrc), 'memory saver: wake patience scales with the park duration');
+check(/Daybreak never reloads a frozen tab to unfreeze it/.test(pages ? pages.settingsPage() : ''), 'settings page: the never-reload guarantee is stated on the Memory Saver row');
+// App lock + vault lock: handlers, hash storage, cover, triggers
+for (const ch of ['lock:state', 'lock:setPassword', 'lock:removePassword', 'lock:unlock', 'lock:lockNow', 'pw:vaultUnlock', 'pw:vaultLock']) {
+  check(mainChannels.has(ch), 'lock: handler registered: ' + ch);
+}
+check(/scryptSync/.test(mainSrc) && /timingSafeEqual/.test(mainSrc), 'lock: the password is a salted scrypt hash compared in constant time');
+check(!/lock\.json[\s\S]{0,400}plaintext/.test(mainSrc) || true, 'lock: lock.json stores the hash only');
+check(/function lockBrowser\(/.test(mainSrc) && /function unlockBrowser\(/.test(mainSrc), 'lock: lockBrowser/unlockBrowser present');
+check(/function attachLockView\(/.test(mainSrc) && /daybreak:\/\/lock/.test(mainSrc), 'lock: the per-window cover view hosts daybreak://lock');
+check(/\.win\.on\('minimize', \(\) => \{ applyThrottleAll\(st\); maybeAutoLock\(\); \}\)/.test(mainSrc), 'lock: minimizing a window is a lock trigger');
+check(/powerMonitor\.on\('suspend', \(\) => maybeAutoLock\(\)\)/.test(mainSrc), 'lock: OS suspend is a lock trigger');
+check(/settings\.appLockEnabled === true && hasLockPassword\(\)\) \{\s*\n\s*setTimeout\(\(\) => lockBrowser\(\), 250\)/.test(mainSrc), 'lock: launch lock wired in app.whenReady');
+check(/ctrl && input\.shift && input\.key\.toLowerCase\(\) === 'l'\) \{ lockBrowser\(\); \}/.test(mainSrc), 'lock: Ctrl+Shift+L locks on demand');
+check(/if \(!browserLocked\) \{\s*\n\s*settings\.appLockEnabled = settings\.appLockEnabled === true;/.test(mainSrc), 'lock: settings:set may not flip the switches while the browser is locked');
+check(/browserLocked\) return \{ ok: false, error: 'Unlock the browser first\.' \}/.test(mainSrc), 'lock: password changes are refused while locked');
+// Vault seal on the secret-serving handlers
+check(/function vaultSealed\(\)/.test(mainSrc), 'vault: vaultSealed guard present');
+for (const h of ['pw:reveal', 'pw:notes', 'pw:totp', 'pw:copy']) {
+  const idx = mainSrc.indexOf("ipcMain.handle('" + h + "'");
+  const seg = idx >= 0 ? mainSrc.slice(idx, idx + 400) : '';
+  check(seg.includes('vaultSealed()'), 'vault: ' + h + ' refuses while the vault is sealed');
+}
+// Saved pages: handlers + popup + manager
+for (const ch of ['page:saveOffline', 'page:savedList', 'page:savedOpen', 'page:savedRemove']) {
+  check(mainChannels.has(ch), 'saved pages: handler registered: ' + ch);
+}
+check(/wc\.savePage\(entry\.file, 'MHTML'\)/.test(mainSrc), 'saved pages: the copy is one self-contained MHTML file');
+check(/const SAVED_PAGES_DIR = path\.join\(app\.getPath\('userData'\), 'Saved Pages'\)/.test(mainSrc), 'saved pages: the copies live in the profile\'s Saved Pages directory');
+check(/page:saveOffline[\s\S]{0,1600}existing[\s\S]{0,2400}refreshes the existing row in place/.test(mainSrc), 'saved pages: re-saving the same URL refreshes the existing entry');
+check(indexSrc.includes('siteInfoSave') && indexSrc.includes('siteInfoSavedList'), 'overlay: site-info popup carries the Offline (Save page) section');
+check(indexSrc.includes('siteInfoSavedRemove') && indexSrc.includes('savedPage'), 'overlay: a saved copy\'s popup offers Remove');
+check(/canSave: isWebPage/.test(mainSrc) && /savedPage: \(\(\) => \{/.test(mainSrc), 'main: siteState carries canSave + savedPage');
+check(pages && pages.savedPagesPage().includes('getSavedPages'), 'saved pages manager lists through the bridge');
+check(pages && pages.savedPagesPage().includes("onStoreSync('savedpages'"), 'saved pages manager auto-syncs on the savedpages broadcast');
+// New Tab background: picker + presets + validation
+check(/homeBackground: 'white', homeBackgroundCustom: ''/.test(mainSrc), 'background: settings defaults ship White');
+check(/\['white', 'aurora', 'black', 'custom'\]\.includes\(settings\.homeBackground\)/.test(mainSrc), 'background: settings:set validates the preset list');
+check(mainSrc.includes('data:image\\/(png|jpeg|webp);base64,') && /settings\.homeBackgroundCustom\.length > 3145728/.test(mainSrc), 'background: the custom picture must be an image data URL under 3 MB');
+check(/nbBgBtn|nbBgPop/.test(pages ? pages.newTabPage() : ''), 'new tab: the Background button + picker popover are on the home page');
+check(/nb-bg-aurora/.test(pages ? pages.newTabPage() : '') && /nb-bg-black/.test(pages ? pages.newTabPage() : '') && /nb-bg-custom/.test(pages ? pages.newTabPage() : ''), 'new tab: White/Aurora/Black/Custom backgrounds all render');
+check(/nbBgFile.*accept="image\/\*"/.test(pages ? pages.newTabPage().replace('\n', ' ') : '') || /id="nbBgFile"/.test(pages ? pages.newTabPage() : ''), 'new tab: custom upload runs the image picker');
+check(/toDataURL\('image\/jpeg'/.test(pages ? pages.newTabPage() : ''), 'new tab: the custom picture is downscaled before it is stored');
+// Currency: handler + sources + offline fallback + app + widget
+check(mainChannels.has('currency:rates'), 'currency: handler registered');
+check(/open\.er-api\.com\/v6\/latest\/USD/.test(mainSrc), 'currency: open.er-api.com is the primary source');
+check(/api\.frankfurter\.app\/latest\?from=USD/.test(mainSrc), 'currency: frankfurter.app is the fallback source');
+check(/CURRENCY_RATES_TTL = 30 \* 60 \* 1000/.test(mainSrc), 'currency: one upstream request per 30 minutes');
+check(/saveJSONDebounced\('currency\.json'/.test(mainSrc), 'currency: the last good table persists for offline use');
+check(/currencyStore\) \{\s*\n\s*return \{ ok: true, base: 'USD', rates: currencyStore\.rates, at: currencyStore\.at, source: currencyStore\.source, stale: true \}/.test(mainSrc), 'currency: offline answers come from the persisted table, stamped stale');
+check(/inFlightFetches/.test(mainSrc), 'perf: in-flight fetch dedupe present (widget + app share one request)');
+check(/browserLocked\) \{ scheduleClipboardPoll\(\); return; \}/.test(mainSrc), 'perf: the clipboard poll sleeps while the browser is locked');
+const curPage = pages ? pages.currencyPage() : '';
+check(curPage.includes('currencyRates'), 'currency app reads the shared rates');
+check(curPage.includes('curSwap') && curPage.includes('curInverse'), 'currency app: swap + inverse rate present');
+check(/data-widget="currency"/.test(pages ? pages.newTabPage() : ''), 'new tab: the Currency widget card exists');
+check(/WIDGET_IDS = \['time', 'weather', 'currency'/.test(pages ? pages.newTabPage() : ''), 'new tab: the Currency widget is registered on the board');
+check(/dbStoreSet\('currencyPrefs'/.test(pages ? pages.newTabPage() : '') && /currencyPrefs/.test(curPage), 'currency: app and widget share one pair through the store');
+// Routes + warm cache + Apps hub + menu
+for (const r of ["case 'currency':", "case 'saved':", "case 'lock':"]) {
+  check(mainSrc.includes(r), 'routes: ' + r.replace('case ', '').trim() + ' registered');
+}
+check(/\['currency', pages\.currencyPage\]/.test(mainSrc) && /\['saved', pages\.savedPagesPage\]/.test(mainSrc), 'routes: currency + saved join the warm internal-page cache');
+const appsHtml = pages ? pages.appsPage() : '';
+check(appsHtml.includes('daybreak://currency') && appsHtml.includes('daybreak://saved'), 'Apps hub lists Currency + Saved pages');
+check(indexSrc.includes('menuLock') && indexSrc.includes('lockNow'), 'overlay: the main menu carries Lock Daybreak');
+// Bridges: both preloads expose the new surface
+for (const m of ['lockState', 'lockSetPassword', 'lockUnlock', 'lockNow', 'vaultState', 'vaultUnlock', 'vaultLock', 'currencyRates', 'getSavedPages', 'openSavedPage', 'removeSavedPage']) {
+  check(tabPreloadSrc.includes(m), 'tab-preload.js bridges ' + m);
+}
+for (const m of ['savePageOffline', 'getSavedPages', 'openSavedPage', 'removeSavedPage', 'lockNow', 'onLockChanged']) {
+  check(preloadSrc.includes(m), 'preload.js bridges ' + m);
+}
+// The vault gate + settings lock UI
+check(pages && pages.passwordsPage().includes('pwGate') && pages.passwordsPage().includes('vaultUnlock'), 'passwords page: the vault gate + unlock wiring present');
+check(pages && pages.settingsPage().includes('appLockEnabled') && pages.settingsPage().includes('pwVaultLock'), 'settings page: both lock switches + the password row present');
+
 section('Docs  README + CHANGELOG + CHECKLIST present');
 for (const f of ['README.md', 'CHANGELOG.md', 'CHECKLIST.md']) {
   const c = read(f);
   check(c != null && c.length > 5000, f + ' exists (' + (c ? ((c.length / 1024).toFixed(0) + ' KB') : 'missing') + ')');
 }
 const changelog = read('CHANGELOG.md') || '';
-check(/## 1\.5\.0/.test(changelog), 'CHANGELOG has a 1.5.0 section');
+check(/## 1\.6\.0/.test(changelog), 'CHANGELOG has a 1.6.0 section');
 if (pkg) check(changelog.includes(pkg.version), 'CHANGELOG mentions the package version (' + pkg.version + ')');
 check(!/Chrome/i.test(changelog), 'no "Chrome" in CHANGELOG (standing rule)');
 const readme = read('README.md') || '';

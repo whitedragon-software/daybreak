@@ -30,7 +30,10 @@ about) served from a genuine registered `daybreak://` protocol, and private
   the Tasks list, the clock style, the weather places, the world-clock
   zones — held in one main-process file and pushed to every open page,
   because `daybreak://` pages are separate origins and can never share
-  `localStorage`), all IPC handlers
+  `localStorage`), all IPC handlers — including the 1.6.0 set: the app
+  lock and the Passwords vault lock (salted scrypt hashing, the per-window
+  lock cover, the seal on every secret-serving call), the saved-pages
+  (offline MHTML) store and the shared currency rates cache
 - `preload.js` — context-bridge API exposed to the overlay UI (`window.api`)
 - `tab-preload.js` — restricted context-bridge exposed only to internal
   `daybreak://` pages (`window.internalAPI`); regular websites never see it.
@@ -43,10 +46,12 @@ about) served from a genuine registered `daybreak://` protocol, and private
   (hide/restore/reorder), the shared page store (get / set / push for the
   cross-page state the main process holds) and the store-change notices
   that drive the internal pages' auto-sync, back from and to the main
-  process
-- `pages.js` — HTML generators for the internal pages and apps: new tab (the Vivaldi-style widget board — Time, Weather, Recently visited, Recent notes, Tasks, Clipboard history and Frequently visited widgets), bookmarks, history, downloads,
-  ad blocker, passwords, clipboard history, settings, about, apps, notes,
-  calendar, weather, time, tasks, performance, view source, error pages
+  process. Since 1.6.0 it also carries the lock/vault actions (state,
+  set/remove password, unlock, lock-now), the shared currency rates
+  table and the saved-pages (offline) actions
+- `pages.js` — HTML generators for the internal pages and apps: new tab (the Vivaldi-style widget board — Time, Weather, Currency, Recently visited, Recent notes, Tasks, Clipboard history and Frequently visited widgets, plus the page's own background picker: White, Aurora, Black or a custom uploaded picture), bookmarks, history, downloads,
+  ad blocker, passwords (with its vault-lock gate), clipboard history, settings, about, apps, notes,
+  calendar, weather, time, tasks, currency, saved pages, the app-lock cover, performance, view source, error pages
 - `index.html` — the overlay UI itself: tab strip (with tab groups),
   address bar (page-info button, downloads tray button, ad-block shield),
   bookmarks bar, menus, find bar
@@ -228,7 +233,7 @@ bookmark list on the right, like a desktop bookmark manager:
   bookmarked site renaming itself — re-renders the rail and the list
   without a manual reload.
 
-### New Tab widgets: Time, Weather, Recently visited, Recent notes, Tasks, Clipboard history
+### New Tab widgets: Time, Weather, Currency, Recently visited, Recent notes, Tasks, Clipboard history
 
 Under the search bar, the New Tab page carries a dashboard of widget
 cards (arranged by the user — see the widget board section below). The
@@ -778,6 +783,67 @@ nothing is written until you answer it.
 - Capturing is deliberately limited to http(s) pages — internal
   `daybreak://` pages and local files never trigger the bar — and the
   fill entries appear on the page's own right-click menu, per site.
+
+### Lock Daybreak
+
+One lock password (Settings → Lock → "Lock password") guards two
+surfaces, both armed by their own switches:
+
+- **The app lock** covers the whole browser. With "Lock Daybreak" on, a
+  full-screen lock panel (`daybreak://lock`) is stacked over the toolbar
+  and every tab on launch, whenever a window is minimized, when the
+  computer suspends, and on demand — Ctrl+Shift+L or the main menu's
+  "Lock Daybreak". The cover is a real window layer, so nothing under it
+  (pages, the address bar, menus, shortcuts) is reachable until the
+  password unlocks it; wrong answers shake the panel and count the
+  attempts. "Lock now" works even with the automatic switch off, the way
+  a phone's power button does.
+- **The vault lock** seals the Passwords page. With "Lock the Passwords
+  page" on, `daybreak://passwords` opens behind a gate that asks for the
+  lock password before any entry is visible, and the vault's sidebar
+  gains a "Lock now" button that seals it again at once. The gate is
+  enforced twice: the page hides everything behind it, AND the main
+  process refuses every reveal / copy / notes / TOTP call while the vault
+  is sealed.
+
+The password itself is stored only as a random-salt scrypt hash
+(`lock.json`), compared in constant time; it is never written in
+plaintext anywhere, and every lock path re-checks that a password exists,
+so the browser can never lock itself into a state with no way back in.
+Removing the password (the Remove button next to Change…) disarms both
+switches with it.
+
+### Saved pages: read the web offline
+
+The site-info popup — the small button in front of the address bar —
+carries an **Offline** section on every web page: "Save page for offline
+use" captures the whole page (DOM, images, stylesheets) into one
+self-contained MHTML file in the profile's `Saved Pages/` folder
+(indexed in `saved-pages.json`). The copy opens as a normal tab exactly
+as saved, with zero internet; re-saving the same URL refreshes the
+existing copy instead of piling up files. Opening a saved copy flips the
+same popup into its "Saved for offline use" face with a Remove action
+that deletes the file, and the `daybreak://saved` manager (also in the
+Apps hub) lists every copy with its source site, date and size —
+searchable from the sidebar, Open / Remove per row, live auto-sync.
+Private-window saves keep the file while the list entry stays
+session-only, exactly like downloads.
+
+### Currency
+
+The Currency app (`daybreak://currency`, also in the Apps hub) converts
+between every currency the rate feed publishes over ONE shared USD table:
+open.er-api.com primary (160+ currencies, no key), frankfurter.app as the
+fallback, and the last good table persisted to `currency.json` so an
+offline start still shows real numbers stamped with their date. Amount +
+from/to + swap, the inverse rate, and a searchable rate table (click a
+row to make it the target). All the network runs in the main process —
+one upstream request per 30 minutes no matter how many tabs and widgets
+read it — and the chosen pair and amount live in the shared page store,
+which is the same store the New Tab's Currency widget reads: change the
+pair in one and the other follows. The widget itself is the board's
+eighth card — amount, from/to, the live result — movable, resizable and
+removable like every other widget.
 
 ### Settings
 
@@ -1479,7 +1545,13 @@ swept every 15 seconds:
    tab with no live media and no WebSocket/EventSource/WebRTC connection is
    frozen through the DevTools protocol: JavaScript pauses while the DOM,
    the typed values and the whole heap stay in RAM. Switching back resumes
-   it instantly — no reload, nothing lost.
+   it instantly — no reload, nothing lost. Since 1.6.0 this is a hard
+   rule: the wake ladder that verifies every resume is reload-free by
+   design, and its patience scales with how long the tab sat parked, so a
+   slow-waking long-frozen page still comes back in place with its live
+   DOM; only a renderer that has actually died is rebuilt from cache with
+   the scroll+form snapshot replayed — the same treatment a crashed
+   renderer already gets.
 3. **Discard — only under real pressure, and OFF by default.** The renderer
    is killed (the tab reloads on revisit) only when system free RAM drops
    under the threshold or when more tabs sit frozen than the frozen-tab cap
@@ -1846,6 +1918,7 @@ native window. A small set of CSS rules also hides common ad containers
 | `Ctrl+R` | Reload |
 | `Ctrl+Shift+D` | Duplicate tab |
 | `Ctrl+Shift+M` | Mute / unmute tab |
+| `Ctrl+Shift+L` | Lock Daybreak (with a lock password set in Settings → Lock) |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom in / out / reset |
 | `Alt+←` / `Alt+→` | Back / forward |
 | Middle-click a tab | Close tab |

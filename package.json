@@ -1,11 +1,13 @@
 {
   "name": "daybreak",
   "productName": "Daybreak",
-  "version": "1.5.0",
-  "description": "Daybreak — a minimal multi-tab Electron browser shell using BaseWindow + WebContentsView.",
+  "version": "1.6.0",
+  "shortVersion": "1.6.0",
+  "shortVersionWindows": "1.6.0",
+  "description": "Daybreak Browser",
   "author": {
-    "name": "WhiteDragon303",
-    "url": "https://github.com/whitedragon303"
+    "name": "WhiteDragon Software",
+    "url": "https://github.com/whitedragon-software"
   },
   "organization": {
     "name": "WhiteDragon Software",
@@ -28,6 +30,7 @@
   "build": {
     "appId": "dev.whitedragon.daybreak",
     "productName": "Daybreak",
+    "copyright": "Copyright © 2026 WhiteDragon Software",
     "files": [
       "main.js",
       "preload.js",

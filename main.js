@@ -1,8 +1,8 @@
 const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Menu, clipboard, dialog, safeStorage, screen, nativeImage, net, Notification, nativeTheme, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { pathToFileURL } = require('url');
-const { randomUUID, createHmac, createHash, randomInt } = require('crypto');
+const { pathToFileURL, fileURLToPath } = require('url');
+const { randomUUID, createHmac, createHash, randomInt, scryptSync, timingSafeEqual } = require('crypto');
 const pages = require('./pages.js');
 
 // ---- main-process crash guard -------------------------------------------------
@@ -371,7 +371,11 @@ function createBrowserState(priv) {
     // draggable WebContentsView between the panes (lazily created).
     split: null,
     splitPicking: false,
-    divider: null
+    divider: null,
+    // The app-lock cover view (daybreak://lock, see the lock section):
+    // created on first lock, kept for the window's lifetime, attached on
+    // top of everything while locked and removed again on unlock.
+    lockView: null
   };
 }
 
@@ -392,6 +396,9 @@ function stateFromSender(sender) {
     // The split divider view (which hosts the same overlay preload) is its
     // own webContents — resolve it to the window whose split it serves.
     if (st.divider && !st.divider.webContents.isDestroyed() && st.divider.webContents === sender) return st;
+    // Same for the app-lock cover: its page talks IPC too (the unlock
+    // attempt), so a sender inside it resolves to the window it covers.
+    if (st.lockView && !st.lockView.webContents.isDestroyed() && st.lockView.webContents === sender) return st;
     for (const [, tab] of st.tabs) {
       if (tab.view && !tab.view.webContents.isDestroyed() && tab.view.webContents === sender) return st;
     }
@@ -688,7 +695,21 @@ let settings = Object.assign(
   // 0 = unlimited); downloadGlobalCapKBps is the TOTAL bandwidth cap shared
   // fairly across every running download (aria2 --max-overall-download-
   // limit, the IDM Speed Limiter, 0 = unlimited).
-  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 0, frozenTabCap: 0, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [], downloadAccelerator: true, downloadConnections: 16, downloadSplitThreshold: 1, downloadRetries: 8, downloadSpeedCap: 0, downloadRampUp: false, downloadMaxParallel: 0, downloadGlobalCapKBps: 0 },
+  // App lock (1.6.0): appLockEnabled locks the WHOLE browser behind the
+  // lock password — on launch, whenever a window is minimized and on
+  // demand (Ctrl+Shift+L / the main menu's Lock Daybreak). pwVaultLock
+  // gates the Passwords page behind the same password (the vault asks for
+  // it on every fresh load and after its own Lock button). Both switches
+  // only do anything once a lock password exists — set in Settings →
+  // Passwords ("Set lock password"), stored as a salted scrypt hash in
+  // lock.json, never in plaintext.
+  // New Tab background (1.6.0): homeBackground picks the home-page backdrop
+  // — 'white' (the plain theme surface), 'aurora' (a soft fixed gradient)
+  // or 'black' (a dark backdrop with light hero text). homeBackgroundCustom
+  // holds the user's own uploaded image as a data URL (the page downscales
+  // it before saving, so settings.json stays small); when set it wins over
+  // the named presets.
+  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 0, frozenTabCap: 0, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [], downloadAccelerator: true, downloadConnections: 16, downloadSplitThreshold: 1, downloadRetries: 8, downloadSpeedCap: 0, downloadRampUp: false, downloadMaxParallel: 0, downloadGlobalCapKBps: 0, appLockEnabled: false, pwVaultLock: false, homeBackground: 'white', homeBackgroundCustom: '' },
   loadJSON('settings.json', {})
 );
 
@@ -1224,6 +1245,175 @@ function generatePassword(opts) {
   return chars.join('');
 }
 
+// ---------------- app lock + vault lock (1.6.0) ----------------
+//
+// One lock password guards two surfaces, both user-armed:
+//   • the APP LOCK (settings.appLockEnabled) — the whole browser locks on
+//     launch, whenever a window is minimized, when the OS suspends, and on
+//     demand (Ctrl+Shift+L or the main menu's "Lock Daybreak"). While
+//     locked, every window carries a full-size cover view on top of all
+//     content (daybreak://lock); no tab, no toolbar, no shortcut reaches
+//     anything underneath it. Unlocking verifies the password once per
+//     lock, not per window.
+//   • the VAULT LOCK (settings.pwVaultLock) — the Passwords page
+//     (daybreak://passwords) starts locked on every fresh load and shows
+//     its own gate until the same password is entered; reveal/copy/TOTP
+//     calls into the main process are refused while it is locked, so the
+//     gate is enforced on BOTH sides of the IPC.
+// The password itself never touches disk in plaintext: lock.json holds a
+// random 16-byte salt and a 64-byte scrypt hash (N=16384, the Node
+// default). A missing or empty hash means "no password set yet" — every
+// lock path re-checks that, so the switches can never lock a browser that
+// has no way back in.
+
+const LOCK_SCRYPT_KEYLEN = 64;
+let lockStore = loadJSON('lock.json', { salt: '', hash: '' });
+if (!lockStore || typeof lockStore !== 'object') lockStore = { salt: '', hash: '' };
+if (typeof lockStore.salt !== 'string') lockStore.salt = '';
+if (typeof lockStore.hash !== 'string') lockStore.hash = '';
+
+function hasLockPassword() {
+  return lockStore.salt.length > 0 && lockStore.hash.length === LOCK_SCRYPT_KEYLEN * 2;
+}
+function lockHashFor(pw, salt) {
+  return scryptSync(String(pw), salt, LOCK_SCRYPT_KEYLEN).toString('hex');
+}
+// Constant-time comparison of the computed hash against the stored one.
+function verifyLockPassword(pw) {
+  if (!hasLockPassword()) return false;
+  try {
+    const a = Buffer.from(lockHashFor(pw, lockStore.salt), 'hex');
+    const b = Buffer.from(lockStore.hash, 'hex');
+    return a.length === b.length && timingSafeEqual(a, b);
+  } catch (e) { return false; }
+}
+function setLockPassword(pw) {
+  const s = String(pw == null ? '' : pw);
+  if (!s || s.length > 256) return false;
+  const salt = randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, ''); // 64 hex chars of salt
+  lockStore = { salt, hash: lockHashFor(s, salt) };
+  saveJSON('lock.json', lockStore);
+  return true;
+}
+function removeLockPassword() {
+  lockStore = { salt: '', hash: '' };
+  saveJSON('lock.json', lockStore);
+}
+
+let browserLocked = false;   // the whole browser is behind the lock cover
+let vaultUnlocked = false;   // the Passwords page's session gate is open
+
+// The per-window lock cover: a WebContentsView hosting daybreak://lock,
+// stacked ON TOP of the overlay and every tab view (last child added wins
+// the z-order). It is created once per window and kept for the window's
+// lifetime — the page is a few KB from the internal-page cache, so
+// re-locking costs a reload of a cached document, not a renderer start.
+function attachLockView(st) {
+  if (!winAlive(st)) return;
+  if (!st.lockView || st.lockView.webContents.isDestroyed()) {
+    st.lockView = new WebContentsView({
+      webPreferences: {
+        preload: path.join(__dirname, 'tab-preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        v8CacheOptions: 'bypassHeatCheckAndEagerCompile'
+      }
+    });
+    st.lockView.setBackgroundColor('#101014');
+  }
+  try { st.lockView.webContents.loadURL('daybreak://lock'); } catch (e) { /* cosmetic */ }
+  try { st.win.contentView.addChildView(st.lockView); } catch (e) { /* already attached */ }
+  const [width, height] = st.win.getContentSize();
+  st.lockView.setBounds({ x: 0, y: 0, width, height });
+  try { st.lockView.webContents.focus(); } catch (e) { /* cosmetic */ }
+}
+function detachLockView(st) {
+  if (!st.lockView || !winAlive(st)) return;
+  try { st.win.contentView.removeChildView(st.lockView); } catch (e) { /* not attached */ }
+}
+
+function lockBrowser() {
+  if (browserLocked || !hasLockPassword()) return;
+  browserLocked = true;
+  vaultUnlocked = false; // the vault gates itself again with everything else
+  for (const st of windows) {
+    if (!winAlive(st)) continue;
+    attachLockView(st);
+    if (overlayAlive(st)) { try { st.overlay.webContents.send('lock:changed', true); } catch (err) { /* cosmetic */ } }
+  }
+}
+function unlockBrowser() {
+  if (!browserLocked) return;
+  browserLocked = false;
+  for (const st of windows) {
+    if (!winAlive(st)) continue;
+    detachLockView(st);
+    if (overlayAlive(st)) { try { st.overlay.webContents.send('lock:changed', false); } catch (err) { /* cosmetic */ } }
+    try { st.win.focus(); } catch (err) { /* cosmetic */ }
+  }
+}
+
+// The auto-lock triggers. Minimize is the everyday one (lock the browser
+// the moment the window leaves the screen); suspend covers "closed the
+// laptop lid"; launch is wired in app.whenReady after the first window
+// shows. The manual paths (Ctrl+Shift+L, the menu item, the overlay
+// button) call lockBrowser directly — allowed whenever a password exists,
+// even while the automatic triggers are switched off, the way a phone's
+// power button works with or without auto-lock.
+function maybeAutoLock() {
+  if (settings.appLockEnabled === true && hasLockPassword()) lockBrowser();
+}
+ipcMain.handle('lock:state', () => ({
+  locked: browserLocked,
+  hasPassword: hasLockPassword(),
+  appLockEnabled: settings.appLockEnabled === true,
+  pwVaultLock: settings.pwVaultLock === true,
+  vaultUnlocked
+}));
+ipcMain.handle('lock:setPassword', (_e, current, next) => {
+  if (browserLocked) return { ok: false, error: 'Unlock the browser first.' };
+  const s = String(next == null ? '' : next);
+  if (!s || s.length < 1 || s.length > 256) return { ok: false, error: 'Enter a password (1–256 characters).' };
+  if (hasLockPassword() && !verifyLockPassword(current)) return { ok: false, error: 'The current password is wrong.' };
+  if (!setLockPassword(s)) return { ok: false, error: 'The password could not be saved.' };
+  return { ok: true };
+});
+ipcMain.handle('lock:removePassword', (_e, current) => {
+  if (browserLocked) return { ok: false, error: 'Unlock the browser first.' };
+  if (!hasLockPassword()) return { ok: true };
+  if (!verifyLockPassword(current)) return { ok: false, error: 'The current password is wrong.' };
+  removeLockPassword();
+  // The locks exist only to enforce this password — with it gone, both
+  // switches go dark too, and any active vault session is closed.
+  settings.appLockEnabled = false;
+  settings.pwVaultLock = false;
+  vaultUnlocked = false;
+  saveSettings();
+  return { ok: true };
+});
+ipcMain.handle('lock:unlock', (_e, pw) => {
+  if (!browserLocked) return { ok: true };
+  if (!verifyLockPassword(pw)) return { ok: false, error: 'Wrong password.' };
+  unlockBrowser();
+  return { ok: true };
+});
+ipcMain.handle('lock:lockNow', () => {
+  if (!hasLockPassword()) return { ok: false, error: 'Set a lock password first (Settings → Passwords).' };
+  lockBrowser();
+  return { ok: true };
+});
+ipcMain.handle('pw:vaultUnlock', (_e, pw) => {
+  if (!settings.pwVaultLock || !hasLockPassword()) { vaultUnlocked = true; return { ok: true }; }
+  if (!verifyLockPassword(pw)) return { ok: false, error: 'Wrong password.' };
+  vaultUnlocked = true;
+  return { ok: true };
+});
+ipcMain.handle('pw:vaultLock', () => {
+  vaultUnlocked = false;
+  return { ok: true };
+});
+
 // ---------------- layout ----------------
 
 // Extra height temporarily reserved so the overlay can paint a floating
@@ -1253,6 +1443,13 @@ function layout(st) {
   st.lastLayoutKey = key;
 
   const tabTop = chromeHeight();
+
+  // The app-lock cover always paints over the WHOLE window while locked —
+  // kept at full bounds on every layout pass (before the early return: a
+  // window resized while locked must not shrink the cover).
+  if (browserLocked && st.lockView && !st.lockView.webContents.isDestroyed()) {
+    st.lockView.setBounds({ x: 0, y: 0, width, height });
+  }
 
   // While the split picker is open the overlay covers the WHOLE window: its
   // right half hosts the "choose a tab" panel and the rest is a click-to-
@@ -2794,7 +2991,10 @@ function createTab(st, url, opts) {
 //      media/websocket) — the page's JavaScript is paused through the
 //      DevTools protocol (Page.setWebLifecycleState 'frozen'); the DOM,
 //      the typed values and the whole heap stay in RAM, so returning to
-//      the tab resumes it instantly — no reload, nothing lost.
+//      the tab resumes it instantly — no reload, nothing lost. Since
+//      1.6.0 this is a HARD rule: the wake ladder never falls through to
+//      a reload, however long the tab sat frozen (see the freeze-
+//      reliability net below).
 //   3. DISCARD   (only under pressure) — the old Memory Saver behavior:
 //      the renderer is killed and the tab reloads on revisit. Fires only
 //      when system free RAM drops under settings.discardRamMB or when the
@@ -3116,26 +3316,35 @@ function unfreezeTab(st, id) {
 // and the compositor never paints again, no matter how often the tab is
 // clicked — the exact "blank forever" report. No protocol call can tell a
 // wedged renderer from a healthy one, so after every resume we ASK the
-// page. The ladder is deliberately PATIENT — a reload drops the live DOM,
-// so the last rung is only reached by a page that truly never woke:
+// page. The ladder is deliberately PATIENT — and since 1.6.0 it is
+// RELOAD-FREE BY DESIGN (the standing rule: unfreezing a frozen tab must
+// never reload it; the page the user was reading is still there, scroll
+// position, form state and all, and MUST come back exactly as it was):
 //   armFrozenRecovery — ping ~1s after the resume. Answered → healthy, done.
 //   wakeRound         — one round = re-assert 'active' (a resume sent while
 //                       the page was still hidden can be eaten) + invalidate
-//                       + wait + ping again. Rounds escalate before any
-//                       reload: two for a recently parked tab, three for one
-//                       that sat frozen for a long time (its first seconds
-//                       after resume are spent re-rasterizing, so the ping
-//                       window widens with the park duration), and an
-//                       active tab — the one the user is LOOKING at — gets
-//                       an extra round on top. The old single-shot 1.5 s /
-//                       1.2 s window was too short for a long-frozen page
-//                       and forced reloads that snapped the user back to
-//                       the top of a page they were reading.
-//   recoverFrozenTab  — still silent after every round → reload from cache
-//                       with the scroll+form snapshot replayed, like a
-//                       discarded tab. If even THAT cannot start, crash the
-//                       renderer on purpose: render-process-gone relaunches
-//                       it fresh.
+//                       + wait + ping again. Rounds escalate BEFORE anything
+//                       else: four for a recently parked tab, and up to
+//                       eight with wide ping windows for one that sat frozen
+//                       for hours (its first seconds after resume are spent
+//                       re-rasterizing a big heap, so the window widens with
+//                       the park duration). The active tab — the one the
+//                       user is LOOKING at — gets extra rounds on top. The
+//                       1.5.0 ladder gave up after ~2-3 short rounds and
+//                       fell through to a reload; a slow-waking long-frozen
+//                       page routinely outlived that budget and got reloaded
+//                       on every revisit — the exact behavior 1.6.0 removes.
+//   finalWakeCheck    — still silent after EVERY round: no reload. One last
+//                       'active' nudge + invalidate goes out; then the page
+//                       is left strictly alone unless the ping comes back
+//                       REJECTED (executeJavaScript refused — the renderer
+//                       process itself is gone or broken, the crash class).
+//                       Only that verdict rebuilds the renderer from cache
+//                       with the scroll+form snapshot replayed — the same
+//                       road a crashed renderer already takes automatically.
+//                       A page that merely times out (still parked, process
+//                       alive) is never touched again: the user may reload
+//                       it by hand, but Daybreak will not.
 
 // One more 'active' over the protocol + a compositor invalidate. Attaches
 // only if no client sits on the webContents; if one does (the per-site
@@ -3154,12 +3363,12 @@ function reassertActive(wc, tab) {
         try { wc.invalidate(); } catch (e) { /* gone */ }
         if (owned) { try { dbg.detach(); } catch (e) { /* already gone */ } }
       });
-  } catch (e) { /* client busy — the next wake round or recoverFrozenTab owns it */ }
+  } catch (e) { /* client busy — the next wake round owns it */ }
 }
 
 // Ask a tab whether its JavaScript actually runs. Resolves true (answered),
-// false (renderer refused — treat as dead) or 'timeout' (no answer — the
-// frozen state is still parked in there).
+// false (renderer refused — the process is gone or broken) or 'timeout' (no
+// answer — the frozen state is still parked in there, the process alive).
 function pingPage(wc, ms) {
   return Promise.race([
     wc.executeJavaScript('1', true).then(() => true, () => false),
@@ -3168,18 +3377,23 @@ function pingPage(wc, ms) {
 }
 
 // How long and how many times the ladder waits for a resume, scaled by how
-// long the tab has been parked. A page frozen minutes ago answers within
-// the old tight window; one frozen since yesterday may need seconds.
+// long the tab has been parked. A page frozen minutes ago answers within a
+// couple of rounds; one frozen since yesterday spends its first seconds
+// after resume re-rasterizing, so both the ping window and the round count
+// widen with the park duration. Generous by design: every round costs a
+// no-op protocol call and a timer — nothing compared to losing the page's
+// live DOM to a reload.
 function wakePatience(tab) {
   const parkedFor = Date.now() - (tab._frozenAt || Date.now());
-  if (parkedFor > 30 * 60000) return { ping: 4000, rounds: 3 }; // parked 30+ min
-  if (parkedFor > 5 * 60000) return { ping: 2500, rounds: 3 };  // parked 5+ min
-  return { ping: 1500, rounds: 2 };
+  if (parkedFor > 2 * 3600000) return { ping: 10000, rounds: 8 }; // parked 2h+
+  if (parkedFor > 30 * 60000) return { ping: 8000, rounds: 7 };   // parked 30+ min
+  if (parkedFor > 5 * 60000) return { ping: 5000, rounds: 6 };    // parked 5+ min
+  return { ping: 2500, rounds: 4 };
 }
 
 // One rung of the ladder: ping → (silent) → reassert 'active' → wait →
 // ping again → (still silent) → recurse with one fewer round. roundsLeft
-// hitting zero is the ONLY way this reaches recoverFrozenTab.
+// hitting zero hands the tab to finalWakeCheck — which never reloads.
 function wakeRound(st, id, roundsLeft, pingMs) {
   const t = st.tabs.get(id);
   if (!t || t.frozen || !t.view || t.view.webContents.isDestroyed()) return;
@@ -3197,7 +3411,7 @@ function wakeRound(st, id, roundsLeft, pingMs) {
         if (roundsLeft > 1) { wakeRound(st, id, roundsLeft - 1, pingMs); return; }
         const t4 = st.tabs.get(id);
         if (t4 && t4.view && !t4.view.webContents.isDestroyed() && !t4.loading && !t4.frozen) {
-          recoverFrozenTab(st, id, t4);
+          finalWakeCheck(st, id, t4);
         }
       });
     }, 400);
@@ -3213,51 +3427,63 @@ function armFrozenRecovery(st, id) {
     const t = st.tabs.get(id);
     if (!t || t.frozen || !t.view || t.view.webContents.isDestroyed()) return;
     // A page that is still loading will answer when it settles — retry
-    // once it is done rather than reloading something mid-flight.
+    // once it is done rather than judging it mid-flight.
     if (t.loading) { armFrozenRecovery(st, id); return; }
     const { ping, rounds } = wakePatience(t);
-    // The tab on screen gets one extra round: reloading a page the user is
-    // actively reading is the worst outcome of the whole ladder, so it buys
-    // the most patience before the reload rung.
-    const totalRounds = id === st.activeId ? rounds + 1 : rounds;
+    // The tab on screen gets two extra rounds: a stuck-looking page the
+    // user is actively reading is the worst outcome of the whole ladder,
+    // so it buys the most patience before the final check.
+    const totalRounds = id === st.activeId ? rounds + 2 : rounds;
     wakeRound(st, id, totalRounds, ping);
   }, 1000);
 }
 
-// The last rung: a fresh document from cache, with the snapshot (captured
-// when the tab went hidden, or right before a manual memory save) replayed
-// once it lands. This is what a discarded tab already gets — a wedged
-// frozen page just takes the same road automatically.
-function recoverFrozenTab(st, id, tab) {
+// The end of the ladder — and, since 1.6.0, NOT a reload. One last 'active'
+// nudge + compositor invalidate, then a single wide ping to sort the two
+// failure classes apart:
+//   REJECTED (false) — the renderer process refused the evaluation: it is
+//                      gone or broken, the crash class. rebuildFrozenView
+//                      gives it the same treatment a crashed renderer
+//                      already gets: a fresh view that loads from cache
+//                      with the scroll+form snapshot replayed.
+//   TIMEOUT          — the process is alive, JavaScript just never unparked.
+//                      Nothing destructive may run: the page is left exactly
+//                      as it is (the user can reload it by hand). Daybreak
+//                      never reloads a frozen tab to unfreeze it.
+function finalWakeCheck(st, id, tab) {
   const wc = tab.view && !tab.view.webContents.isDestroyed() ? tab.view.webContents : null;
   if (!wc) return;
-  tab.frozen = false;
-  tab._lifeDebug = false;
-  tab._throttled = false;
-  try { if (wc.debugger.isAttached()) wc.debugger.detach(); } catch (e) { /* already gone */ }
-  if (tab.pageState) tab.needsRestore = true;
-  try {
-    wc.reload();
-    wc.once('did-finish-load', () => restorePageState(st, id));
-  } catch (e) { /* gone — forceFreshRenderer handles the relaunch */ }
-  // Belt and braces: if the renderer is wedged BELOW the scheduler level,
-  // the navigation itself never starts — a reload command goes in and
-  // nothing comes back. Give it a moment; a page that is neither loading
-  // nor answering by then gets its whole view torn down and rebuilt, the
-  // same discard→revive cycle the pressure tier uses (the browser process
-  // kills a child renderer no matter how wedged its main thread is).
+  reassertActive(wc, tab);
   setTimeout(() => {
     const t2 = st.tabs.get(id);
-    if (!t2 || !t2.view || t2.view.webContents.isDestroyed()) return;
-    if (t2.loading || t2.frozen) return;
-    pingPage(t2.view.webContents, 1500).then((r) => {
-      if (r === true) return;
+    if (!t2 || !t2.view || t2.view.webContents.isDestroyed() || t2.loading || t2.frozen) return;
+    pingPage(t2.view.webContents, 10000).then((r) => {
+      if (r === true) return; // the final nudge woke it — done, nothing reloaded
+      if (r === 'timeout') return; // still parked, process alive — leave it alone, NEVER reload
+      // Rejected: the renderer process itself is gone or broken. This is
+      // the crash class, not an unfreeze — rebuild it from cache with the
+      // snapshot replayed (identical to the render-process-gone path).
       const t3 = st.tabs.get(id);
       if (t3 && t3.view && !t3.view.webContents.isDestroyed() && !t3.loading && !t3.frozen) {
-        forceFreshRenderer(st, id);
+        rebuildFrozenView(st, id);
       }
     });
-  }, 5000);
+  }, 1200);
+}
+
+// Crash-class recovery only: the renderer process is PROVEN dead (the ping
+// above was rejected, not timed out) — the same treatment a crashed renderer
+// already gets from render-process-gone. The view is torn down, a fresh one
+// loads from cache, and the scroll+form snapshot replays, so the page comes
+// back exactly where the user left it.
+function rebuildFrozenView(st, id) {
+  const t = st.tabs.get(id);
+  if (!t || !t.view || !winAlive(st)) return;
+  t.frozen = false;
+  t._lifeDebug = false;
+  t._throttled = false;
+  try { if (t.view.webContents.debugger.isAttached()) t.view.webContents.debugger.detach(); } catch (e) { /* already gone */ }
+  forceFreshRenderer(st, id);
 }
 
 // Nuclear option for a page whose renderer is wedged so hard that even a
@@ -4146,6 +4372,10 @@ function handleShortcut(st, input, sourceTabId) {
   else if (ctrl && input.key === '-') { const t = st.tabs.get(st.activeId); if (t && t.view) t.view.webContents.setZoomLevel(t.view.webContents.getZoomLevel() - 0.5); }
   else if (ctrl && input.key === '0') { const t = st.tabs.get(st.activeId); if (t && t.view) t.view.webContents.setZoomLevel(0); }
   else if (ctrl && input.shift && input.key.toLowerCase() === 'd') { if (st.activeId) duplicateTab(st, st.activeId); }
+  // Ctrl+Shift+L locks the whole browser behind the lock password (the
+  // cover view + every tab underneath it). Without a password set this is
+  // a no-op — the browser can never be locked without a way back in.
+  else if (ctrl && input.shift && input.key.toLowerCase() === 'l') { lockBrowser(); }
   else if (ctrl && input.shift && input.key.toLowerCase() === 'm') {
     const t = st.tabs.get(st.activeId);
     if (t && t.view) { t.view.webContents.setAudioMuted(!safeCall(() => t.view.webContents.isAudioMuted(), false)); t.statsDirty = true; pushState(st); }
@@ -4226,6 +4456,12 @@ function createBrowserWindow(priv, firstUrl, atPoint, opts) {
       try { st.divider.webContents.close(); } catch (err) { /* already gone */ }
     }
     st.divider = null;
+    // The app-lock cover is likewise its own webContents — close it or it
+    // lingers as an invisible orphan after the window is gone.
+    if (st.lockView && !st.lockView.webContents.isDestroyed()) {
+      try { st.lockView.webContents.close(); } catch (err) { /* already gone */ }
+    }
+    st.lockView = null;
     // The spare renderer pool dies with its window — a parked spare nobody
     // owns would linger as an invisible orphan otherwise.
     (st.spareViews || []).forEach((v) => {
@@ -4321,7 +4557,9 @@ function createBrowserWindow(priv, firstUrl, atPoint, opts) {
   // Minimizing a window hides every tab in it — the throttle tier takes
   // over from here (the active tab too; nothing visible can consume it),
   // and restoring hands full speed straight back to the visible tab.
-  st.win.on('minimize', () => applyThrottleAll(st));
+  // With the app lock armed this is also a lock trigger: the browser is
+  // covered before the window can be restored by anyone else.
+  st.win.on('minimize', () => { applyThrottleAll(st); maybeAutoLock(); });
 
   // Drag-out flash fix, second half: the window's first visible moment is
   // the frame AFTER the toolbar finished loading — tab strip, URL bar and
@@ -6752,6 +6990,124 @@ function dlRestoreFor(entry, savePath, probe) {
   } catch (err) { return null; }
 }
 
+// ---------------- saved pages (offline reading, 1.6.0) ----------------
+//
+// The site-info popup's "Save page" action captures the WHOLE page — DOM,
+// images, stylesheets — into one self-contained MHTML file on disk
+// (webContents.savePage, Chromium's own "Save as MHTML"). The file needs
+// no network afterwards, so a saved article opens with zero connectivity.
+// The index lives in saved-pages.json like every other store: { id, url,
+// title, file, size, createdAt, priv }. Private-window saves work too but
+// are marked priv and stay in memory only (the file itself is still
+// written — a saved page is an explicit user artifact, not session data —
+// while the LIST entry vanishes with the private session, mirroring how
+// downloads behave).
+// Opening a saved page loads its file:// path as a normal tab (the same
+// road downloads:openInDaybreak uses), so it works offline, appears in
+// history and can be bookmarked like any page. The site-info popup shows
+// "Saved — available offline" with a Remove action when the CURRENT tab is
+// a saved page (matched by file path inside the Saved Pages directory).
+
+const SAVED_PAGES_DIR = path.join(app.getPath('userData'), 'Saved Pages');
+let savedPages = loadJSON('saved-pages.json', []);
+if (!Array.isArray(savedPages)) savedPages = [];
+savedPages = savedPages.filter((s) => s && typeof s === 'object' && typeof s.id === 'string');
+function saveSavedPages() {
+  saveJSON('saved-pages.json', savedPages.filter((d) => !d.priv));
+}
+// savePages.json flushes debounced like the other stores — but a Remove
+// must not leave a phantom row if the app quits right after, so removal
+// saves immediately.
+function savedPagesDirReady() {
+  try { fs.mkdirSync(SAVED_PAGES_DIR, { recursive: true }); return true; } catch (e) { return false; }
+}
+function savedPageFilename(title) {
+  const base = String(title || 'page').replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'page';
+  return base + ' - ' + Date.now().toString(36) + '.mhtml';
+}
+function savedPageForPath(p) {
+  if (!p || typeof p !== 'string') return null;
+  const lower = p.toLowerCase();
+  return savedPages.find((s) => s.file && s.file.toLowerCase() === lower) || null;
+}
+ipcMain.handle('page:saveOffline', async (e) => {
+  const st = stateFromSender(e.sender);
+  if (!st || !winAlive(st)) return { ok: false, error: 'No window to save from.' };
+  const tab = [...st.tabs.values()].find((t) => t.view && !t.view.webContents.isDestroyed() && t.view.webContents === e.sender)
+    || st.tabs.get(st.activeId);
+  if (!tab || !tab.view || tab.view.webContents.isDestroyed()) return { ok: false, error: 'No page to save.' };
+  const wc = tab.view.webContents;
+  let url = '';
+  try { url = wc.getURL(); } catch (err) { /* gone */ }
+  if (!/^https?:\/\//i.test(url)) return { ok: false, error: 'Only web pages (http/https) can be saved for offline use.' };
+  // One saved copy per source URL: saving again refreshes the existing
+  // entry instead of piling up near-identical files.
+  const existing = savedPages.find((s) => s.url === url && !s.priv);
+  if (existing) {
+    try { fs.rmSync(existing.file, { force: true }); } catch (err) { /* file already gone */ }
+  }
+  if (!savedPagesDirReady()) return { ok: false, error: 'The Saved Pages folder could not be created.' };
+  let title = '';
+  try { title = wc.getTitle(); } catch (err) { /* cosmetic */ }
+  const entry = {
+    id: randomUUID(),
+    url,
+    title: String(title || 'Saved page').slice(0, 300),
+    file: path.join(SAVED_PAGES_DIR, savedPageFilename(title)),
+    size: 0,
+    createdAt: Date.now(),
+    priv: !!st.priv
+  };
+  try {
+    await wc.savePage(entry.file, 'MHTML');
+    entry.size = (() => { try { return fs.statSync(entry.file).size; } catch (err) { return 0; } })();
+  } catch (err) {
+    try { fs.rmSync(entry.file, { force: true }); } catch (e2) { /* nothing to clean */ }
+    return { ok: false, error: (err && err.message) || 'The page could not be saved.' };
+  }
+  if (existing) {
+    // A re-save refreshes the existing row in place (the old file was
+    // already deleted above) instead of piling up near-identical entries.
+    existing.file = entry.file;
+    existing.size = entry.size;
+    existing.createdAt = entry.createdAt;
+    existing.title = entry.title;
+    saveSavedPages();
+    broadcastStoreDebounced('savedpages');
+    return { ok: true, id: existing.id, title: existing.title, refreshed: true };
+  }
+  savedPages.unshift(entry);
+  saveSavedPages();
+  broadcastStoreDebounced('savedpages');
+  return { ok: true, id: entry.id, title: entry.title };
+});
+ipcMain.handle('page:savedList', () => ({
+  dir: SAVED_PAGES_DIR,
+  items: savedPages.map((s) => ({ id: s.id, url: s.url, title: s.title, size: s.size, createdAt: s.createdAt }))
+}));
+ipcMain.handle('page:savedRemove', (_e, id) => {
+  const entry = savedPages.find((s) => s.id === id);
+  if (!entry) return { ok: false, error: 'Unknown saved page.' };
+  try { fs.rmSync(entry.file, { force: true }); } catch (err) { /* already gone */ }
+  savedPages = savedPages.filter((s) => s.id !== id);
+  saveSavedPages();
+  broadcastStoreDebounced('savedpages');
+  return { ok: true };
+});
+ipcMain.handle('page:savedOpen', (e, id) => {
+  const entry = savedPages.find((s) => s.id === id);
+  if (!entry) return { ok: false, error: 'Unknown saved page.' };
+  try {
+    if (!fs.existsSync(entry.file)) return { ok: false, error: 'The saved file is no longer on disk.' };
+    const st = stateFromSender(e.sender);
+    if (!st || !winAlive(st)) return { ok: false, error: 'No window to open the page in.' };
+    createTab(st, pathToFileURL(entry.file).href);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: (err && err.message) || 'Could not open the saved page.' };
+  }
+});
+
 // Internal page HTML is pure/static — the generated strings never depend on
 // request data (only view-source does) — so each page is built ONCE and kept
 // as the exact UTF-8 bytes the protocol will hand out. Serving is then a Map
@@ -6858,6 +7214,21 @@ function handleDaybreakRequest(request) {
     // Cached like the other internal pages: its HTML is pure, the task list
     // is held by the main process and pushed to every open page on change.
     case 'tasks': return serveInternalPage('tasks', pages.tasksPage);
+    // The Currency app (also listed in the Apps hub) — a converter over the
+    // shared USD rates table (see the currency section). Cached like the
+    // other internal pages: its HTML is pure, the rates arrive over the same
+    // cached IPC the New Tab widget uses, so app and widget share one
+    // upstream request per thirty minutes.
+    case 'currency': return serveInternalPage('currency', pages.currencyPage);
+    // Saved pages (offline reading, 1.6.0): the manager for the pages kept
+    // on disk via the site-info popup's "Save page" action. Its HTML is
+    // pure; the list arrives over IPC after load.
+    case 'saved': return serveInternalPage('saved', pages.savedPagesPage);
+    // The app-lock cover (1.6.0): the full-window screen shown while the
+    // browser is locked. Served per request (it is deliberately stateless —
+    // every attach reloads it fresh) and kept out of the warm cache on
+    // purpose: with the lock off it would be dead weight.
+    case 'lock': return new Response(pages.lockPage(), { headers: { 'content-type': 'text/html; charset=utf-8' } });
     // The Notes app's single renderer bundle (KaTeX + marked + GitHub's README
     // stylesheets in one file — see VENDOR_ROOT above).
     case 'vendor': return serveVendorAsset(request);
@@ -6927,7 +7298,9 @@ app.whenReady().then(async () => {
       ['calendar', pages.calendarPage],
       ['weather', pages.weatherPage],
       ['time', pages.timePage],
-      ['tasks', pages.tasksPage]
+      ['tasks', pages.tasksPage],
+      ['currency', pages.currencyPage],
+      ['saved', pages.savedPagesPage]
     ]) serveInternalPage(key, build);
   }, 0);
 
@@ -6955,6 +7328,18 @@ app.whenReady().then(async () => {
   startReminderScheduler();
   createBrowserWindow(false);
   startTabLifecycle();
+  // App lock on launch: with the switch armed and a password on file, the
+  // browser is born locked — the cover rides in right after the first
+  // window shows, so nothing of the session is ever readable without the
+  // password.
+  if (settings.appLockEnabled === true && hasLockPassword()) {
+    setTimeout(() => lockBrowser(), 250);
+  }
+  // Lock when the OS suspends too (laptop lid closed, sleep): whatever is
+  // on screen when the machine comes back stays behind the password.
+  try {
+    powerMonitor.on('suspend', () => maybeAutoLock());
+  } catch (e) { /* platforms without power events: the other triggers still hold */ }
 });
 
 app.on('window-all-closed', () => {
@@ -8665,13 +9050,22 @@ ipcMain.handle('pw:reorder', async (_e, orderedIds) => {
   await savePasswordStore();
   return { ok: true };
 });
+// Secret-serving handlers below all refuse while the VAULT LOCK is armed
+// and closed (1.6.0): the passwords page's own gate is the first wall, this
+// is the second — a locked vault cannot hand out a password, a note or a
+// 2FA code even to a caller that skipped the gate.
+function vaultSealed() {
+  return settings.pwVaultLock === true && hasLockPassword() && !vaultUnlocked;
+}
 ipcMain.handle('pw:reveal', (_e, id) => {
+  if (vaultSealed()) return '';
   const it = passwordStore.items.find((x) => x.id === id);
   return it && usablePassword(it.password) ? it.password : '';
 });
 // The decrypted note text, one entry at a time — same on-demand contract
 // as pw:reveal, for the notes a login or a secure note carries.
 ipcMain.handle('pw:notes', (_e, id) => {
+  if (vaultSealed()) return '';
   const it = passwordStore.items.find((x) => x.id === id);
   return it ? String(it.notes || '') : '';
 });
@@ -8679,6 +9073,7 @@ ipcMain.handle('pw:notes', (_e, id) => {
 // process; the page polls this for the code + the seconds left in the
 // window.
 ipcMain.handle('pw:totp', (_e, id) => {
+  if (vaultSealed()) return null;
   const it = passwordStore.items.find((x) => x.id === id);
   if (!it || !it.totp) return null;
   return totpNow(it.totp);
@@ -8691,6 +9086,7 @@ ipcMain.handle('pw:generate', (_e, opts) => {
   return { password, strength: passwordStrength(password) };
 });
 ipcMain.handle('pw:copy', (_e, id) => {
+  if (vaultSealed()) return { ok: false, error: 'The vault is locked. Unlock it to copy passwords.' };
   const it = passwordStore.items.find((x) => x.id === id);
   if (!it || !usablePassword(it.password)) {
     return { ok: false, error: 'There is no readable password stored for this entry.' };
@@ -9440,7 +9836,20 @@ ipcMain.handle('perm:siteState', async (_e, payload) => {
     imageMode: (originKey && siteImageBlocks[originKey]) ? 'block' : 'default',
     // The site's download-folder rule ({ folder, enabled, exists }) or null
     // — the popup's Downloads section renders and edits it from here.
-    dlRule
+    dlRule,
+    // Offline (1.6.0): canSave is true for a live web page (the popup shows
+    // its "Save page for offline use" action); savedPage names the existing
+    // saved-page entry when the CURRENT tab IS one (file:// inside the
+    // Saved Pages directory) — the popup then offers Remove instead.
+    canSave: isWebPage,
+    savedPage: (() => {
+      if (!/^file:/i.test(url)) return null;
+      let p = '';
+      try { p = fileURLToPath(url); } catch (err) { return null; }
+      if (!p || p.toLowerCase().indexOf(SAVED_PAGES_DIR.toLowerCase()) !== 0) return null;
+      const hitEntry = savedPageForPath(p);
+      return hitEntry ? { id: hitEntry.id, url: hitEntry.url, title: hitEntry.title } : null;
+    })()
   };
 });
 // "Clear cookies and site data" for one origin — the site-info popup's
@@ -10391,18 +10800,30 @@ function weatherCachePut(url, data) {
 async function fetchJsonCached(url, ttlMs, timeoutMs) {
   const hit = weatherCacheGet(url, ttlMs);
   if (hit) return hit;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs || 8000);
-  try {
-    const res = await net.fetch(url, { signal: ctrl.signal });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const data = await res.json();
-    weatherCachePut(url, data);
-    return data;
-  } finally {
-    clearTimeout(timer);
-  }
+  // In-flight dedupe: the New Tab widget and the Weather/Currency app ask
+  // for the same URL on their own boot — two callers arriving before the
+  // first response lands used to fire two network requests. Sharing the
+  // one pending promise halves the sockets and the parse work for free;
+  // a failed attempt clears the slot so the next caller retries.
+  if (inFlightFetches.has(url)) return inFlightFetches.get(url);
+  const p = (async () => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs || 8000);
+    try {
+      const res = await net.fetch(url, { signal: ctrl.signal });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      weatherCachePut(url, data);
+      return data;
+    } finally {
+      clearTimeout(timer);
+      inFlightFetches.delete(url);
+    }
+  })();
+  inFlightFetches.set(url, p);
+  return p;
 }
+const inFlightFetches = new Map();
 ipcMain.handle('weather:current', (_e, lat, lon, unit) => {
   const la = Number(lat), lo = Number(lon);
   if (!Number.isFinite(la) || la < -90 || la > 90 || !Number.isFinite(lo) || lo < -180 || lo > 180) {
@@ -10453,6 +10874,51 @@ ipcMain.handle('weather:locate', () => {
         return { ok: true, place: s };
       })
       .catch(() => ({ ok: false })));
+});
+
+// ---------------- currency (daybreak://currency, 1.6.0) ----------------
+//
+// The Currency app and the New Tab's Currency widget both read one rates
+// table from HERE. The network runs in the main process (the same shape as
+// the weather handlers), through the shared cached fetch:
+//   • open.er-api.com is the primary source — 160+ currencies, no key, no
+//     quota; frankfurter.app (the ECB feed, ~30 currencies) is the fallback.
+//   • One upstream request per 30 minutes no matter how many app tabs,
+//     widgets and re-renders ask — the fetchJsonCached memory cache owns
+//     the TTL, so the page never needs its own polling logic.
+//   • The last successful table is also persisted to currency.json, so an
+//     offline start still shows real numbers stamped with their date and
+//     marked stale; with no cache at all the answer is ok:false and the
+//     page renders an honest offline state.
+// All rates are USD-based (the wire format of both sources); the page
+// derives any pair from the table — no per-pair requests, ever.
+const CURRENCY_RATES_TTL = 30 * 60 * 1000;
+let currencyStore = loadJSON('currency.json', null);
+if (!currencyStore || typeof currencyStore !== 'object' || !currencyStore.rates || typeof currencyStore.rates !== 'object') currencyStore = null;
+ipcMain.handle('currency:rates', async (_e, force) => {
+  // force=true (the app's Refresh button) skips the 30-minute memory cache
+  // with a one-off cache-buster param — the wire format is unchanged.
+  const bust = force === true ? ('?_b=' + Date.now()) : '';
+  try {
+    const d = await fetchJsonCached('https://open.er-api.com/v6/latest/USD' + bust, CURRENCY_RATES_TTL, 9000);
+    if (d && d.result === 'success' && d.rates && typeof d.rates === 'object') {
+      currencyStore = { base: 'USD', rates: d.rates, at: Date.now(), source: 'open.er-api.com' };
+      saveJSONDebounced('currency.json', () => currencyStore);
+      return { ok: true, base: 'USD', rates: currencyStore.rates, at: currencyStore.at, source: currencyStore.source, stale: false };
+    }
+  } catch (e) { /* fall through to the fallback source */ }
+  try {
+    const d = await fetchJsonCached('https://api.frankfurter.app/latest?from=USD' + (bust ? bust.replace('?', '&') : ''), CURRENCY_RATES_TTL, 9000);
+    if (d && d.rates && typeof d.rates === 'object') {
+      currencyStore = { base: 'USD', rates: Object.assign({ USD: 1 }, d.rates), at: Date.now(), source: 'frankfurter.app' };
+      saveJSONDebounced('currency.json', () => currencyStore);
+      return { ok: true, base: 'USD', rates: currencyStore.rates, at: currencyStore.at, source: currencyStore.source, stale: false };
+    }
+  } catch (e) { /* fall through to the offline cache */ }
+  if (currencyStore) {
+    return { ok: true, base: 'USD', rates: currencyStore.rates, at: currencyStore.at, source: currencyStore.source, stale: true };
+  }
+  return { ok: false, reason: 'offline' };
 });
 
 // ---------------- clipboard history ----------------
@@ -10554,6 +11020,13 @@ function pollClipboard() {
   // scheduleClipboardPoll wakes on the relaxed cadence until a window
   // exists, then normal watching resumes.
   if (!windows.length) { scheduleClipboardPoll(); return; }
+  // While the app lock has the browser covered nothing new can be observed
+  // anyway — sleep the poll for the whole locked stretch (a locked session
+  // used to keep waking the process on the hibernation cadence for hours).
+  // The first poll after the unlock records whatever sits on the clipboard
+  // then; copies made while locked collapse into that one, the same
+  // trade the overnight hibernation tier already makes.
+  if (browserLocked) { scheduleClipboardPoll(); return; }
   if (clipboardPollBusy) { scheduleClipboardPoll(); return; }
   clipboardPollBusy = true;
   Promise.resolve(clipboard.readText()).then((raw) => {
@@ -10959,6 +11432,25 @@ ipcMain.handle('settings:set', (_e, partial) => {
   // deterministic (every connection opens at once), and only an explicit
   // true in settings.json enables the paced ramp.
   settings.downloadRampUp = settings.downloadRampUp === true;
+  // App lock + vault lock (1.6.0): strict booleans, and a hand-edited or
+  // stale write may not flip either switch while the browser is LOCKED —
+  // the cover is exactly what stops that write from mattering, so it is
+  // enforced here too. The lock page itself never calls settings:set.
+  if (!browserLocked) {
+    settings.appLockEnabled = settings.appLockEnabled === true;
+    settings.pwVaultLock = settings.pwVaultLock === true;
+    if (!settings.pwVaultLock) vaultUnlocked = false;
+  }
+  // New Tab background (1.6.0): one of the three named presets or
+  // 'custom'; anything else falls back to the plain theme surface. The
+  // custom image rides as a data URL — an image/* data URL under ~3 MB
+  // only (the page downscales before saving), so a poisoned settings.json
+  // cannot smuggle in anything huge or non-image.
+  if (!['white', 'aurora', 'black', 'custom'].includes(settings.homeBackground)) settings.homeBackground = 'white';
+  if (typeof settings.homeBackgroundCustom !== 'string' || !/^data:image\/(png|jpeg|webp);base64,/.test(settings.homeBackgroundCustom) || settings.homeBackgroundCustom.length > 3145728) {
+    settings.homeBackgroundCustom = '';
+    if (settings.homeBackground === 'custom') settings.homeBackground = 'white';
+  }
   saveSettings();
   refreshAdBlockSets();
   if (settings.adBlockEnabled !== adBlockWas) setAdBlockerActive();

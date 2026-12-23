@@ -891,6 +891,7 @@
     <div class="menu-item" id="menuPrivTheme" style="display:none"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></svg></span><span class="mi-label" id="menuPrivThemeLabel">Use light theme in this private window</span></div>
     <div class="menu-item" id="menuReopen"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 1 1 2.6 5.9"/><polyline points="4 5 4 10 9 10"/></svg></span><span class="mi-label">Reopen closed tab</span><span class="mi-shortcut">Ctrl+Shift+T</span></div>
     <div class="menu-divider"></div>
+    <div class="menu-item" id="menuLock"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10.5" width="15" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg></span><span class="mi-label">Lock Daybreak</span><span class="mi-shortcut">Ctrl+Shift+L</span></div>
     <div class="menu-item" id="menuBookmarks"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><polygon points="12 3 14.9 9.3 21.8 10 16.5 14.6 18 21.4 12 17.8 6 21.4 7.5 14.6 2.2 10 9.1 9.3"/></svg></span><span class="mi-label">Bookmarks</span></div>
     <div class="menu-item" id="menuHistory"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><polyline points="12 7.5 12 12 15.5 14"/></svg></span><span class="mi-label">History</span></div>
     <div class="menu-item" id="menuDownloads"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><polyline points="7.5 10 12 14.5 16.5 10"/><path d="M5 19h14"/></svg></span><span class="mi-label">Downloads</span></div>
@@ -2939,6 +2940,17 @@
   document.getElementById('menuApps').addEventListener('click', function () { window.api.createTab('daybreak://apps'); closeAllMenus(); });
   document.getElementById('menuPerformance').addEventListener('click', function () { window.api.createTab('daybreak://performance'); closeAllMenus(); });
   document.getElementById('menuReopen').addEventListener('click', function () { window.api.reopenClosedTab(); closeAllMenus(); });
+  // Lock Daybreak: cover the whole browser behind the lock password (the
+  // cover is a full-window view stacked by main.js, so nothing under it —
+  // tabs, toolbar, menus — is reachable until the password unlocks it).
+  // Without a lock password on file main.js answers an error, which the
+  // toast relays; Settings → Lock is where the password is set.
+  document.getElementById('menuLock').addEventListener('click', function () {
+    window.api.lockNow().then(function (res) {
+      if (res && res.ok === false && res.error) showToast(res.error);
+    }).catch(function () { /* cosmetic */ });
+    closeAllMenus();
+  });
   document.getElementById('menuSettings').addEventListener('click', function () { window.api.createTab('daybreak://settings'); closeAllMenus(); });
   document.getElementById('menuAbout').addEventListener('click', function () { window.api.createTab('daybreak://about'); closeAllMenus(); });
   document.getElementById('menuFind').addEventListener('click', function () { openFindBar(); closeAllMenus(); });
@@ -3630,11 +3642,39 @@
     }
     if (!isWebPage) {
       // file:// and anything else local: stored on the device, no connection.
+      // A file inside the Saved Pages directory IS one of our own offline
+      // copies — it gets the "saved" face with its Remove action instead of
+      // the plain local-file note.
       statusEl.textContent = 'Local file';
       statusEl.classList.remove('bad');
       statusEl.classList.add('si-status-plain');
       iconEl.className = 'si-secicon plain';
       iconEl.innerHTML = SI_ICONS.file;
+      if (st.savedPage) {
+        foot.classList.add('hidden');
+        body.innerHTML = '<div class="si-seclabel">Offline copy</div>' +
+          '<div class="si-note">This is a saved offline copy of <strong>' + escapeHtml(st.savedPage.url || '') + '</strong> — it opens exactly like this with no internet.</div>' +
+          '<div class="si-row si-static"><span class="si-label">Saved for offline use</span>' +
+          '<button class="si-clear" id="siteInfoSavedRemove">Remove</button></div>' +
+          '<div class="si-hint"><a href="#" id="siteInfoSavedList" style="color:var(--accent);text-decoration:none">Saved pages</a></div>';
+        var rmBtn = document.getElementById('siteInfoSavedRemove');
+        if (rmBtn) {
+          rmBtn.addEventListener('click', function () {
+            if (!window.confirm('Remove this saved copy from the device?')) return;
+            window.api.removeSavedPage(st.savedPage.id).then(function () { closeAllMenus(); })
+              .catch(function () { showToast('Could not remove the saved page.'); });
+          });
+        }
+        var slLink = document.getElementById('siteInfoSavedList');
+        if (slLink) {
+          slLink.addEventListener('click', function (e) {
+            e.preventDefault();
+            window.api.createTab('daybreak://saved');
+            closeAllMenus();
+          });
+        }
+        return;
+      }
       foot.classList.add('hidden');
       body.innerHTML = '<div class="si-note">This page is stored on your device. It has no network connection, site data or permissions to manage.</div>';
       return;
@@ -3735,6 +3775,13 @@
       '<button class="si-clear" id="siteInfoDlChoose">' + (dlRule && dlRule.folder ? 'Change' : 'Choose folder') + '</button>' +
       '</div>' +
       '<div class="si-hint">Downloads from <strong>' + escapeHtml(st.host || 'this site') + '</strong> go to the folder above when the rule is on. Only this exact host matches &mdash; not its parent domain, not other subdomains.</div>';
+    // --- Section 6: offline (1.6.0) — save this page as one self-contained
+    // MHTML copy that opens with no internet. Re-saving the same URL
+    // refreshes the existing copy; the manager lists everything on disk.
+    rowsHtml += '<div class="si-seclabel">Offline</div>' +
+      '<div class="si-row si-static"><span class="si-label">Keep a full copy of this page on this device</span>' +
+      '<button class="si-clear" id="siteInfoSave">Save page</button></div>' +
+      '<div class="si-hint">The copy opens exactly as saved — text, pictures and layout — even with no internet. <a href="#" id="siteInfoSavedList" style="color:var(--accent);text-decoration:none">Saved pages</a></div>';
     body.innerHTML = rowsHtml;
     document.getElementById('siteInfoReset').disabled = !ruleCount;
     body.querySelectorAll('select[data-pkind]').forEach(function (sel) {
@@ -3807,6 +3854,37 @@
             refreshSiteInfoState();
           }
         }).catch(function () { refreshSiteInfoState(); });
+      });
+    }
+    // The Offline section: Save runs on the CURRENT tab (main.js resolves
+    // the sender), the manager link opens the Saved pages page as a tab.
+    var saveBtn = document.getElementById('siteInfoSave');
+    if (saveBtn) {
+      saveBtn.addEventListener('click', function () {
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving…';
+        window.api.savePageOffline().then(function (res) {
+          if (res && res.ok) {
+            saveBtn.textContent = 'Saved';
+            showToast((res.refreshed ? 'Saved copy refreshed' : 'Page saved for offline use') + ' — “Saved pages” opens the list');
+          } else {
+            saveBtn.textContent = 'Save page';
+            saveBtn.disabled = false;
+            showToast((res && res.error) || 'The page could not be saved.');
+          }
+        }).catch(function () {
+          saveBtn.textContent = 'Save page';
+          saveBtn.disabled = false;
+          showToast('The page could not be saved.');
+        });
+      });
+    }
+    var savedListLink = document.getElementById('siteInfoSavedList');
+    if (savedListLink) {
+      savedListLink.addEventListener('click', function (e) {
+        e.preventDefault();
+        window.api.createTab('daybreak://saved');
+        closeAllMenus();
       });
     }
   }

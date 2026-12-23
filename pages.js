@@ -777,6 +777,65 @@ function newTabPage() {
       .wx-skel i:nth-child(1) { width:55%; height:12px; }
       .wx-skel i:nth-child(2) { width:80%; }
       .wx-skel i:nth-child(3) { width:40%; }
+      /* ---- currency widget (1.6.0) ----
+         The app and this widget share ONE main-process rates table and ONE
+         shared-store pair, so the widget is a small mirror of the app:
+         amount + from/to + the live result, nothing else. */
+      .cw-body { min-height:0; }
+      .cw-msg { font-size:11.5px; color:var(--text-dim); line-height:1.6; padding:6px 0 3px; }
+      .cw-row { display:flex; align-items:center; gap:6px; }
+      .cw-row input, .cw-row select {
+        min-width:0; padding:6px 8px; border:1px solid var(--border); border-radius:8px;
+        background:var(--panel); color:var(--text); font-size:12px; outline:none;
+      }
+      .cw-row input { width:76px; flex-shrink:0; }
+      .cw-row select { flex:1; }
+      .cw-out { margin-top:9px; font-size:15.5px; font-weight:650; letter-spacing:-.01em; color:var(--text); font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .cw-sub { font-size:10px; color:var(--text-dim); margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .cw-foot { margin-top:8px; flex-shrink:0; }
+      .cw-foot a { display:inline-flex; align-items:center; gap:6px; font-size:11px; color:var(--text-dim); text-decoration:none; }
+      .cw-foot a svg { width:12px; height:12px; fill:none; stroke:currentColor; stroke-width:1.7; }
+      .cw-foot a:hover { color:var(--accent); }
+      /* ---- home background (1.6.0) ----
+         The user's backdrop, chosen on this page itself: White is the plain
+         theme surface (the shipped default — nothing paints), Aurora is a
+         fixed soft gradient (two dawn glows and a cool counter-glow, no
+         animation — a static gradient costs one paint), Black flips the
+         page to a dark base with light hero ink, and Custom lays the
+         uploaded picture under everything. The cards keep their own panel
+         surfaces, so only the HERO elements sit directly on the backdrop —
+         those get light-ink overrides on the dark backdrops. */
+      body.nb-bg-aurora {
+        background:
+          radial-gradient(900px 520px at 12% -8%, rgba(232, 179, 75, .20), transparent 60%),
+          radial-gradient(1100px 640px at 88% 12%, rgba(96, 165, 250, .16), transparent 62%),
+          radial-gradient(900px 600px at 50% 108%, rgba(45, 212, 191, .12), transparent 58%);
+        background-attachment: fixed;
+      }
+      body.nb-bg-black { background: #0b0c10; background-attachment: fixed; }
+      body.nb-bg-custom { background-size: cover; background-position: center; background-repeat: no-repeat; background-attachment: fixed; }
+      body.nb-bg-black .nb-wordmark, body.nb-bg-custom .nb-wordmark { color: rgba(255, 255, 255, .93); text-shadow: 0 1px 16px rgba(0, 0, 0, .4); }
+      body.nb-bg-black .nb-hero #nbBgBtn, body.nb-bg-custom .nb-hero #nbBgBtn,
+      body.nb-bg-black .nb-hero a[href="daybreak://apps"], body.nb-bg-custom .nb-hero a[href="daybreak://apps"] {
+        color: rgba(255, 255, 255, .72); border-color: rgba(255, 255, 255, .24); background: rgba(10, 11, 14, .34);
+      }
+      body.nb-bg-black .nb-hero #nbBgBtn:hover, body.nb-bg-custom .nb-hero #nbBgBtn:hover,
+      body.nb-bg-black .nb-hero a[href="daybreak://apps"]:hover, body.nb-bg-custom .nb-hero a[href="daybreak://apps"]:hover {
+        color: #fff; border-color: rgba(255, 255, 255, .55);
+      }
+      /* the picker popover + its swatches */
+      .nb-bg-opt {
+        display:flex; align-items:center; gap:9px; width:100%; text-align:left;
+        padding:7px 9px; border:none; border-radius:8px; background:transparent;
+        color:var(--text); font-size:12.5px; cursor:pointer;
+      }
+      .nb-bg-opt:hover { background:var(--hover); }
+      .nb-bg-opt.active { color:var(--accent); font-weight:600; }
+      .nb-swatch { width:16px; height:16px; border-radius:5px; border:1px solid var(--border); flex-shrink:0; }
+      .nb-sw-white { background:#ffffff; }
+      .nb-sw-aurora { background: radial-gradient(circle at 30% 30%, rgba(232,179,75,.9), rgba(96,165,250,.75) 70%); }
+      .nb-sw-black { background:#0b0c10; }
+      .nb-sw-custom { background: repeating-linear-gradient(45deg, #d9dce3 0 4px, #f2f4f8 4px 8px); }
       /* weather location picker — positioned absolutely in DOCUMENT
          coordinates, so scrolling the page carries it together with the
          button that opened it (a fixed popover stayed glued to the
@@ -1007,6 +1066,29 @@ function newTabPage() {
           </svg>
           Apps
         </a>
+        <button id="nbBgBtn" style="display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-dim);
+           border:1px solid var(--border);border-radius:999px;padding:6px 14px 6px 12px;cursor:pointer;background:transparent;
+           transition:border-color .12s ease,color .12s ease"
+           onmouseover="this.style.borderColor='var(--accent)';this.style.color='var(--text)'"
+           onmouseout="this.style.borderColor='var(--border)';this.style.color='var(--text-dim)'">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+            <rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/><path d="M3.5 15.5 9 10l6.5 6.5"/><circle cx="15.5" cy="8" r="1.6"/>
+          </svg>
+          Background
+        </button>
+      </div>
+      <!-- The background picker: a small popover anchored to the chip.
+           White is the plain theme surface, Aurora the soft dawn gradient,
+           Black a dark backdrop with light hero ink, and Custom picture
+           opens the native image picker (the image is downscaled here and
+           stored as a data URL in settings, so it follows the profile). -->
+      <div id="nbBgPop" style="position:absolute;z-index:60;display:none;width:230px;background:var(--bg);border:1px solid var(--border);
+           border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.24);padding:8px">
+        <button class="nb-bg-opt" data-bg="white"><span class="nb-swatch nb-sw-white"></span>White</button>
+        <button class="nb-bg-opt" data-bg="aurora"><span class="nb-swatch nb-sw-aurora"></span>Aurora</button>
+        <button class="nb-bg-opt" data-bg="black"><span class="nb-swatch nb-sw-black"></span>Black</button>
+        <button class="nb-bg-opt" data-bg="custom" id="nbBgCustomOpt"><span class="nb-swatch nb-sw-custom"></span>Custom picture&hellip;</button>
+        <input type="file" id="nbBgFile" accept="image/*" style="display:none">
       </div>
     </div>
 
@@ -1058,6 +1140,27 @@ function newTabPage() {
           </div>
           <div id="wxBody">
             <div class="wx-msg">Detecting your location&hellip;</div>
+          </div>
+        </section>
+
+        <section class="nb-card nb-w nb-half" id="curCard" data-widget="currency" aria-label="Currency">
+          <div class="nb-cardhead" data-drag draggable="true" title="Drag to move this widget">
+            <div class="nb-cardtitle">Currency</div>
+            <div style="display:flex;gap:2px">
+              <a class="nb-iconbtn" href="daybreak://currency" title="Open the Currency app" style="text-decoration:none">
+                <svg viewBox="0 0 24 24"><path d="M12 3v18M16 7.5c0-1.7-1.8-2.5-4-2.5s-4 .9-4 2.6c0 3.6 8 2 8 5.9 0 1.7-1.8 2.7-4 2.7s-4-1-4-2.7"/></svg>
+              </a>
+              <button class="nb-iconbtn nb-wsize" data-size="currency" title="Switch between half and full width">
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
+              </button>
+              <button class="nb-iconbtn nb-wremove" data-remove="currency" title="Remove widget">&times;</button>
+            </div>
+          </div>
+          <div class="cw-body" id="cwBody">
+            <div class="cw-msg">Loading rates&hellip;</div>
+          </div>
+          <div class="cw-foot">
+            <a href="daybreak://currency">Open Currency</a>
           </div>
         </section>
 
@@ -2072,16 +2175,206 @@ function newTabPage() {
       else if (wxCardShown() && wxSig() !== wxLoadedSig) wxLoad();
     });
 
-    // Auto-sync: the tiles are a view of the visit history (the frequency
-    // model), the bookmarks tree (the boost + entry points), the tile
-    // preferences and the shared favicon cache (a tile with no stored icon
-    // borrows the site's learned favicon), so a change to any of the four —
-    // made here, by browsing, or in any other tab or window — re-renders
-    // the grid without a manual reload. The recent list rides the history
-    // and favicon stores the same way.
+    // ---- Home background (1.6.0) ----
+    // The page's own backdrop picker, persisted in the global settings (not
+    // this page's localStorage) so every new tab opens the same way and the
+    // choice follows the profile. White = the plain theme surface, Aurora =
+    // a fixed soft gradient, Black = a dark base with light hero ink, and
+    // Custom lays the uploaded picture under everything (the picture is
+    // downscaled HERE before it is stored, so settings.json stays small).
+    function nbApplyBackground(s) {
+      var b = (s && typeof s.homeBackground === 'string') ? s.homeBackground : 'white';
+      var custom = (s && typeof s.homeBackgroundCustom === 'string') ? s.homeBackgroundCustom : '';
+      if (b === 'custom' && !custom) b = 'white';
+      document.body.classList.remove('nb-bg-white', 'nb-bg-aurora', 'nb-bg-black', 'nb-bg-custom');
+      document.body.classList.add('nb-bg-' + b);
+      if (b === 'custom') document.body.style.backgroundImage = 'url("' + custom + '")';
+      else document.body.style.backgroundImage = '';
+      document.querySelectorAll('.nb-bg-opt').forEach(function (o) {
+        o.classList.toggle('active', o.getAttribute('data-bg') === b);
+      });
+    }
+    function nbBgRefresh() {
+      window.internalAPI.getSettings().then(nbApplyBackground).catch(function () { /* keep the current backdrop */ });
+    }
+    (function () {
+      var pop = document.getElementById('nbBgPop');
+      var btn = document.getElementById('nbBgBtn');
+      function closePop() { pop.style.display = 'none'; }
+      function openPop() {
+        pop.style.display = 'block';
+        var b = btn.getBoundingClientRect();
+        var r = pop.getBoundingClientRect();
+        // Absolute positioning measures from the document origin, but
+        // getBoundingClientRect() measures from the viewport — add the
+        // current scroll offsets so the card lands exactly under the
+        // button and travels with the page when it scrolls (the same
+        // rule the weather picker's popover follows).
+        pop.style.left = Math.max(8, Math.min(b.left + window.scrollX, window.innerWidth + window.scrollX - r.width - 10)) + 'px';
+        var top = b.bottom + window.scrollY + 6;
+        if (top + r.height > document.documentElement.scrollHeight - 8) {
+          top = Math.max(8, b.top + window.scrollY - r.height - 6);
+        }
+        pop.style.top = top + 'px';
+        nbBgRefresh();
+      }
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        if (pop.style.display === 'block') { closePop(); return; }
+        openPop();
+      });
+      document.addEventListener('mousedown', function (e) {
+        if (pop.style.display === 'block' && !pop.contains(e.target) && e.target !== btn && !btn.contains(e.target)) closePop();
+      });
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closePop(); });
+      window.addEventListener('blur', closePop);
+      // Preset picks are one settings write; Custom opens the image picker.
+      pop.querySelectorAll('.nb-bg-opt[data-bg]').forEach(function (opt) {
+        opt.addEventListener('click', function () {
+          var b = opt.getAttribute('data-bg');
+          if (b === 'custom') {
+            document.getElementById('nbBgFile').click();
+            closePop();
+            return;
+          }
+          window.internalAPI.setSettings({ homeBackground: b, homeBackgroundCustom: '' }).then(function () { nbBgRefresh(); }).catch(function () { showToast('Could not save the background'); });
+        });
+      });
+      // Custom upload: read → decode → downscale to ≤1920px wide → JPEG →
+      // settings. The downscale keeps the data URL (and settings.json)
+      // small; a rare result over ~3 MB re-encodes at 1280px before saving.
+      document.getElementById('nbBgFile').addEventListener('change', function () {
+        var file = this.files && this.files[0];
+        this.value = '';
+        if (!file) return;
+        if (!/^image\\//.test(file.type)) { showToast('That file is not an image'); return; }
+        var reader = new FileReader();
+        reader.onload = function () {
+          var img = new Image();
+          img.onload = function () {
+            try {
+              var maxW = 1920;
+              var w = img.naturalWidth || img.width;
+              var h = img.naturalHeight || img.height;
+              if (w > maxW) { h = Math.round(h * maxW / w); w = maxW; }
+              var cv = document.createElement('canvas');
+              cv.width = w; cv.height = h;
+              cv.getContext('2d').drawImage(img, 0, 0, w, h);
+              var data = cv.toDataURL('image/jpeg', 0.85);
+              if (data.length > 3145728) {
+                // Re-encode once at 1280px / lower quality before giving up.
+                w = 1280;
+                h = Math.round((img.naturalHeight || img.height) * 1280 / (img.naturalWidth || img.width));
+                cv.width = w; cv.height = h;
+                cv.getContext('2d').drawImage(img, 0, 0, w, h);
+                data = cv.toDataURL('image/jpeg', 0.72);
+              }
+              if (data.length > 3145728) { showToast('That picture is too large'); return; }
+              window.internalAPI.setSettings({ homeBackground: 'custom', homeBackgroundCustom: data })
+                .then(function () { nbBgRefresh(); showToast('Background updated'); })
+                .catch(function () { showToast('Could not save the background'); });
+            } catch (err) { showToast('That picture could not be used'); }
+          };
+          img.onerror = function () { showToast('That picture could not be read'); };
+          img.src = reader.result;
+        };
+        reader.onerror = function () { showToast('That picture could not be read'); };
+        reader.readAsDataURL(file);
+      });
+      nbBgRefresh();
+    })();
+
+    // ---- Currency widget (1.6.0) ----
+    // A compact mirror of the Currency app over the SAME shared pieces:
+    // one main-process rates table (cached 30 minutes there — the widget
+    // never polls, never re-fetches while it is off the board) and one
+    // shared-store pair ('currencyPrefs') so the app and the widget stay
+    // in step from either side.
+    var cwRates = null, cwStale = false;
+    var cwPrefs = { from: 'USD', to: 'EUR', amount: '1' };
+    var cwLoadedSig = '';
+    function cwShown() {
+      var card = document.getElementById('curCard');
+      return card && card.style.display !== 'none';
+    }
+    function cwSig() { return cwPrefs.from + '>' + cwPrefs.to; }
+    function cwFmt(n) {
+      if (!Number.isFinite(n)) return '\u2014';
+      if (Math.abs(n) >= 1000) return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+      if (Math.abs(n) >= 1) return n.toLocaleString('en-US', { maximumFractionDigits: 4 });
+      return n.toLocaleString('en-US', { maximumFractionDigits: 6 });
+    }
+    function cwConvert(v) {
+      if (!cwRates) return null;
+      var f = cwRates[cwPrefs.from], t = cwRates[cwPrefs.to];
+      if (!Number.isFinite(f) || !Number.isFinite(t)) return null;
+      return v * t / f;
+    }
+    function cwSavePrefs() {
+      try { dbStoreSet('currencyPrefs', cwPrefs); } catch (e) { /* session-only then */ }
+    }
+    function cwRender() {
+      var body = document.getElementById('cwBody');
+      if (!body) return;
+      if (!cwRates) {
+        body.innerHTML = '<div class="cw-msg">Rates are unavailable \u2014 they load when the browser is online.</div>';
+        return;
+      }
+      var codes = Object.keys(cwRates).sort(function (a, b) { return a.localeCompare(b); });
+      function opts(sel) {
+        var html = '';
+        for (var i = 0; i < codes.length; i++) html += '<option value="' + escapeHtml(codes[i]) + '">' + escapeHtml(codes[i]) + '</option>';
+        sel.innerHTML = html;
+        sel.value = codes.indexOf(sel.getAttribute('data-cur')) !== -1 ? sel.getAttribute('data-cur') : codes[0];
+      }
+      var amt = (typeof cwPrefs.amount === 'string' && cwPrefs.amount) ? cwPrefs.amount : '1';
+      body.innerHTML =
+        '<div class="cw-row"><input type="text" id="cwAmt" inputmode="decimal" value="' + escapeHtml(amt) + '" aria-label="Amount" spellcheck="false">' +
+        '<select id="cwFrom" data-cur="' + escapeHtml(cwPrefs.from) + '" aria-label="From currency"></select>' +
+        '<select id="cwTo" data-cur="' + escapeHtml(cwPrefs.to) + '" aria-label="To currency"></select></div>' +
+        '<div class="cw-out" id="cwOut">&mdash;</div>' +
+        '<div class="cw-sub" id="cwSub"></div>';
+      opts(document.getElementById('cwFrom'));
+      opts(document.getElementById('cwTo'));
+      cwPrefs.from = document.getElementById('cwFrom').value;
+      cwPrefs.to = document.getElementById('cwTo').value;
+      function recompute() {
+        var v = parseFloat(String(document.getElementById('cwAmt').value).replace(/[^0-9.eE+\-]/g, ''));
+        var out = cwConvert(Number.isFinite(v) ? v : 0);
+        document.getElementById('cwOut').textContent = cwRates ? (Number.isFinite(v) ? cwFmt(v) : '0') + ' ' + cwPrefs.from + ' = ' + cwFmt(out) + ' ' + cwPrefs.to : '\u2014';
+        var one = cwConvert(1);
+        document.getElementById('cwSub').textContent = (cwRates && Number.isFinite(one))
+          ? '1 ' + cwPrefs.to + ' = ' + cwFmt(1 / one) + ' ' + cwPrefs.from + (cwStale ? ' \u00b7 offline rates' : '')
+          : '';
+      }
+      document.getElementById('cwAmt').addEventListener('input', recompute);
+      document.getElementById('cwAmt').addEventListener('change', function () { cwPrefs.amount = this.value; cwSavePrefs(); });
+      document.getElementById('cwFrom').addEventListener('change', function () { cwPrefs.from = this.value; cwSavePrefs(); recompute(); });
+      document.getElementById('cwTo').addEventListener('change', function () { cwPrefs.to = this.value; cwSavePrefs(); recompute(); });
+      recompute();
+    }
+    function cwLoad() {
+      if (!cwShown()) return;
+      window.internalAPI.currencyRates(false).then(function (res) {
+        if (res && res.ok) { cwRates = res.rates; cwStale = !!res.stale; cwLoadedSig = cwSig(); }
+        else { cwRates = null; }
+        cwRender();
+      }).catch(function () { cwRates = null; cwRender(); });
+    }
+    document.addEventListener('dbstore', function (e) {
+      if (e.detail && e.detail.key === 'currencyPrefs' && e.detail.value && typeof e.detail.value === 'object') {
+        cwPrefs = Object.assign(cwPrefs, e.detail.value);
+        if (cwShown() && cwLoadedSig !== cwSig() && cwRates) { cwLoadedSig = cwSig(); cwRender(); }
+      }
+    });
+    dbStoreGet('currencyPrefs', function (v) {
+      if (v && typeof v === 'object') cwPrefs = Object.assign(cwPrefs, v);
+      cwLoad();
+    });
+
     onStoreSync('bookmarks', refreshTiles);
     onStoreSync('history', function () { refreshTiles(); refreshRecent(); });
-    onStoreSync('settings', refreshTiles);
+    onStoreSync('settings', function () { refreshTiles(); nbBgRefresh(); });
     onStoreSync('favicons', function () { refreshTiles(); refreshRecent(); });
     onStoreSync('notes', refreshNotesWidget);     // a note saved/deleted anywhere re-renders the widget
     onStoreSync('clipboard', refreshClipWidget);  // every new copy lands in the widget live
@@ -2458,8 +2751,8 @@ function newTabPage() {
     // localStorage as one ordered id list — hidden widgets keep their DOM
     // and state (display:none, never destroyed), so restoring one costs no
     // re-fetch of weather data or history and all the wiring survives.
-    var WIDGET_LABELS = { time: 'Time', weather: 'Weather', recent: 'Recently visited', notes: 'Recent notes', tasks: 'Tasks', clip: 'Clipboard history', tiles: 'Frequently visited' };
-    var WIDGET_IDS = ['time', 'weather', 'recent', 'notes', 'tasks', 'clip', 'tiles'];
+    var WIDGET_LABELS = { time: 'Time', weather: 'Weather', currency: 'Currency', recent: 'Recently visited', notes: 'Recent notes', tasks: 'Tasks', clip: 'Clipboard history', tiles: 'Frequently visited' };
+    var WIDGET_IDS = ['time', 'weather', 'currency', 'recent', 'notes', 'tasks', 'clip', 'tiles'];
     var nbGrid = document.getElementById('nbGrid');
     var nbWidgetOrder = [];
     try {
@@ -2589,6 +2882,7 @@ function newTabPage() {
             applyWidgetLayout();
             renderAddMenu();
             if (id === 'weather') { if (!wxCur()) wxDetect(false); else wxLoad(); } // a restored card never shows stale data
+            if (id === 'currency') cwLoad(); // a restored card fetches the shared table immediately
             if (id === 'notes') refreshNotesWidget();
             if (id === 'clip') refreshClipWidget();
             if (id === 'time') tmwTick(); // repaint the clock the moment it returns
@@ -3402,6 +3696,7 @@ function settingsPage() {
           <button class="st-nav-item active" data-goto="appearance">Appearance</button>
           <button class="st-nav-item" data-goto="search">Search engine</button>
           <button class="st-nav-item" data-goto="startup">On startup</button>
+          <button class="st-nav-item" data-goto="lock">Lock</button>
           <div class="st-nav-label">Advanced</div>
           <button class="st-nav-item" data-goto="downloads">Downloads</button>
           <button class="st-nav-item" data-goto="privacy">Privacy and security</button>
@@ -3437,6 +3732,13 @@ function settingsPage() {
                   <label class="switch"><input type="checkbox" id="showBookmarksBar" aria-label="Show bookmarks bar"><span class="track"></span></label>
                 </div>
               </div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">New tab background</div>
+                  <div class="s-desc">White, the Aurora gradient, Black, or your own picture — picked on the home page itself with its Background button</div>
+                </div>
+                <div class="s-ctl"><button class="secondary" id="openHomeBackground">Open home page</button></div>
+              </div>
             </div>
           </section>
           <section id="sec-search" data-section="search">
@@ -3465,6 +3767,53 @@ function settingsPage() {
                   <input type="text" id="homepage" placeholder="daybreak://newtab" spellcheck="false" aria-label="Homepage">
                   <button class="icon-btn" id="homepageReset" title="Reset to the New Tab page">Reset</button>
                 </div>
+              </div>
+            </div>
+          </section>
+          <section id="sec-lock" data-section="lock">
+            <div class="card">
+              <h2>Lock</h2>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Lock Daybreak</div>
+                  <div class="s-desc">Cover the whole browser behind the lock password: on launch, whenever a window is minimized, when the computer sleeps, and on demand with Ctrl+Shift+L or the menu's “Lock Daybreak”</div>
+                </div>
+                <div class="s-ctl">
+                  <label class="switch"><input type="checkbox" id="appLockEnabled" aria-label="Lock Daybreak"><span class="track"></span></label>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Lock the Passwords page</div>
+                  <div class="s-desc">The vault starts closed on every fresh load of daybreak://passwords and hides reveal, copy and 2FA codes behind the same password until it is unlocked</div>
+                </div>
+                <div class="s-ctl">
+                  <label class="switch"><input type="checkbox" id="pwVaultLock" aria-label="Lock the Passwords page"><span class="track"></span></label>
+                </div>
+              </div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Lock password</div>
+                  <div class="s-desc" id="lockPwStatus">Checking…</div>
+                  <div id="lockPwEditor" style="display:none;margin-top:10px;max-width:420px">
+                    <div id="lockCurRow" style="margin-bottom:8px">
+                      <input type="password" id="lockCurPw" placeholder="Current lock password" autocomplete="off" aria-label="Current lock password" style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font-size:12.5px;outline:none">
+                    </div>
+                    <input type="password" id="lockNewPw" placeholder="New lock password" autocomplete="off" aria-label="New lock password" style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font-size:12.5px;outline:none">
+                    <div style="display:flex;gap:8px;margin-top:10px">
+                      <button class="secondary" id="lockPwCancel">Cancel</button>
+                      <button class="secondary" id="lockPwSave">Save password</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="s-ctl"><button class="secondary" id="lockPwBtn">Set…</button><button class="secondary danger-text" id="lockPwRemove" style="display:none">Remove</button></div>
+              </div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Lock now</div>
+                  <div class="s-desc">Cover this browser with the lock screen immediately, regardless of the switches above</div>
+                </div>
+                <div class="s-ctl"><button class="secondary" id="lockNowBtn">Lock Daybreak</button></div>
               </div>
             </div>
           </section>
@@ -3549,7 +3898,7 @@ function settingsPage() {
               <div class="srow">
                 <div class="s-main">
                   <div class="s-title">Memory Saver</div>
-                  <div class="s-desc">A three-tier lifecycle for background tabs. After 30&nbsp;seconds hidden, timers and animations throttle. After the freeze delay below, a tab with no media or live connection is frozen — JavaScript pauses, everything else stays in memory, and returning to the tab resumes it instantly. The renderer is only ever killed (a reload on revisit) when the system runs short of memory or too many tabs are frozen. Active tabs, pinned tabs, anything playing audio, pages using the camera or a live connection, and pages you typed into are never touched.</div>
+                  <div class="s-desc">A three-tier lifecycle for background tabs. After 30&nbsp;seconds hidden, timers and animations throttle. After the freeze delay below, a tab with no media or live connection is frozen — JavaScript pauses, everything else stays in memory, and returning to the tab resumes it instantly, in place. Daybreak never reloads a frozen tab to unfreeze it, however long it sat in the background; the renderer is only ever rebuilt when it has actually crashed, or — deliberately, under the two pressure thresholds below — when the system runs short of memory. Active tabs, pinned tabs, anything playing audio, pages using the camera or a live connection, and pages you typed into are never touched.</div>
                 </div>
                 <div class="s-ctl">
                   <label class="switch"><input type="checkbox" id="memorySaverEnabled" aria-label="Memory Saver"><span class="track"></span></label>
@@ -3698,6 +4047,118 @@ function settingsPage() {
       if (radio) radio.checked = true;
       __dbApplyDark(s);
     }).catch(function () {});
+
+    // ---------- lock (1.6.0) ----------
+    // Both switches live behind the lock password's existence: without one,
+    // arming them cannot be saved (main.js keeps the switch inert but the
+    // page asks for a password FIRST, so the user is never surprised at the
+    // next launch). lockState also carries hasPassword, so the password row
+    // renders Set… / Change… / Remove accordingly.
+    function lockPaint(ls) {
+      var has = ls && ls.hasPassword;
+      document.getElementById('lockPwStatus').textContent = has
+        ? 'A lock password is set \u2014 it guards the browser lock and the Passwords page.'
+        : 'No lock password yet \u2014 set one first; both switches below only work with one.';
+      document.getElementById('lockPwBtn').textContent = has ? 'Change\u2026' : 'Set\u2026';
+      document.getElementById('lockPwRemove').style.display = has ? '' : 'none';
+      // While the user is interacting with a switch, an async refresh must
+      // not snap it back under their cursor — same rule as the auto-sync.
+      var ae = document.activeElement ? document.activeElement.id : '';
+      if (!has) {
+        document.getElementById('appLockEnabled').disabled = true;
+        document.getElementById('pwVaultLock').disabled = true;
+        if (ae !== 'appLockEnabled') document.getElementById('appLockEnabled').checked = false;
+        if (ae !== 'pwVaultLock') document.getElementById('pwVaultLock').checked = false;
+      } else {
+        document.getElementById('appLockEnabled').disabled = false;
+        document.getElementById('pwVaultLock').disabled = false;
+        if (ae !== 'appLockEnabled') document.getElementById('appLockEnabled').checked = ls.appLockEnabled === true;
+        if (ae !== 'pwVaultLock') document.getElementById('pwVaultLock').checked = ls.pwVaultLock === true;
+      }
+    }
+    function lockStateRefresh() {
+      if (API.lockState) API.lockState().then(lockPaint).catch(function () {});
+    }
+    lockStateRefresh();
+    onStoreSync('settings', lockStateRefresh);
+    document.getElementById('lockPwBtn').addEventListener('click', function () {
+      var ed = document.getElementById('lockPwEditor');
+      ed.style.display = ed.style.display === 'none' ? '' : 'none';
+      if (API.lockState) {
+        API.lockState().then(function (ls) {
+          document.getElementById('lockCurRow').style.display = (ls && ls.hasPassword) ? '' : 'none';
+        }).catch(function () { document.getElementById('lockCurRow').style.display = ''; });
+      }
+      document.getElementById('lockCurPw').value = '';
+      document.getElementById('lockNewPw').value = '';
+    });
+    document.getElementById('lockPwCancel').addEventListener('click', function () {
+      document.getElementById('lockPwEditor').style.display = 'none';
+    });
+    document.getElementById('lockPwRemove').addEventListener('click', function () {
+      if (!API.lockRemovePassword) return;
+      var cur = window.prompt('Enter the current lock password to remove it. Both lock switches will be turned off.');
+      if (cur === null) return;
+      API.lockRemovePassword(cur).then(function (res) {
+        if (res && res.ok) {
+          showToast('Lock password removed \u2014 both lock switches are off');
+          lockStateRefresh();
+        } else {
+          showToast((res && res.error) || 'The password could not be removed.');
+        }
+      }).catch(function () { showToast('The password could not be removed.'); });
+    });
+    document.getElementById('lockPwSave').addEventListener('click', function () {
+      if (!API.lockSetPassword) return;
+      var cur = document.getElementById('lockCurPw').value;
+      var next = document.getElementById('lockNewPw').value;
+      if (!next) { showToast('Enter a new password'); return; }
+      API.lockSetPassword(cur, next).then(function (res) {
+        if (res && res.ok) {
+          document.getElementById('lockPwEditor').style.display = 'none';
+          showToast('Lock password saved');
+          lockStateRefresh();
+        } else {
+          showToast((res && res.error) || 'The password could not be saved.');
+        }
+      }).catch(function () { showToast('The password could not be saved.'); });
+    });
+    document.getElementById('appLockEnabled').addEventListener('change', function (e) {
+      var on = e.target.checked;
+      if (on) {
+        if (API.lockState) {
+          API.lockState().then(function (ls) {
+            if (ls && ls.hasPassword) save({ appLockEnabled: true });
+            else { e.target.checked = false; showToast('Set a lock password first (below)'); }
+          }).catch(function () { e.target.checked = false; });
+        }
+      } else {
+        save({ appLockEnabled: false });
+      }
+    });
+    document.getElementById('pwVaultLock').addEventListener('change', function (e) {
+      var on = e.target.checked;
+      if (on) {
+        if (API.lockState) {
+          API.lockState().then(function (ls) {
+            if (ls && ls.hasPassword) save({ pwVaultLock: true });
+            else { e.target.checked = false; showToast('Set a lock password first (below)'); }
+          }).catch(function () { e.target.checked = false; });
+        }
+      } else {
+        save({ pwVaultLock: false });
+      }
+    });
+    document.getElementById('lockNowBtn').addEventListener('click', function () {
+      if (!API.lockNow) return;
+      API.lockNow().then(function (res) {
+        if (res && !res.ok) showToast((res && res.error) || 'Set a lock password first.');
+      }).catch(function () {});
+    });
+    document.getElementById('openHomeBackground').addEventListener('click', function () {
+      if (API && typeof API.openInTab === 'function') API.openInTab('daybreak://newtab');
+      else window.location.href = 'daybreak://newtab';
+    });
 
     // ---------- save on change (no Save button) ----------
     function save(patch, after) {
@@ -5134,6 +5595,21 @@ function passwordsPage() {
     </style>
     <div class="pwpro-root">
       <div class="pw-warn pw-hide" id="warnBox">Password saving is unavailable because this system offers no encrypted credential storage. Existing entries still show, but new ones cannot be saved.</div>
+      <!-- Vault lock (1.6.0): the full-cover gate shown while the vault is
+           locked. It paints over the panes, so nothing underneath can be
+           read; main.js refuses every secret-serving call while the gate is
+           up, so the gate is enforced on both sides of the IPC. -->
+      <div id="pwGate" style="display:none;position:fixed;inset:0;z-index:90;background:var(--bg);align-items:center;justify-content:center">
+        <div style="width:min(360px,86vw);text-align:center;background:var(--pw-sidebg);border:1px solid var(--border);border-radius:18px;padding:34px 30px 28px">
+          <div class="pwpro-mark" style="width:30px;height:30px;margin:0 auto 16px;"></div>
+          <div style="font-size:16px;font-weight:600;color:var(--text);margin-bottom:6px">Vault locked</div>
+          <div style="font-size:12px;color:var(--text-dim);margin-bottom:20px">Enter your lock password to open the Passwords page</div>
+          <input type="password" id="pwGateInput" autocomplete="off" spellcheck="false" aria-label="Lock password"
+            style="width:100%;box-sizing:border-box;padding:11px 14px;border:1px solid var(--border);border-radius:10px;background:var(--bg);color:var(--text);font-size:14px;outline:none;text-align:center;letter-spacing:.12em">
+          <button id="pwGateGo" style="width:100%;margin-top:12px;padding:10px;border:none;border-radius:10px;background:var(--accent);color:#fff;font-size:13px;font-weight:600;cursor:pointer">Unlock vault</button>
+          <div id="pwGateErr" style="min-height:18px;margin-top:14px;font-size:12px;color:var(--danger)"></div>
+        </div>
+      </div>
       <div class="pwpro">
         <aside class="pwpro-side">
           <div class="pwpro-brand"><span class="pwpro-mark" aria-hidden="true"></span>Passwords</div>
@@ -5143,6 +5619,7 @@ function passwordsPage() {
             <div class="pwpro-swatches" id="pwSwatches"></div>
           </div>
           <div class="pwpro-side-foot">
+            <button class="pwpro-footbtn" id="pwGateLockBtn" type="button">Lock now</button>
             <button class="pwpro-footbtn" id="importBtn" type="button">Import JSON</button>
             <button class="pwpro-footbtn" id="exportBtn" type="button">Export JSON</button>
             <button class="pwpro-footbtn danger-text" id="clearBtn" type="button">Delete all data</button>
@@ -6303,6 +6780,54 @@ function passwordsPage() {
         }
       });
     }
+
+    // ---- vault lock (1.6.0) ----
+    // With the vault lock armed in Settings, the page opens SEALED: the
+    // gate covers every pane until the lock password is entered, and
+    // main.js refuses each secret-serving call while the seal is up, so
+    // the gate holds even against a misbehaving caller. "Lock now" in the
+    // sidebar closes it again at once. Without the setting (or with no
+    // password set) the vault behaves exactly as before.
+    function gateShow() {
+      var g = document.getElementById('pwGate');
+      g.style.display = 'flex';
+      var inp = document.getElementById('pwGateInput');
+      inp.value = '';
+      document.getElementById('pwGateErr').textContent = '';
+      setTimeout(function () { try { inp.focus(); } catch (e) { /* cosmetic */ } }, 40);
+    }
+    function gateHide() {
+      document.getElementById('pwGate').style.display = 'none';
+    }
+    function gateAttempt() {
+      var inp = document.getElementById('pwGateInput');
+      var pw = inp.value;
+      if (!pw) { inp.focus(); return; }
+      api.vaultUnlock(pw).then(function (res) {
+        if (res && res.ok) { gateHide(); }
+        else {
+          document.getElementById('pwGateErr').textContent = (res && res.error) || 'Wrong password.';
+          inp.value = '';
+          inp.focus();
+        }
+      }).catch(function () {
+        document.getElementById('pwGateErr').textContent = 'The unlock attempt failed \u2014 try again.';
+        inp.focus();
+      });
+    }
+    document.getElementById('pwGateGo').addEventListener('click', gateAttempt);
+    document.getElementById('pwGateInput').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); gateAttempt(); }
+    });
+    document.getElementById('pwGateLockBtn').addEventListener('click', function () {
+      api.vaultLock().then(function () { gateShow(); }).catch(function () { /* cosmetic */ });
+    });
+    (function () {
+      if (!api.vaultState) return; // an older main process — the gate simply never arms
+      api.vaultState().then(function (s) {
+        if (s && s.pwVaultLock === true && s.vaultUnlocked !== true) gateShow();
+      }).catch(function () { /* cosmetic */ });
+    })();
 
     // ---- data load + top-level wiring ----
     function load() {
@@ -11864,6 +12389,481 @@ function tasksPage() {
   return panelShell({ title: 'Tasks', active: 'apps', search: 'Search tasks', body: body, script: script });
 }
 
+// ---------------- app lock cover (daybreak://lock, 1.6.0) ----------------
+
+// The full-window screen the main process stacks ON TOP of everything while
+// the browser is locked. Deliberately NOT the shared panel shell: it must
+// stand alone, carry no links, no search and no data, and it always runs
+// dark — a lock screen's look does not follow the session theme. It owns
+// exactly one interaction: type the lock password, press Enter (or
+// Unlock). The verdict comes from main.js's constant-time scrypt check;
+// a wrong answer shakes the card and counts the attempts, a right one is
+// answered by the cover being torn off entirely. The page never learns
+// anything about the session underneath it — it is part of the lock.
+function lockPage() {
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Daybreak is locked</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: radial-gradient(1200px 700px at 20% -10%, #262a3d 0%, #101014 55%) #101014;
+    color: #e8eaf2;
+    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+    display: flex; align-items: center; justify-content: center;
+    -webkit-user-select: none; user-select: none;
+    overflow: hidden;
+  }
+  .lk-card {
+    width: min(360px, 86vw); text-align: center;
+    background: rgba(255, 255, 255, .045);
+    border: 1px solid rgba(255, 255, 255, .09);
+    border-radius: 18px; padding: 34px 30px 28px;
+    box-shadow: 0 18px 60px rgba(0, 0, 0, .45);
+  }
+  .lk-card.shake { animation: lk-shake .38s cubic-bezier(.36,.07,.19,.97); }
+  @keyframes lk-shake {
+    10%, 90% { transform: translateX(-1px); }
+    20%, 80% { transform: translateX(2px); }
+    30%, 50%, 70% { transform: translateX(-4px); }
+    40%, 60% { transform: translateX(4px); }
+  }
+  .lk-mark {
+    width: 42px; height: 42px; margin: 0 auto 16px; border-radius: 50%;
+    border: 3px solid #e8b34b; border-bottom-color: transparent;
+    transform: rotate(-45deg);
+  }
+  .lk-title { font-size: 17px; font-weight: 600; letter-spacing: .01em; margin: 0 0 6px; }
+  .lk-sub { font-size: 12.5px; color: rgba(232, 234, 242, .55); margin: 0 0 22px; }
+  .lk-input {
+    width: 100%; box-sizing: border-box; padding: 11px 14px;
+    border: 1px solid rgba(255, 255, 255, .14); border-radius: 10px;
+    background: rgba(0, 0, 0, .35); color: #e8eaf2; font-size: 14px;
+    outline: none; text-align: center; letter-spacing: .12em;
+  }
+  .lk-input:focus { border-color: rgba(232, 179, 75, .7); }
+  .lk-btn {
+    width: 100%; margin-top: 12px; padding: 10px; border: none; border-radius: 10px;
+    background: #e8b34b; color: #191510; font-size: 13.5px; font-weight: 600;
+    cursor: pointer;
+  }
+  .lk-btn:hover { filter: brightness(1.06); }
+  .lk-err { min-height: 18px; margin-top: 14px; font-size: 12px; color: #ff8d8d; }
+  .lk-err.ok { color: rgba(232, 234, 242, .55); }
+</style>
+</head>
+<body>
+  <div class="lk-card" id="lkCard">
+    <div class="lk-mark" aria-hidden="true"></div>
+    <div class="lk-title">Daybreak is locked</div>
+    <div class="lk-sub" id="lkSub">Enter your lock password to continue</div>
+    <input class="lk-input" id="lkPw" type="password" autocomplete="off" spellcheck="false" aria-label="Lock password">
+    <button class="lk-btn" id="lkGo">Unlock</button>
+    <div class="lk-err" id="lkErr"></div>
+  </div>
+<script>
+(function () {
+  var input = document.getElementById('lkPw');
+  var card = document.getElementById('lkCard');
+  var err = document.getElementById('lkErr');
+  var sub = document.getElementById('lkSub');
+  var attempts = 0;
+  function api() { return window.internalAPI || null; }
+  function attempt() {
+    var pw = input.value;
+    if (!pw) { input.focus(); return; }
+    if (!api() || typeof api().lockUnlock !== 'function') return;
+    api().lockUnlock(pw).then(function (res) {
+      if (res && res.ok) {
+        err.textContent = '';
+        sub.textContent = 'Unlocking\u2026';
+        input.value = '';
+        return; // main.js tears the cover off — nothing else to do here
+      }
+      attempts++;
+      err.textContent = (res && res.error) || 'Wrong password.';
+      sub.textContent = attempts > 1 ? attempts + ' failed attempts this lock' : 'Enter your lock password to continue';
+      card.classList.remove('shake');
+      void card.offsetWidth; // restart the animation
+      card.classList.add('shake');
+      input.value = '';
+      input.focus();
+    }).catch(function () {
+      err.textContent = 'The unlock attempt failed \u2014 try again.';
+      input.focus();
+    });
+  }
+  document.getElementById('lkGo').addEventListener('click', attempt);
+  input.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); attempt(); } });
+  // A cover that is somehow showing while the browser is NOT locked (a race
+  // at unlock) states the truth instead of asking for a password.
+  if (api() && typeof api().lockState === 'function') {
+    api().lockState().then(function (s) {
+      if (s && s.locked === false) {
+        err.className = 'lk-err ok';
+        err.textContent = 'This browser is not locked.';
+        document.getElementById('lkGo').style.display = 'none';
+        input.style.display = 'none';
+      }
+    }).catch(function () { /* cosmetic */ });
+  }
+  setTimeout(function () { input.focus(); }, 60);
+})();
+</script>
+</body>
+</html>`;
+}
+
+// ---------------- currency (daybreak://currency, 1.6.0) ----------------
+
+// The Currency app: a converter over the ONE USD rates table main.js keeps
+// (open.er-api.com primary, frankfurter.app fallback, the last good table
+// persisted for offline use). The page holds no network logic of its own —
+// one internalAPI call returns the shared table (cached 30 minutes in the
+// main process, so app and New Tab widget cost nothing extra), and every
+// conversion is derived locally from that table. The chosen pair, amount
+// and favorites persist through the shared page store ('currencyPrefs'),
+// which is the same store the New Tab's Currency widget reads — change the
+// pair in one and the other follows on its next render.
+const CURRENCY_NAMES = {
+  USD: 'US Dollar', EUR: 'Euro', GBP: 'British Pound', JPY: 'Japanese Yen', CNY: 'Chinese Yuan',
+  AUD: 'Australian Dollar', CAD: 'Canadian Dollar', CHF: 'Swiss Franc', HKD: 'Hong Kong Dollar',
+  SGD: 'Singapore Dollar', INR: 'Indian Rupee', KRW: 'South Korean Won', RUB: 'Russian Ruble',
+  TRY: 'Turkish Lira', BRL: 'Brazilian Real', MXN: 'Mexican Peso', ZAR: 'South African Rand',
+  SEK: 'Swedish Krona', NOK: 'Norwegian Krone', DKK: 'Danish Krone', PLN: 'Polish Zloty',
+  CZK: 'Czech Koruna', HUF: 'Hungarian Forint', RON: 'Romanian Leu', THB: 'Thai Baht',
+  IDR: 'Indonesian Rupiah', MYR: 'Malaysian Ringgit', PHP: 'Philippine Peso', VND: 'Vietnamese Dong',
+  NZD: 'New Zealand Dollar', AED: 'UAE Dirham', SAR: 'Saudi Riyal', QAR: 'Qatari Riyal',
+  EGP: 'Egyptian Pound', NGN: 'Nigerian Naira', KES: 'Kenyan Shilling', PKR: 'Pakistani Rupee',
+  BDT: 'Bangladeshi Taka', LKR: 'Sri Lankan Rupee', ARS: 'Argentine Peso', CLP: 'Chilean Peso',
+  COP: 'Colombian Peso', PEN: 'Peruvian Sol', ILS: 'Israeli Shekel', UAH: 'Ukrainian Hryvnia',
+  ISK: 'Icelandic Krona', BGN: 'Bulgarian Lev', HRK: 'Croatian Kuna', TWD: 'Taiwan Dollar',
+  MAD: 'Moroccan Dirham', DZD: 'Algerian Dinar', TND: 'Tunisian Dinar', JOD: 'Jordanian Dinar',
+  KWD: 'Kuwaiti Dinar', BHD: 'Bahraini Dinar', OMR: 'Omani Rial', IQD: 'Iraqi Dinar',
+  AMD: 'Armenian Dram', GEL: 'Georgian Lari', AZN: 'Azerbaijani Manat', KZT: 'Kazakhstani Tenge',
+  UZS: 'Uzbek Som', BYN: 'Belarusian Ruble', MDL: 'Moldovan Leu', RSD: 'Serbian Dinar',
+  MKD: 'Macedonian Denar', ALL: 'Albanian Lek', BAM: 'Bosnia Mark', MUR: 'Mauritian Rupee',
+  GHS: 'Ghanaian Cedi', TZS: 'Tanzanian Shilling', UGX: 'Ugandan Shilling', ETB: 'Ethiopian Birr',
+  UYU: 'Uruguayan Peso', PYG: 'Paraguayan Guarani', BOB: 'Bolivian Boliviano', VES: 'Venezuelan Bolivar',
+  DOP: 'Dominican Peso', CRC: 'Costa Rican Colon', GTQ: 'Guatemalan Quetzal', PAB: 'Panamanian Balboa',
+  JMD: 'Jamaican Dollar', TTD: 'Trinidad Dollar', BND: 'Brunei Dollar', FJD: 'Fiji Dollar',
+  MNT: 'Mongolian Tugrik', MMK: 'Myanmar Kyat', KHR: 'Cambodian Riel', LAK: 'Lao Kip',
+  NPR: 'Nepalese Rupee', AFN: 'Afghan Afghani', SYP: 'Syrian Pound', YER: 'Yemeni Rial',
+  LBP: 'Lebanese Pound', SDG: 'Sudanese Pound', LYD: 'Libyan Dinar', ZMW: 'Zambian Kwacha',
+  BWP: 'Botswana Pula', NAD: 'Namibian Dollar', MZN: 'Mozambican Metical', AOA: 'Angolan Kwanza',
+  XCD: 'East Caribbean Dollar', PGK: 'PNG Kina', SBD: 'Solomon Dollar', SCR: 'Seychellois Rupee'
+};
+function currencyName(code) {
+  return CURRENCY_NAMES[code] || code;
+}
+function currencyPage() {
+  const body = `
+    <section class="p-card" data-filtergroup>
+      <div class="p-head"><h2>Currency</h2><span style="flex:1"></span><button class="secondary" id="curRefresh">Refresh rates</button></div>
+      <div class="p-lede" id="curStamp">Loading rates&hellip;</div>
+      <div class="cur-conv">
+        <div class="cur-row">
+          <input type="text" id="curAmount" inputmode="decimal" value="1" aria-label="Amount" spellcheck="false">
+          <select id="curFrom" aria-label="From currency"></select>
+          <button class="cur-swap" id="curSwap" title="Swap the two currencies" aria-label="Swap currencies">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v13"/><polyline points="3.5 13.5 7 17 10.5 13.5"/><path d="M17 20V7"/><polyline points="13.5 10.5 17 7 20.5 10.5"/></svg>
+          </button>
+          <select id="curTo" aria-label="To currency"></select>
+        </div>
+        <div class="cur-result" id="curResult">&mdash;</div>
+        <div class="cur-inverse" id="curInverse">&mdash;</div>
+      </div>
+    </section>
+    <section class="p-card" data-filtergroup>
+      <div class="p-head"><h2>Exchange rates</h2></div>
+      <div class="p-lede">Live price of one <span id="curBaseName">from</span> in every currency the source publishes. Click a row to make it the target currency.</div>
+      <div class="cur-table" id="curTable"></div>
+      <div class="empty pn-hide" id="pnNoResults">No matching currency</div>
+    </section>
+    <style>
+      .cur-conv { padding: 4px 20px 18px; }
+      .cur-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+      .cur-row input, .cur-row select {
+        padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px;
+        background: var(--bg); color: var(--text); font-size: 13.5px; outline: none;
+      }
+      .cur-row input { width: 150px; }
+      .cur-row select { flex: 1; min-width: 150px; }
+      .cur-swap {
+        width: 38px; height: 38px; flex-shrink: 0; border-radius: 50%;
+        border: 1px solid var(--border); background: var(--bg); color: var(--text-dim);
+        cursor: pointer; display: flex; align-items: center; justify-content: center;
+        transition: border-color .1s ease, color .1s ease;
+      }
+      .cur-swap:hover { border-color: var(--accent); color: var(--accent); }
+      .cur-swap svg { width: 17px; height: 17px; }
+      .cur-result { font-size: 21px; font-weight: 650; margin-top: 16px; letter-spacing: -.01em; color: var(--text); }
+      .cur-inverse { font-size: 12px; color: var(--text-dim); margin-top: 4px; }
+      .cur-table { padding: 2px 20px 18px; max-height: 460px; overflow-y: auto; }
+      .cur-tr {
+        display: flex; align-items: center; gap: 10px;
+        padding: 8px 10px; border-radius: 8px; cursor: pointer;
+        border-bottom: 1px solid var(--border);
+        transition: background-color .1s ease;
+      }
+      .cur-tr:last-child { border-bottom: none; }
+      .cur-tr:hover { background: var(--hover); }
+      .cur-code { font-weight: 650; font-size: 12.5px; width: 52px; color: var(--text); }
+      .cur-name { flex: 1; min-width: 0; font-size: 12.5px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .cur-rate { font-size: 12.5px; color: var(--text); font-variant-numeric: tabular-nums; }
+      .cur-stale { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+      .cur-stale.live { background: color-mix(in srgb, var(--ok, #22a06b) 16%, transparent); color: var(--ok, #22a06b); }
+      .cur-stale.old { background: color-mix(in srgb, #e8b34b 18%, transparent); color: #b98a2c; }
+      body.dark .cur-stale.old { color: #e8b34b; }
+      .cur-off { padding: 26px 20px; color: var(--text-dim); font-size: 13px; }
+    </style>
+  `;
+  const script = `
+    (function () {
+      // The currency-name table ships pre-rendered from main.js's pages
+      // module (one JSON blob — the page never needs a Node-side call).
+      var CURRENCY_NAMES = ${JSON.stringify(CURRENCY_NAMES)};
+      function currencyName(code) { return CURRENCY_NAMES[code] || code; }
+      var rates = null;      // the shared USD table: code → units per 1 USD
+      var ratesAt = 0;       // when the table was fetched
+      var ratesStale = false;
+      var ratesSource = '';
+      var prefs = { from: 'USD', to: 'EUR', amount: '1' };
+      function fmt(n) {
+        if (!Number.isFinite(n)) return '\u2014';
+        if (Math.abs(n) >= 1000) return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
+        if (Math.abs(n) >= 1) return n.toLocaleString('en-US', { maximumFractionDigits: 4 });
+        return n.toLocaleString('en-US', { maximumFractionDigits: 6 });
+      }
+      function convert(v) {
+        if (!rates) return null;
+        var f = rates[prefs.from], t = rates[prefs.to];
+        if (!Number.isFinite(f) || !Number.isFinite(t)) return null;
+        return v * t / f;
+      }
+      function renderStamp() {
+        var el = document.getElementById('curStamp');
+        if (!rates) { el.textContent = 'Rates are unavailable right now \u2014 the last table will appear the next time the browser is online.'; return; }
+        var when = new Date(ratesAt);
+        var stamp = when.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+        var tag = ratesStale
+          ? '<span class="cur-stale old">offline \u2014 rates from ' + stamp + '</span>'
+          : '<span class="cur-stale live">updated ' + stamp + '</span>';
+        el.innerHTML = 'USD-based table via ' + escapeHtml(ratesSource || 'the rate feed') + ' \u00b7 ' + tag;
+      }
+      function renderConverter() {
+        var amt = parseFloat(String(document.getElementById('curAmount').value).replace(/[^0-9.eE+\\-]/g, ''));
+        if (!Number.isFinite(amt)) { document.getElementById('curResult').textContent = '\u2014'; document.getElementById('curInverse').textContent = '\u2014'; return; }
+        var out = convert(amt);
+        document.getElementById('curResult').textContent = rates
+          ? fmt(amt) + ' ' + prefs.from + ' = ' + fmt(out) + ' ' + prefs.to
+          : '\u2014';
+        var one = convert(1);
+        document.getElementById('curInverse').textContent = (rates && Number.isFinite(one))
+          ? '1 ' + prefs.to + ' = ' + fmt(1 / one) + ' ' + prefs.from
+          : '\u2014';
+      }
+      function renderTable() {
+        var tb = document.getElementById('curTable');
+        if (!rates) {
+          tb.innerHTML = '<div class="cur-off">No rates yet \u2014 connect to the internet and press Refresh rates.</div>';
+          return;
+        }
+        document.getElementById('curBaseName').textContent = prefs.from;
+        var codes = Object.keys(rates).sort(function (a, b) { return (currencyName(a) || a).localeCompare(currencyName(b) || b); });
+        var html = '';
+        for (var i = 0; i < codes.length; i++) {
+          var code = codes[i];
+          var r = rates[code] / (rates[prefs.from] || 1);
+          if (!Number.isFinite(r)) continue;
+          html += '<div class="cur-tr" data-filter data-code="' + escapeHtml(code) + '">' +
+            '<span class="cur-code">' + escapeHtml(code) + '</span>' +
+            '<span class="cur-name">' + escapeHtml(currencyName(code)) + '</span>' +
+            '<span class="cur-rate">' + fmt(r) + '</span></div>';
+        }
+        tb.innerHTML = html;
+        tb.querySelectorAll('.cur-tr').forEach(function (row) {
+          row.addEventListener('click', function () {
+            prefs.to = row.getAttribute('data-code') || prefs.to;
+            savePrefs();
+            fillSelects();
+            renderConverter();
+          });
+        });
+        var box = document.getElementById('pnSearch');
+        if (box && typeof panelFilter === 'function') panelFilter();
+      }
+      function fillSelects() {
+        var from = document.getElementById('curFrom'), to = document.getElementById('curTo');
+        var codes = rates ? Object.keys(rates).sort(function (a, b) { return (currencyName(a) || a).localeCompare(currencyName(b) || b); }) : [prefs.from, prefs.to];
+        var opts = function (sel) {
+          var html = '';
+          for (var i = 0; i < codes.length; i++) html += '<option value="' + escapeHtml(codes[i]) + '">' + escapeHtml(codes[i] + ' \u00b7 ' + currencyName(codes[i])) + '</option>';
+          sel.innerHTML = html;
+        };
+        opts(from); opts(to);
+        from.value = codes.indexOf(prefs.from) !== -1 ? prefs.from : codes[0];
+        to.value = codes.indexOf(prefs.to) !== -1 ? prefs.to : (codes[1] || codes[0]);
+        prefs.from = from.value; prefs.to = to.value;
+      }
+      function savePrefs() {
+        prefs.amount = document.getElementById('curAmount').value;
+        try { if (window.internalAPI && window.internalAPI.sharedStoreSet) window.internalAPI.sharedStoreSet('currencyPrefs', prefs); } catch (e) { /* session-only then */ }
+      }
+      function load() {
+        var p = window.internalAPI && window.internalAPI.currencyRates ? window.internalAPI.currencyRates(false) : Promise.resolve({ ok: false });
+        p.then(function (res) {
+          if (res && res.ok) {
+            rates = res.rates; ratesAt = res.at || Date.now(); ratesStale = !!res.stale; ratesSource = res.source || '';
+          } else {
+            rates = null;
+          }
+          fillSelects(); renderStamp(); renderConverter(); renderTable();
+        }).catch(function () {
+          rates = null; renderStamp(); renderTable();
+        });
+      }
+      document.getElementById('curRefresh').addEventListener('click', function () {
+        var btn = this;
+        btn.disabled = true;
+        var p = window.internalAPI && window.internalAPI.currencyRates ? window.internalAPI.currencyRates(true) : Promise.resolve({ ok: false });
+        p.then(function (res) {
+          btn.disabled = false;
+          if (res && res.ok) { rates = res.rates; ratesAt = res.at || Date.now(); ratesStale = !!res.stale; ratesSource = res.source || ''; showToast('Rates refreshed'); }
+          else { rates = null; showToast('Could not refresh rates \u2014 check the connection'); }
+          fillSelects(); renderStamp(); renderConverter(); renderTable();
+        }).catch(function () { btn.disabled = false; showToast('Could not refresh rates'); });
+      });
+      document.getElementById('curFrom').addEventListener('change', function () { prefs.from = this.value; savePrefs(); renderTable(); renderConverter(); });
+      document.getElementById('curTo').addEventListener('change', function () { prefs.to = this.value; savePrefs(); renderConverter(); });
+      document.getElementById('curAmount').addEventListener('input', renderConverter);
+      document.getElementById('curAmount').addEventListener('change', savePrefs);
+      document.getElementById('curSwap').addEventListener('click', function () {
+        var t = prefs.from; prefs.from = prefs.to; prefs.to = t;
+        savePrefs(); fillSelects(); renderTable(); renderConverter();
+      });
+      // The New Tab widget (another document) changed the pair — follow it.
+      document.addEventListener('dbstore', function (e) {
+        if (e.detail && e.detail.key === 'currencyPrefs' && e.detail.value && typeof e.detail.value === 'object') {
+          prefs = Object.assign(prefs, e.detail.value);
+          var amt = document.getElementById('curAmount');
+          if (typeof prefs.amount === 'string' && prefs.amount) amt.value = prefs.amount;
+          fillSelects(); renderTable(); renderConverter();
+        }
+      });
+      if (window.internalAPI && window.internalAPI.sharedStoreGet) {
+        window.internalAPI.sharedStoreGet('currencyPrefs').then(function (v) {
+          if (v && typeof v === 'object') {
+            prefs = Object.assign(prefs, v);
+            if (typeof prefs.amount === 'string' && prefs.amount) document.getElementById('curAmount').value = prefs.amount;
+            fillSelects(); renderTable(); renderConverter();
+          }
+        }).catch(function () { /* defaults hold */ });
+      }
+      load();
+    })();
+  `;
+  return panelShell({ title: 'Currency', active: 'apps', search: 'Search currency', body: body, script: script });
+}
+
+// ---------------- saved pages (daybreak://saved, 1.6.0) ----------------
+
+// The manager for the pages kept on disk through the site-info popup's
+// "Save page for offline use" action (each is one self-contained MHTML
+// file, so the list is title + source URL + date + size and nothing else).
+// Open loads the saved copy as a tab of this window; Remove deletes the
+// file and the row (behind a confirm, like every destructive action here).
+// The list refreshes itself through the store auto-sync ('savedpages'),
+// so a page saved from another window appears without a reload.
+function savedPagesPage() {
+  const body = `
+    <section class="p-card" data-filtergroup>
+      <div class="p-head"><h2>Saved pages</h2><span style="flex:1"></span><span id="svCount" style="font-size:12px;color:var(--text-dim)"></span></div>
+      <div class="p-lede">Full copies of web pages \u2014 text, images and layout included \u2014 that open exactly as saved, even with no internet. Save a page from its site-info popup (the button in front of the address bar).</div>
+      <div id="svList"></div>
+    </section>
+    <style>
+      .sv-row {
+        display: flex; align-items: center; gap: 12px;
+        padding: 11px 20px; border-bottom: 1px solid var(--border);
+      }
+      .sv-row:last-child { border-bottom: none; }
+      .sv-main { flex: 1; min-width: 0; }
+      .sv-title { font-size: 13px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .sv-url { font-size: 11.5px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
+      .sv-meta { font-size: 11px; color: var(--text-dim); flex-shrink: 0; }
+      .sv-acts { display: flex; gap: 6px; flex-shrink: 0; }
+      .sv-acts button { font-size: 11.5px; padding: 5px 11px; }
+      .sv-empty { padding: 30px 20px; color: var(--text-dim); font-size: 13px; text-align: center; }
+    </style>
+  `;
+  const script = `
+    (function () {
+      var items = [];
+      function hostOf(u) {
+        try { return new URL(u).hostname.replace(/^www\\./, '') || u; } catch (e) { return u; }
+      }
+      function kb(n) {
+        n = Number(n) || 0;
+        if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+        return Math.max(1, Math.round(n / 1024)) + ' KB';
+      }
+      function render() {
+        var list = document.getElementById('svList');
+        document.getElementById('svCount').textContent = items.length
+          ? items.length + (items.length === 1 ? ' page' : ' pages') + ' on this device'
+          : '';
+        if (!items.length) {
+          list.innerHTML = '<div class="sv-empty">No saved pages yet. Open a web page, click the button in front of the address bar, and choose \\u201cSave page for offline use\\u201d.</div>';
+          return;
+        }
+        var html = '';
+        for (var i = 0; i < items.length; i++) {
+          var it = items[i];
+          var when = new Date(it.createdAt);
+          var stamp = when.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+          html += '<div class="sv-row" data-filter data-svid="' + escapeHtml(it.id) + '">' +
+            '<div class="sv-main"><div class="sv-title">' + escapeHtml(it.title || 'Saved page') + '</div>' +
+            '<div class="sv-url">' + escapeHtml(hostOf(it.url)) + '</div></div>' +
+            '<span class="sv-meta">' + escapeHtml(stamp) + ' \\u00b7 ' + escapeHtml(kb(it.size)) + '</span>' +
+            '<div class="sv-acts"><button class="secondary" data-open="' + escapeHtml(it.id) + '">Open</button>' +
+            '<button class="secondary" data-remove="' + escapeHtml(it.id) + '">Remove</button></div></div>';
+        }
+        list.innerHTML = html;
+        list.querySelectorAll('[data-open]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            var id = b.getAttribute('data-open');
+            window.internalAPI.openSavedPage(id).then(function (res) {
+              if (!res || !res.ok) showToast((res && res.error) || 'Could not open the saved page.');
+            }).catch(function () { showToast('Could not open the saved page.'); });
+          });
+        });
+        list.querySelectorAll('[data-remove]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            var id = b.getAttribute('data-remove');
+            var row = items.find(function (x) { return x.id === id; });
+            if (!confirm('Remove \\u201c' + ((row && row.title) || 'this saved page') + '\\u201d? The saved copy is deleted from disk.')) return;
+            window.internalAPI.removeSavedPage(id).then(function () { load(); }).catch(function () { showToast('Could not remove the saved page.'); });
+          });
+        });
+        var box = document.getElementById('pnSearch');
+        if (box && typeof panelFilter === 'function') panelFilter();
+      }
+      function load() {
+        window.internalAPI.getSavedPages().then(function (res) {
+          items = (res && Array.isArray(res.items)) ? res.items : [];
+          render();
+        }).catch(function () { items = []; render(); });
+      }
+      onStoreSync('savedpages', load);
+      load();
+    })();
+  `;
+  return panelShell({ title: 'Saved pages', active: 'apps', search: 'Search saved pages', body: body, script: script });
+}
+
 // Small self-contained tools bundled into Daybreak, reachable from the new
 // tab page and the Apps hub. Add an entry here (and its route in main.js's
 // protocol.handle) for anything added later — nothing else needs to change.
@@ -11916,6 +12916,20 @@ const APPS = [
     mark: 'CB',
     description: 'Everything you copy on this computer, kept one click away. The last 1,000 copies, searchable.',
     url: 'daybreak://clipboard'
+  },
+  {
+    id: 'currency',
+    name: 'Currency',
+    mark: '\u20ac',
+    description: 'A live converter for 160+ currencies with a searchable rate table. The New Tab\u2019s Currency widget shares its pair and rates.',
+    url: 'daybreak://currency'
+  },
+  {
+    id: 'saved',
+    name: 'Saved pages',
+    mark: '\u2913',
+    description: 'Full offline copies of web pages, saved from each page\u2019s site-info popup. They open exactly as saved, with no internet.',
+    url: 'daybreak://saved'
   }
 ];
 
@@ -12867,4 +13881,4 @@ function splitDividerPage(theme) {
 </html>`;
 }
 
-module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, adblockPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, appsPage, performancePage, notesPage, calendarPage, weatherPage, timePage, tasksPage, splitDividerPage, errorPage, APPS };
+module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, adblockPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, appsPage, performancePage, notesPage, calendarPage, weatherPage, timePage, tasksPage, lockPage, currencyPage, savedPagesPage, splitDividerPage, errorPage, APPS };
