@@ -2667,6 +2667,16 @@ function attachTabListeners(st, id, tab) {
     // chose (the failed host / crash label) — the error page's own <title>
     // must not overwrite it. Chrome behaves the same.
     if (tab.pendingError) return;
+    // The internal homepage carries ONE strip name everywhere: "New Tab".
+    // The page's document title used to be "New Tab — Daybreak", so a cold
+    // tab (title arrives via this event) showed the suffixed name while a
+    // park-hit tab (which adopts the parked document) showed the plain one —
+    // two names for the same page depending on HOW the tab was opened. The
+    // page itself ships a plain title now; this normalizes anything a
+    // cached/older document still suffixed.
+    if (/^daybreak:\/\/(newtab|home)\/?$/i.test(tab.url || '')) {
+      title = String(title || '').replace(/\s*[—–-]\s*Daybreak\s*$/i, '').trim() || 'New Tab';
+    }
     tab.title = title;
     if (tab.lastHistoryId) {
       const entry = history.find((h) => h.id === tab.lastHistoryId);
@@ -2994,6 +3004,17 @@ function createTab(st, url, opts) {
     // before this view had listeners (it was not a tab yet), so the
     // tracker / cosmetic CSS / auto-fill never ran — run them now.
     onTabDomReady(st, id, tab);
+    // The parked document committed (and renamed itself) BEFORE this view
+    // had listeners, so its page-title-updated / page-favicon-updated
+    // events are long gone. Adopt the title and favicon the document
+    // already carries — without this, a park-hit tab kept the placeholder
+    // "New Tab" while a cold tab showed the page's real name: the "the
+    // title is sometimes New Tab and sometimes New Tab - Daybreak" report.
+    const parkedTitle = safeCall(() => view.webContents.getTitle(), '');
+    if (parkedTitle) tab.title = parkedTitle;
+    const parkedFavicon = safeCall(() => view.webContents.getFavicon()[0], null);
+    if (parkedFavicon) tab.favicon = parkedFavicon;
+    pushState(st);
   } else {
     // The park page is not what this tab wants (or the view is cold):
     // abort any half-finished park load and wipe its history entry, so the
@@ -3204,6 +3225,22 @@ function tabAudible(tab) {
   return safeCall(() => tab.view.webContents.isCurrentlyAudible(), false);
 }
 
+// Cached audibility for the hot paths. _statsCache is recomputed inside
+// pushState the moment any media event sets statsDirty, so between events
+// the boolean is trustworthy — and every audibility flip runs the throttle
+// decision right away (media-started-playing / media-paused /
+// audio-state-changed all call applyTabThrottle). The lifecycle sweep used
+// to call the LIVE isCurrentlyAudible binding for EVERY tab on EVERY pass:
+// a synchronous cross-process IPC per tab per 15s, pure overhead while the
+// answer has not changed. The live call remains the fallback whenever the
+// cache is missing or stale (statsDirty set, cache not yet refreshed).
+function tabAudibleCached(tab) {
+  if (tab._statsCache && tab.statsDirty === false && typeof tab._statsCache.audible === 'boolean') {
+    return tab._statsCache.audible;
+  }
+  return tabAudible(tab);
+}
+
 // A page the user typed into is untouchable until the next real
 // navigation clears the flag (tab-preload.js sends page:form-dirty on the
 // first input/change event it sees).
@@ -3231,7 +3268,7 @@ function wantsThrottle(st, id, tab) {
   if (!winAlive(st)) return false;
   if (!tab.view || tab.view.webContents.isDestroyed()) return false;
   if (tab.loading) return false;
-  if (tabAudible(tab)) return false;
+  if (tabAudibleCached(tab)) return false;
   if (tabFormDirty(tab)) return false;
   // Pinned tabs outrank even the active-tab rule: a pinned tab is protected
   // in every tier, including when its window sits minimized.
@@ -3715,6 +3752,12 @@ async function snapshotTabPreview(tab) {
 // restore the bounds.
 async function captureParkPreview(st, tab) {
   if (!tab || !tab.view || !winAlive(st)) return;
+  // A minimized window has nothing on screen worth grabbing: the capture
+  // would grow the view's bounds and force the compositor to rasterize a
+  // frame nobody sees (the window is not even being presented). The park
+  // still happens — only the thumbnail is skipped, and the next park while
+  // the window is visible fills it in.
+  if (st.win.isMinimized()) return;
   const view = tab.view;
   const wc = view.webContents;
   if (!wc || wc.isDestroyed() || tab.loading) return;
@@ -3842,7 +3885,7 @@ function lifecycleSweepTab(st, id, tab) {
   if (id === st.activeId || splitHas(st, id)) { if (tab.frozen) unfreezeTab(st, id); return; }
   if (!tab.view || tab.view.webContents.isDestroyed()) return; // already discarded
   if (tab.frozen) return;
-  if (tab.pinned || tab.loading || tabAudible(tab) || tabFormDirty(tab) || tabWhitelisted(tab)) return;
+  if (tab.pinned || tab.loading || tabAudibleCached(tab) || tabFormDirty(tab) || tabWhitelisted(tab)) return;
   if (hiddenFor(tab) < freezeDelayMs()) return;
   if (safeCall(() => tab.view.webContents.isDevToolsOpened(), false)) return;
   // The live-connection flags are measured before freezing — a page whose
@@ -7171,6 +7214,84 @@ ipcMain.handle('page:savedOpen', (e, id) => {
     return { ok: true };
   } catch (err) {
     return { ok: false, error: (err && err.message) || 'Could not open the saved page.' };
+  }
+});
+
+// Update a saved page from its live source — the Saved pages manager's
+// Update button. The old copy is a snapshot of the day it was captured; this
+// re-fetches the entry's URL and replaces the MHTML in place (same entry id,
+// same row, new file + size + capture date). The fetch runs in a throwaway
+// OFFSCREEN WebContentsView that is never attached to a window and never
+// becomes a tab: load → settle (async images) → savePage → destroy. One
+// update per entry at a time; the previous file is deleted only AFTER the
+// new copy is safely on disk, so a failed update never loses the old one.
+const savedUpdating = new Set();
+ipcMain.handle('page:savedUpdate', async (_e, id) => {
+  const entry = savedPages.find((s) => s.id === id);
+  if (!entry) return { ok: false, error: 'Unknown saved page.' };
+  if (!/^https?:\/\//i.test(entry.url)) return { ok: false, error: 'Only web pages (http/https) can be updated.' };
+  if (savedUpdating.has(id)) return { ok: false, error: 'This page is already being updated.' };
+  if (!savedPagesDirReady()) return { ok: false, error: 'The Saved Pages folder could not be created.' };
+  savedUpdating.add(id);
+  const view = new WebContentsView({
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      // A private-window save rides the same in-memory session it was born
+      // in; a normal save uses the default (persistent) session — mirrors
+      // the save itself, cookies and all.
+      partition: entry.priv ? PRIVATE_PARTITION : undefined,
+      // Nothing paints here (the view is unattached), so background
+      // throttling would only slow the fetch down for no reason.
+      backgroundThrottling: false
+    }
+  });
+  let verdict = null;
+  let done = null;
+  let guard = null;
+  try {
+    const wc = view.webContents;
+    const settled = new Promise((res) => { done = res; });
+    wc.on('did-finish-load', () => { setTimeout(() => done('ok'), 1200); }); // let async images land before the capture
+    wc.on('did-fail-load', (_ev, code, desc, _url, isMainFrame) => {
+      // -3 (Aborted) is also fired for superseded loads in a redirect chain —
+      // the loadURL promise below owns the real verdict for those.
+      if (isMainFrame && code !== -3) done('fail:' + desc);
+    });
+    wc.loadURL(entry.url).catch((err) => done('fail:' + ((err && err.message) || 'load error')));
+    guard = setTimeout(() => done('timeout'), 45000); // a page that never settles still saves what loaded
+    verdict = await settled;
+    if (verdict.startsWith('fail:')) return { ok: false, error: 'The page could not be loaded (' + verdict.slice(5) + ').' };
+    let title = '';
+    try { title = wc.getTitle(); } catch (err) { /* cosmetic */ }
+    const fresh = {
+      id: entry.id,
+      url: entry.url,
+      title: String(title || entry.title || 'Saved page').slice(0, 300),
+      file: path.join(SAVED_PAGES_DIR, savedPageFilename(title || entry.title)),
+      size: 0,
+      createdAt: Date.now(),
+      priv: entry.priv
+    };
+    await wc.savePage(fresh.file, 'MHTML');
+    fresh.size = (() => { try { return fs.statSync(fresh.file).size; } catch (err) { return 0; } })();
+    // New copy is on disk — only now retire the old file and swap the row.
+    try { fs.rmSync(entry.file, { force: true }); } catch (err) { /* old copy already gone */ }
+    entry.file = fresh.file;
+    entry.size = fresh.size;
+    entry.createdAt = fresh.createdAt;
+    entry.title = fresh.title;
+    saveSavedPages();
+    broadcastStoreDebounced('savedpages');
+    return { ok: true, id: entry.id, title: entry.title };
+  } catch (err) {
+    return { ok: false, error: (err && err.message) || 'The page could not be updated.' };
+  } finally {
+    savedUpdating.delete(id);
+    clearTimeout(guard);
+    if (done) { try { done('done'); } catch (e2) { /* promise already settled */ } }
+    try { if (view.webContents && !view.webContents.isDestroyed()) view.webContents.close(); } catch (e2) { /* already gone */ }
   }
 });
 

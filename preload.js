@@ -305,6 +305,7 @@ contextBridge.exposeInMainWorld('api', {
   savePageOffline: () => ipcRenderer.invoke('page:saveOffline'),
   getSavedPages: () => ipcRenderer.invoke('page:savedList'),
   openSavedPage: (id) => ipcRenderer.invoke('page:savedOpen', id),
+  updateSavedPage: (id) => ipcRenderer.invoke('page:savedUpdate', id),
   removeSavedPage: (id) => ipcRenderer.invoke('page:savedRemove', id),
 
   // App lock (1.6.0): the main menu's "Lock Daybreak" action (the toolbar

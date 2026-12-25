@@ -446,7 +446,7 @@ for (const h of ['pw:reveal', 'pw:notes', 'pw:totp', 'pw:copy']) {
   check(seg.includes('vaultSealed()'), 'vault: ' + h + ' refuses while the vault is sealed');
 }
 // Saved pages: handlers + popup + manager
-for (const ch of ['page:saveOffline', 'page:savedList', 'page:savedOpen', 'page:savedRemove']) {
+for (const ch of ['page:saveOffline', 'page:savedList', 'page:savedOpen', 'page:savedUpdate', 'page:savedRemove']) {
   check(mainChannels.has(ch), 'saved pages: handler registered: ' + ch);
 }
 check(/wc\.savePage\(entry\.file, 'MHTML'\)/.test(mainSrc), 'saved pages: the copy is one self-contained MHTML file');
@@ -456,6 +456,8 @@ check(indexSrc.includes('siteInfoSave') && indexSrc.includes('siteInfoSavedList'
 check(indexSrc.includes('siteInfoSavedRemove') && indexSrc.includes('savedPage'), 'overlay: a saved copy\'s popup offers Remove');
 check(/canSave: isWebPage/.test(mainSrc) && /savedPage: \(\(\) => \{/.test(mainSrc), 'main: siteState carries canSave + savedPage');
 check(pages && pages.savedPagesPage().includes('getSavedPages'), 'saved pages manager lists through the bridge');
+check(pages && pages.savedPagesPage().includes('updateSavedPage'), 'saved pages manager offers the Update (re-fetch) action');
+check(/savedUpdating\.add\(id\)/.test(mainSrc) && /entry\.createdAt = fresh\.createdAt/.test(mainSrc), 'saved pages: Update runs one at a time and swaps the row in place');
 check(pages && pages.savedPagesPage().includes("onStoreSync('savedpages'"), 'saved pages manager auto-syncs on the savedpages broadcast');
 // New Tab background: picker + presets + validation
 check(/homeBackground: 'white', homeBackgroundCustom: ''/.test(mainSrc), 'background: settings defaults ship White');
@@ -471,6 +473,17 @@ section('Refinement  lock theme sync + no flash + bottom pill + smooth UI');
 const lockPageHtml = pages ? pages.lockPage({ mode: 'aurora' }) : '';
 const lockPageBlack = pages ? pages.lockPage({ mode: 'black' }) : '';
 const pagesSrc = read('pages.js') || '';
+// ---- Polish round (still 1.6.0): one New Tab name, dynamic size icons,
+// ---- cheaper lifecycle sweep ----
+section('Polish  New Tab title + dynamic widget icons + sweep cost');
+check(pages && pages.newTabPage().includes('<title>New Tab</title>'), 'new tab: the document title is plain "New Tab" (no suffix) so every open path agrees');
+check(/page-title-updated[\s\S]{0,900}daybreak:\\\/\\\/\(newtab\|home\)[\s\S]{0,200}Daybreak\\s\*\$\/i, ''/.test(mainSrc), 'main: a suffixed internal-homepage title is normalized to "New Tab"');
+check(/parkHit[\s\S]{0,900}getTitle\(\)[\s\S]{0,300}getFavicon\(\)/.test(mainSrc), 'main: a park-hit tab adopts the parked document\'s title + favicon');
+check(/nb-card\.nb-half \.nb-wsize \.nb-ws-in \{ display:none; \}/.test(pagesSrc) && /nb-card\.nb-full \.nb-wsize \.nb-ws-out \{ display:none; \}/.test(pagesSrc), 'widgets: a HALF card shows the expand icon, a FULL card the shrink icon');
+check(/nb-ws-out" d="M10 10L4 4M4 10V4H10M14 14L20 20M20 14V20H14"/.test(pagesSrc), 'widgets: the outward (expand) arrows point to the corners');
+check((pages ? pages.newTabPage() : '').match(/class="nb-ws-in"/g).length === 8 && (pages ? pages.newTabPage() : '').match(/class="nb-ws-out"/g).length === 8, 'widgets: all eight size-toggle buttons carry both icon states');
+check(/function tabAudibleCached\(tab\)/.test(mainSrc) && /if \(tabAudibleCached\(tab\)\) return false;/.test(mainSrc), 'perf: the 15s sweep reads cached audibility instead of a per-tab native call');
+check(/async function captureParkPreview[\s\S]{0,500}isMinimized\(\)\) return;/.test(mainSrc), 'perf: the park thumbnail capture is skipped while the window is minimized');
 check(/function lockPage\(opts\)/.test(pagesSrc), 'lock page: the generator takes the resolved backdrop');
 check(lockPageHtml.includes('lk-aurora') && lockPageBlack.includes('lk-black') && lockPageHtml.includes('lk-white') && lockPageHtml.includes('lk-custom'), 'lock page: all four backdrops (white/aurora/black/custom) render');
 check(!lockPageHtml.includes('#e8b34b') && !lockPageHtml.includes('e8b34b'), 'lock page: the fixed gold trim is gone (accent follows the theme)');
@@ -515,10 +528,10 @@ const appsHtml = pages ? pages.appsPage() : '';
 check(appsHtml.includes('daybreak://currency') && appsHtml.includes('daybreak://saved'), 'Apps hub lists Currency + Saved pages');
 check(indexSrc.includes('menuLock') && indexSrc.includes('lockNow'), 'overlay: the main menu carries Lock Daybreak');
 // Bridges: both preloads expose the new surface
-for (const m of ['lockState', 'lockSetPassword', 'lockUnlock', 'lockNow', 'vaultState', 'vaultUnlock', 'vaultLock', 'currencyRates', 'getSavedPages', 'openSavedPage', 'removeSavedPage']) {
+for (const m of ['lockState', 'lockSetPassword', 'lockUnlock', 'lockNow', 'vaultState', 'vaultUnlock', 'vaultLock', 'currencyRates', 'getSavedPages', 'openSavedPage', 'updateSavedPage', 'removeSavedPage']) {
   check(tabPreloadSrc.includes(m), 'tab-preload.js bridges ' + m);
 }
-for (const m of ['savePageOffline', 'getSavedPages', 'openSavedPage', 'removeSavedPage', 'lockNow', 'onLockChanged']) {
+for (const m of ['savePageOffline', 'getSavedPages', 'openSavedPage', 'updateSavedPage', 'removeSavedPage', 'lockNow', 'onLockChanged']) {
   check(preloadSrc.includes(m), 'preload.js bridges ' + m);
 }
 // The vault gate + settings lock UI
@@ -536,6 +549,12 @@ if (pkg) check(changelog.includes(pkg.version), 'CHANGELOG mentions the package 
 check(!/Chrome/i.test(changelog), 'no "Chrome" in CHANGELOG (standing rule)');
 const readme = read('README.md') || '';
 check(!/Chrome/i.test(readme), 'no "Chrome" in README (standing rule)');
+// The hostable single-file documentation page (docs.html): complete, self-contained.
+const docsHtml = read('docs.html') || '';
+check(docsHtml.length > 20000, 'docs.html exists (' + (docsHtml.length / 1024).toFixed(0) + ' KB, hostable single file)');
+check(!/<(script|link|img)[^>]+(src|href)=["']https?:\/\//i.test(docsHtml), 'docs.html loads no external assets (single-file, hostable anywhere)');
+check(docsHtml.includes('1.6.0') && docsHtml.includes('Memory Saver') && docsHtml.includes('daybreak://') && docsHtml.includes('WhiteDragon'), 'docs.html covers the version, the Memory Saver, the internal pages and the publisher');
+check(!/Chrome/i.test(docsHtml), 'no "Chrome" in docs.html (standing rule)');
 
 // ---- layout: test/ folder + lowercase filenames --------------------------
 section('Layout  test/ holds the automated checks, lowercase filenames');

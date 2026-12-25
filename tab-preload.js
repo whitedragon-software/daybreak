@@ -863,10 +863,12 @@ if (window.location.protocol === 'daybreak:') {
     // The manager page lists what is on disk; save runs on the CURRENT tab
     // of the asking window (used by the site-info popup through the overlay
     // bridge, so the sender resolves to that tab), open loads a saved copy
-    // as a new tab, remove deletes the file and the entry.
+    // as a new tab, update re-fetches the source URL into a fresh copy
+    // (main process, offscreen), remove deletes the file and the entry.
     getSavedPages: () => ipcRenderer.invoke('page:savedList'),
     savePageOffline: () => ipcRenderer.invoke('page:saveOffline'),
     openSavedPage: (id) => ipcRenderer.invoke('page:savedOpen', id),
+    updateSavedPage: (id) => ipcRenderer.invoke('page:savedUpdate', id),
     removeSavedPage: (id) => ipcRenderer.invoke('page:savedRemove', id)
   });
 }

@@ -325,12 +325,19 @@ const THEME_INIT = `
   })();
 `;
 
-function shell(title, bodyHtml, script) {
+// opts.plainTitle keeps the browser-shell pages (the New Tab dashboard) on
+// a ONE-WORD document title: the tab strip shows exactly "New Tab" there,
+// never "New Tab — Daybreak" — and every creation path now agrees on that
+// name (a cold tab reads it from page-title-updated, a park-hit tab adopts
+// the parked document's own title, and both must land on the same words or
+// the strip shows two different names for the same page).
+function shell(title, bodyHtml, script, opts) {
+  const plainTitle = !!(opts && opts.plainTitle);
   return `<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
-<title>${title} — Daybreak</title>
+<title>${plainTitle ? title : title + ' — Daybreak'}</title>
 <style>${BASE_STYLE}</style>
 </head>
 <body>
@@ -740,11 +747,13 @@ function newTabPage() {
       }
       .nb-iconbtn:hover { background:var(--hover); color:var(--text); }
       .nb-iconbtn svg { width:12px; height:12px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
-      /* the size toggle (half &harr; full width) — the arrows squeeze together
-         on the half cards to hint "make me wider", and spread apart on the
-         full cards to hint "make me narrower" */
-      .nb-card.nb-half .nb-wsize .nb-ws-out { display:none; }
-      .nb-card.nb-full .nb-wsize .nb-ws-in { display:none; }
+      /* the size toggle (half &harr; full width) — the icon must MATCH the
+         action: a HALF card shows the outward arrows ("expand me to full
+         width"), a FULL card shows the inward ones ("shrink me back").
+         Both paths used to draw the same inward arrows, so the button
+         looked frozen no matter which state the card was in. */
+      .nb-card.nb-half .nb-wsize .nb-ws-in { display:none; }
+      .nb-card.nb-full .nb-wsize .nb-ws-out { display:none; }
       /* ---- weather widget ---- */
       .wx-place { font-size:11.5px; color:var(--text); font-weight:600; margin-bottom:5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .wx-now { display:flex; align-items:center; gap:10px; }
@@ -1139,7 +1148,7 @@ function newTabPage() {
                 <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M11 7.5h.01M15 7.5h.01M7 16.5h.01M11 16.5h.01M15 16.5h.01"/></svg>
               </button>
               <button class="nb-iconbtn nb-wsize" data-size="time" title="Switch between half and full width">
-                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M10 10L4 4M4 10V4H10M14 14L20 20M20 14V20H14"/></svg>
               </button>
               <button class="nb-iconbtn nb-wremove" data-remove="time" title="Remove widget">&times;</button>
             </div>
@@ -1170,7 +1179,7 @@ function newTabPage() {
                 <svg viewBox="0 0 24 24"><path d="M12 21s-7-6.1-7-11a7 7 0 0 1 14 0c0 4.9-7 11-7 11z"/><circle cx="12" cy="10" r="2.6"/></svg>
               </button>
               <button class="nb-iconbtn nb-wsize" data-size="weather" title="Switch between half and full width">
-                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M10 10L4 4M4 10V4H10M14 14L20 20M20 14V20H14"/></svg>
               </button>
               <button class="nb-iconbtn nb-wremove" data-remove="weather" title="Remove widget">&times;</button>
             </div>
@@ -1188,7 +1197,7 @@ function newTabPage() {
                 <svg viewBox="0 0 24 24"><path d="M12 3v18M16 7.5c0-1.7-1.8-2.5-4-2.5s-4 .9-4 2.6c0 3.6 8 2 8 5.9 0 1.7-1.8 2.7-4 2.7s-4-1-4-2.7"/></svg>
               </a>
               <button class="nb-iconbtn nb-wsize" data-size="currency" title="Switch between half and full width">
-                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M10 10L4 4M4 10V4H10M14 14L20 20M20 14V20H14"/></svg>
               </button>
               <button class="nb-iconbtn nb-wremove" data-remove="currency" title="Remove widget">&times;</button>
             </div>
@@ -1206,7 +1215,7 @@ function newTabPage() {
             <div class="nb-cardtitle">Recently visited</div>
             <div style="display:flex;gap:2px">
               <button class="nb-iconbtn nb-wsize" data-size="recent" title="Switch between half and full width">
-                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M10 10L4 4M4 10V4H10M14 14L20 20M20 14V20H14"/></svg>
               </button>
               <button class="nb-iconbtn nb-wremove" data-remove="recent" title="Remove widget">&times;</button>
             </div>
@@ -1219,7 +1228,7 @@ function newTabPage() {
             <div class="nb-cardtitle">Recent notes</div>
             <div style="display:flex;gap:2px">
               <button class="nb-iconbtn nb-wsize" data-size="notes" title="Switch between half and full width">
-                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M10 10L4 4M4 10V4H10M14 14L20 20M20 14V20H14"/></svg>
               </button>
               <button class="nb-iconbtn nb-wremove" data-remove="notes" title="Remove widget">&times;</button>
             </div>
@@ -1241,7 +1250,7 @@ function newTabPage() {
                 <svg viewBox="0 0 24 24"><path d="M7 12.5l3.5 3.5L17 9.5"/></svg>
               </a>
               <button class="nb-iconbtn nb-wsize" data-size="tasks" title="Switch between half and full width">
-                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M10 10L4 4M4 10V4H10M14 14L20 20M20 14V20H14"/></svg>
               </button>
               <button class="nb-iconbtn nb-wremove" data-remove="tasks" title="Remove widget">&times;</button>
             </div>
@@ -1260,7 +1269,7 @@ function newTabPage() {
             <div class="nb-cardtitle">Clipboard history</div>
             <div style="display:flex;gap:2px">
               <button class="nb-iconbtn nb-wsize" data-size="clip" title="Switch between half and full width">
-                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M10 10L4 4M4 10V4H10M14 14L20 20M20 14V20H14"/></svg>
               </button>
               <button class="nb-iconbtn nb-wremove" data-remove="clip" title="Remove widget">&times;</button>
             </div>
@@ -1274,7 +1283,7 @@ function newTabPage() {
             <div class="nb-cardtitle" id="tilesLabel" style="display:none">Frequently visited</div>
             <div style="display:flex;gap:2px">
               <button class="nb-iconbtn nb-wsize" data-size="tiles" title="Switch between half and full width">
-                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M4 4l6 6M10 4v6H4M20 20l-6-6M14 20v-6h6"/></svg>
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M10 10L4 4M4 10V4H10M14 14L20 20M20 14V20H14"/></svg>
               </button>
               <button class="nb-iconbtn nb-wremove" data-remove="tiles" title="Remove widget">&times;</button>
             </div>
@@ -3072,7 +3081,9 @@ function newTabPage() {
       window.internalAPI.restoreTiles().then(function (s) { tileData.settings = s || tileData.settings; renderTiles(); });
     });
   `;
-  return shell('New Tab', body, script);
+  // plainTitle: the tab strip reads "New Tab" — one consistent name from
+  // every open path (cold load, park-hit adoption, session restore).
+  return shell('New Tab', body, script, { plainTitle: true });
 }
 
 function bookmarksPage() {
@@ -13136,7 +13147,7 @@ function savedPagesPage() {
   const body = `
     <section class="p-card" data-filtergroup>
       <div class="p-head"><h2>Saved pages</h2><span style="flex:1"></span><span id="svCount" style="font-size:12px;color:var(--text-dim)"></span></div>
-      <div class="p-lede">Full copies of web pages \u2014 text, images and layout included \u2014 that open exactly as saved, even with no internet. Save a page from its site-info popup (the button in front of the address bar).</div>
+      <div class="p-lede">Full copies of web pages &mdash; text, images and layout included &mdash; that open exactly as saved, even with no internet. Save a page from its site-info popup (the button in front of the address bar). Update re-fetches the page from its live source and replaces the saved copy; Open reads the copy you already have.</div>
       <div id="svList"></div>
     </section>
     <style>
@@ -13151,6 +13162,7 @@ function savedPagesPage() {
       .sv-meta { font-size: 11px; color: var(--text-dim); flex-shrink: 0; }
       .sv-acts { display: flex; gap: 6px; flex-shrink: 0; }
       .sv-acts button { font-size: 11.5px; padding: 5px 11px; }
+      .sv-acts button:disabled { opacity: .55; cursor: default; }
       .sv-empty { padding: 30px 20px; color: var(--text-dim); font-size: 13px; text-align: center; }
     </style>
   `;
@@ -13165,6 +13177,7 @@ function savedPagesPage() {
         if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
         return Math.max(1, Math.round(n / 1024)) + ' KB';
       }
+      var updating = {}; // id -> true while that row's Update runs
       function render() {
         var list = document.getElementById('svList');
         document.getElementById('svCount').textContent = items.length
@@ -13179,14 +13192,34 @@ function savedPagesPage() {
           var it = items[i];
           var when = new Date(it.createdAt);
           var stamp = when.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+          var busy = updating[it.id];
+          var canUpdate = /^https?:\\/\\//i.test(it.url || '');
           html += '<div class="sv-row" data-filter data-svid="' + escapeHtml(it.id) + '">' +
             '<div class="sv-main"><div class="sv-title">' + escapeHtml(it.title || 'Saved page') + '</div>' +
             '<div class="sv-url">' + escapeHtml(hostOf(it.url)) + '</div></div>' +
             '<span class="sv-meta">' + escapeHtml(stamp) + ' \\u00b7 ' + escapeHtml(kb(it.size)) + '</span>' +
-            '<div class="sv-acts"><button class="secondary" data-open="' + escapeHtml(it.id) + '">Open</button>' +
+            '<div class="sv-acts">' +
+            (canUpdate ? '<button class="secondary" data-update="' + escapeHtml(it.id) + '"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Updating\\u2026' : 'Update') + '</button>' : '') +
+            '<button class="secondary" data-open="' + escapeHtml(it.id) + '">Open</button>' +
             '<button class="secondary" data-remove="' + escapeHtml(it.id) + '">Remove</button></div></div>';
         }
         list.innerHTML = html;
+        list.querySelectorAll('[data-update]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            var id = b.getAttribute('data-update');
+            updating[id] = true;
+            render();
+            window.internalAPI.updateSavedPage(id).then(function (res) {
+              updating[id] = false;
+              if (!res || !res.ok) showToast((res && res.error) || 'Could not update the saved page.');
+              load();
+            }).catch(function () {
+              updating[id] = false;
+              showToast('Could not update the saved page.');
+              load();
+            });
+          });
+        });
         list.querySelectorAll('[data-open]').forEach(function (b) {
           b.addEventListener('click', function () {
             var id = b.getAttribute('data-open');

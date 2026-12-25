@@ -524,6 +524,16 @@ About Daybreak.
 - [ ] EP21. An error page shows NO settings sidebar and NO search box — a plain full-window page, one centered left-aligned column, pill buttons; the theme still follows the window (dark + private render dark).
 - [ ] SG1. Entering a split (both tabs picked at once) SLIDES the second pane in — the left pane starts nearly full and eases to 50/50 in ~260ms; Swap sides glides the divider to the mirrored share; the hover pill fades/scales in and the line widens + brightens while dragging; a live drag always beats the animation.
 
+## 34. Polish pass: one New Tab name, size-toggle icons, saved-page updates, sweep cost (NT2 / WS / SU / MS2)
+
+- [ ] NT2. Open several new tabs one after another (clicking +, Ctrl+T, and reopening a closed New Tab): EVERY one reads exactly "New Tab" in the strip — never "New Tab - Daybreak" — including the instant-open tab that follows the first one (the parked-spare path).
+- [ ] NT3. Hover a New Tab's chip: the preview card's title reads "New Tab" too; open a website next to it and the strip shows the site's own title unchanged.
+- [ ] WS1. On a HALF-width widget the size button shows OUTWARD arrows (expand); click it — the card grows to full width AND the button now shows INWARD arrows (shrink); click again and it returns to half with the expand arrows back. The tooltip follows the state ("Make this widget full width" / "Make this widget half width").
+- [ ] WS2. Check all eight widgets (Time, Weather, Currency, Recently visited, Recent notes, Tasks, Clipboard history, Frequently visited) — every size button flips its icon with the card's state, and the expanded card spans the board.
+- [ ] SU1. Save a page offline (site-info popup), open daybreak://saved: the row lists Open / Update / Remove. Click Update on a page whose live content changed — the row shows "Updating…", then refreshes with the new capture date and size; open it: the saved copy shows the NEW content.
+- [ ] SU2. Update with the network unreachable — an error toast appears and the OLD copy still opens fine afterwards (a failed update never loses the file); two Updates on the same row in quick succession: the second is refused politely ("already being updated").
+- [ ] MS2. With Memory Saver on, park a tab while the window is minimized (right-click → Memory save): the tab parks normally; returning and clicking it resumes the SAME page in place — no reload, scroll and typed values intact (the standing no-reload rule).
+
 ## Test-run log
 
 One line per delivered version. Pre-flight = section 0; Manual = sections
