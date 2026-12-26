@@ -859,6 +859,20 @@ if (window.location.protocol === 'daybreak:') {
     // never polls. force=true (the app's Refresh button) skips the cache.
     currencyRates: (force) => ipcRenderer.invoke('currency:rates', force === true),
 
+    // ---- translate (1.6.0, the app + the right-click flow) ----
+    // The engine lives in main.js (Google endpoint → MyMemory fallback →
+    // the persisted history cache offline); the page asks one IPC and
+    // renders the answer. prefs read/write the Settings card's values (the
+    // automatic target language among them — the same one the right-click
+    // flow uses); history is the offline tier's window: list, remove one,
+    // clear all.
+    translateText: (text, from, to) => ipcRenderer.invoke('translate:text', { text, from, to }),
+    translatePrefs: () => ipcRenderer.invoke('translate:prefs'),
+    translateSetPrefs: (patch) => ipcRenderer.invoke('translate:prefs:set', patch),
+    translateHistory: () => ipcRenderer.invoke('translate:history'),
+    translateHistoryRemove: (id) => ipcRenderer.invoke('translate:history:remove', id),
+    translateHistoryClear: () => ipcRenderer.invoke('translate:history:clear'),
+
     // ---- saved pages (1.6.0, offline reading) ----
     // The manager page lists what is on disk; save runs on the CURRENT tab
     // of the asking window (used by the site-info popup through the overlay

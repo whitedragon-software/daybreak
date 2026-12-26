@@ -1946,6 +1946,23 @@ function buildPageContextMenu(st, wc, params, id) {
     );
   }
 
+  // Translate selection (1.6.0): any selected text on any page — in prose
+  // or inside an editable field — gets one menu item that opens the
+  // Translate app with the selection already filled in and translated. The
+  // target language is the app's own setting (translate.json prefs, the
+  // Settings card on daybreak://translate), so the flow needs no further
+  // input from the menu. The selection rides the URL's query string the
+  // same way the error page carries its failure data; it is clipped well
+  // below the engine's 5,000-character cap so the URL stays sane even for
+  // a select-all right-click.
+  if (hasSelection) {
+    const tShort = selection.length > 40 ? selection.slice(0, 40) + '\u2026' : selection;
+    template.push({
+      label: 'Translate \u201c' + tShort + '\u201d',
+      click: () => createTab(st, 'daybreak://translate?text=' + encodeURIComponent(selection.slice(0, 2000)))
+    });
+  }
+
   if (hasLink) {
     if (template.length) template.push({ type: 'separator' });
     template.push(
@@ -7407,6 +7424,15 @@ function handleDaybreakRequest(request) {
     // cached IPC the New Tab widget uses, so app and widget share one
     // upstream request per thirty minutes.
     case 'currency': return serveInternalPage('currency', pages.currencyPage);
+    // The Translate app (also listed in the Apps hub, 1.6.0) — text
+    // translation over the shared engine in main.js (see the translate
+    // section): online it asks the free Google endpoint with a MyMemory
+    // fallback, offline it answers from its own persisted history cache.
+    // Also the landing page of the page-menu's right-click "Translate"
+    // action, which opens here with the selection in the query string.
+    // Cached like the other internal pages: its HTML is pure, the text and
+    // prefs arrive over IPC after load.
+    case 'translate': return serveInternalPage('translate', pages.translatePage);
     // Saved pages (offline reading, 1.6.0): the manager for the pages kept
     // on disk via the site-info popup's "Save page" action. Its HTML is
     // pure; the list arrives over IPC after load.
@@ -7489,6 +7515,7 @@ app.whenReady().then(async () => {
       ['time', pages.timePage],
       ['tasks', pages.tasksPage],
       ['currency', pages.currencyPage],
+      ['translate', pages.translatePage],
       ['saved', pages.savedPagesPage]
     ]) serveInternalPage(key, build);
   }, 0);
@@ -11110,6 +11137,250 @@ ipcMain.handle('currency:rates', async (_e, force) => {
     return { ok: true, base: 'USD', rates: currencyStore.rates, at: currencyStore.at, source: currencyStore.source, stale: true };
   }
   return { ok: false, reason: 'offline' };
+});
+
+// ---------------- translate (daybreak://translate, 1.6.0) ----------------
+//
+// The Translate app's engine lives in the main process, shaped like the
+// currency section above: the page never touches the network itself, it
+// asks one IPC and gets one answer. Three tiers, tried in order:
+//
+//   1. Online — Google's free "translate_a/single" endpoint (client=gtx, the
+//      same one Chrome's own word context-menu uses): no key, no quota,
+//      100+ languages, and the only one of the two sources that accepts
+//      sl=auto and names the detected language back. 
+//   2. Online fallback — MyMemory (api.mymemory.translated.net): no key
+//      either, but it needs an EXPLICIT source pair and caps a request at
+//      500 characters, so it only takes over for shorter texts. When the
+//      caller asked for auto-detect a tiny script/word heuristic (below)
+//      names the source first — it only has to be right often enough to
+//      beat having no fallback at all.
+//   3. Offline — the history cache. Every successful translation is
+//      remembered in translate.json; when both sources fail (no internet),
+//      an exact match for the same text + target language answers from
+//      there, stamped stale:true. That is the honest way the app "works
+//      offline": anything you translated before still translates, while a
+//      never-seen text reports ok:false instead of pretending.
+//
+// Preferences (the app's Settings card) ride in the same file:
+//   prefs.to          the automatic target language ("translate into"),
+//                     applied to every new translation and to the
+//                     right-click flow
+//   prefs.from        the remembered source pick ('auto' by default)
+//   prefs.autoTranslate  translate as you type (page-side debounce)
+//   prefs.saveHistory keep recordings for the offline tier + History card
+//
+// Identical in-flight requests share one promise (the debounce + the
+// Translate button can fire within milliseconds of each other), and the
+// store writes are debounced like every other funnel in this file.
+const TRANSLATE_TEXT_MAX = 5000;   // hard cap, validated in the page too
+const TRANSLATE_HISTORY_MAX = 300; // remembered translations, oldest evicted
+const LANG_CODE_RE = /^([a-z]{2,3})(?:[-_]([a-z0-9]{2,4}))?$/i;
+
+let translateStore = loadJSON('translate.json', null);
+if (!translateStore || typeof translateStore !== 'object') translateStore = { prefs: {}, history: [] };
+if (!translateStore.prefs || typeof translateStore.prefs !== 'object') translateStore.prefs = {};
+if (!Array.isArray(translateStore.history)) translateStore.history = [];
+
+function normalizeLangCode(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  const m = LANG_CODE_RE.exec(s);
+  if (!m) return null;
+  return m[2] ? (m[1].toLowerCase() + '-' + m[2].toUpperCase()) : m[1].toLowerCase();
+}
+
+function normalizeTranslateKey(text) {
+  return String(text || '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+// Script + common-word guess for the MyMemory fallback's auto path. Only
+// ever used when Google (which detects properly) is unreachable — being
+// roughly right is strictly better than defaulting everything to English.
+function guessSourceLanguage(text) {
+  const s = String(text || '').slice(0, 400);
+  if (/[\u0400-\u04FF]/.test(s)) return 'ru';
+  if (/[\u0600-\u06FF]/.test(s)) return 'ar';
+  if (/[\u0590-\u05FF]/.test(s)) return 'he';
+  if (/[\u0370-\u03FF]/.test(s)) return 'el';
+  if (/[\u0E00-\u0E7F]/.test(s)) return 'th';
+  if (/[\u0900-\u097F]/.test(s)) return 'hi';
+  if (/[\uAC00-\uD7AF]/.test(s)) return 'ko';
+  if (/[\u3040-\u30FF]/.test(s)) return 'ja';
+  if (/[\u4E00-\u9FFF]/.test(s)) return 'zh-CN';
+  const words = ' ' + s.toLowerCase().replace(/[^a-zà-ÿ\s]/g, ' ').replace(/\s+/g, ' ') + ' ';
+  const score = (list) => list.reduce((n, w) => n + (words.includes(' ' + w + ' ') ? 1 : 0), 0);
+  const table = [
+    ['es', ['el', 'la', 'los', 'que', 'una', 'para', 'como', 'pero', 'más', 'este', 'porque', 'muy']],
+    ['fr', ['le', 'la', 'les', 'des', 'une', 'que', 'pour', 'dans', 'avec', 'pas', 'vous', 'est']],
+    ['de', ['der', 'die', 'das', 'und', 'nicht', 'ist', 'ein', 'eine', 'mit', 'auch', 'sich', 'auf']],
+    ['it', ['il', 'che', 'non', 'per', 'una', 'sono', 'come', 'anche', 'più', 'questo', 'con', 'del']],
+    ['pt', ['que', 'não', 'uma', 'para', 'com', 'como', 'mas', 'mais', 'isso', 'você', 'muito', 'está']],
+    ['nl', ['de', 'het', 'een', 'van', 'niet', 'dat', 'een', 'ook', 'maar', 'voor', 'met', 'zijn']],
+    ['en', ['the', 'and', 'that', 'have', 'for', 'not', 'with', 'you', 'this', 'but', 'his', 'from']]
+  ];
+  let best = 'en', bestN = -1;
+  for (const [code, list] of table) {
+    const n = score(list);
+    if (n > bestN) { bestN = n; best = code; }
+  }
+  return best;
+}
+
+async function translateViaGoogle(text, from, to) {
+  const url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=' +
+    encodeURIComponent(from || 'auto') + '&tl=' + encodeURIComponent(to) + '&dt=t&q=' + encodeURIComponent(text);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 9000);
+  try {
+    const res = await net.fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const d = await res.json();
+    if (!Array.isArray(d) || !Array.isArray(d[0])) throw new Error('bad shape');
+    const result = d[0].map((seg) => (seg && typeof seg[0] === 'string') ? seg[0] : '').join('');
+    if (!result) throw new Error('empty');
+    const detected = (typeof d[2] === 'string' && d[2]) ? normalizeLangCode(d[2]) : null;
+    return { result, detected: detected || from };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function translateViaMyMemory(text, from, to) {
+  // Anonymous cap: 500 characters per request, explicit source required.
+  if (text.length > 500) throw new Error('too long for fallback');
+  const src = (from && from !== 'auto') ? from : guessSourceLanguage(text);
+  const url = 'https://api.mymemory.translated.net/get?q=' + encodeURIComponent(text) +
+    '&langpair=' + encodeURIComponent(src) + '|' + encodeURIComponent(to);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 9000);
+  try {
+    const res = await net.fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const d = await res.json();
+    const result = d && d.responseData && typeof d.responseData.translatedText === 'string' ? d.responseData.translatedText : '';
+    if (!result || /MYMEMORY WARNING/i.test(result)) throw new Error('bad answer');
+    return { result, detected: src };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function rememberTranslation(text, result, from, detected, to) {
+  if (translateStore.prefs.saveHistory === false) return;
+  const key = normalizeTranslateKey(text) + ' > ' + to;
+  const now = Date.now();
+  // One entry per text+target: a re-translation refreshes its timestamp and
+  // result instead of duplicating the row, so the History card and the
+  // offline cache stay one and the same body of knowledge.
+  translateStore.history = translateStore.history.filter((it) => it.key !== key);
+  translateStore.history.unshift({
+    id: 't' + now.toString(36) + Math.random().toString(36).slice(2, 7),
+    key,
+    at: now,
+    text: String(text).slice(0, TRANSLATE_TEXT_MAX),
+    result: String(result).slice(0, TRANSLATE_TEXT_MAX),
+    from: from || 'auto',
+    detected: detected || '',
+    to
+  });
+  if (translateStore.history.length > TRANSLATE_HISTORY_MAX) {
+    translateStore.history.length = TRANSLATE_HISTORY_MAX;
+  }
+  saveJSONDebounced('translate.json', () => translateStore);
+  broadcastStore('translate');
+}
+
+const inFlightTranslates = new Map();
+ipcMain.handle('translate:text', async (_e, payload) => {
+  const text = payload && typeof payload.text === 'string' ? payload.text.trim().slice(0, TRANSLATE_TEXT_MAX) : '';
+  const to = normalizeLangCode(payload && payload.to);
+  const fromRaw = payload && payload.from ? normalizeLangCode(payload.from) : null;
+  if (!text || !to) return { ok: false, reason: 'bad-input' };
+  const from = fromRaw || 'auto';
+
+  // Merge identical in-flight requests: the page's debounce and its
+  // Translate button (or a quick re-click) can ask for the same thing
+  // within milliseconds — one network round, one answer for all callers.
+  const flightKey = normalizeTranslateKey(text).slice(0, 500) + '|' + from + '|' + to;
+  if (inFlightTranslates.has(flightKey)) return inFlightTranslates.get(flightKey);
+  const job = (async () => {
+    // Tier 1: Google (auto-detect, long texts, the detected language name).
+    try {
+      const r = await translateViaGoogle(text, from, to);
+      rememberTranslation(text, r.result, from, r.detected, to);
+      return { ok: true, text, result: r.result, from, detected: r.detected, to, provider: 'google', stale: false };
+    } catch (e) { /* fall through */ }
+    // Tier 2: MyMemory (explicit-pair fallback for short texts).
+    try {
+      const r = await translateViaMyMemory(text, from, to);
+      rememberTranslation(text, r.result, from, r.detected, to);
+      return { ok: true, text, result: r.result, from, detected: r.detected, to, provider: 'mymemory', stale: false };
+    } catch (e) { /* fall through to the offline cache */ }
+    // Tier 3: offline — an exact previous translation of the same text
+    // into the same language answers from the persisted history.
+    const key = normalizeTranslateKey(text) + ' > ' + to;
+    const hit = translateStore.history.find((it) => it.key === key);
+    if (hit) {
+      return { ok: true, text, result: hit.result, from: hit.from, detected: hit.detected || hit.from, to, provider: 'history', stale: true };
+    }
+    return { ok: false, reason: 'offline', text, from, to };
+  })();
+  inFlightTranslates.set(flightKey, job);
+  try {
+    const out = await job;
+    return out;
+  } finally {
+    inFlightTranslates.delete(flightKey);
+  }
+});
+
+ipcMain.handle('translate:prefs', () => {
+  return {
+    to: normalizeLangCode(translateStore.prefs.to) || 'en',
+    from: normalizeLangCode(translateStore.prefs.from) || 'auto',
+    autoTranslate: translateStore.prefs.autoTranslate !== false,
+    saveHistory: translateStore.prefs.saveHistory !== false
+  };
+});
+
+ipcMain.handle('translate:prefs:set', (_e, patch) => {
+  if (!patch || typeof patch !== 'object') return { ok: false };
+  const next = {};
+  if (patch.to !== undefined) {
+    const code = normalizeLangCode(patch.to);
+    if (!code) return { ok: false, reason: 'bad-lang' };
+    next.to = code;
+  }
+  if (patch.from !== undefined) {
+    if (patch.from === 'auto') next.from = 'auto';
+    else {
+      const code = normalizeLangCode(patch.from);
+      if (!code) return { ok: false, reason: 'bad-lang' };
+      next.from = code;
+    }
+  }
+  if (patch.autoTranslate !== undefined) next.autoTranslate = !!patch.autoTranslate;
+  if (patch.saveHistory !== undefined) next.saveHistory = !!patch.saveHistory;
+  Object.assign(translateStore.prefs, next);
+  saveJSONDebounced('translate.json', () => translateStore);
+  return { ok: true, prefs: {
+    to: normalizeLangCode(translateStore.prefs.to) || 'en',
+    from: normalizeLangCode(translateStore.prefs.from) || 'auto',
+    autoTranslate: translateStore.prefs.autoTranslate !== false,
+    saveHistory: translateStore.prefs.saveHistory !== false
+  } };
+});
+
+ipcMain.handle('translate:history', () => translateStore.history);
+ipcMain.handle('translate:history:remove', (_e, id) => {
+  translateStore.history = translateStore.history.filter((it) => it.id !== String(id));
+  saveJSONDebounced('translate.json', () => translateStore);
+  return translateStore.history;
+});
+ipcMain.handle('translate:history:clear', () => {
+  translateStore.history = [];
+  saveJSON('translate.json', translateStore);
+  return translateStore.history;
 });
 
 // ---------------- clipboard history ----------------

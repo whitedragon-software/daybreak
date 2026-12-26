@@ -13252,6 +13252,474 @@ function savedPagesPage() {
   return panelShell({ title: 'Saved pages', active: 'apps', search: 'Search saved pages', body: body, script: script });
 }
 
+// ---------------- translate (daybreak://translate, 1.6.0) ----------------
+
+// The full language set, keyed by the codes the translation engine speaks
+// (Google's list — MyMemory resolves a large overlap). Pre-rendered into
+// the page's script as one JSON blob exactly like CURRENCY_NAMES above:
+// the page never needs a Node-side call to fill its language pickers, and
+// detected codes from the engine map back to readable names here.
+const LANGUAGES = {
+  af: 'Afrikaans', sq: 'Albanian', am: 'Amharic', ar: 'Arabic', hy: 'Armenian',
+  as: 'Assamese', ay: 'Aymara', az: 'Azerbaijani', bm: 'Bambara', eu: 'Basque',
+  be: 'Belarusian', bn: 'Bengali', bho: 'Bhojpuri', bs: 'Bosnian', bg: 'Bulgarian',
+  ca: 'Catalan', ceb: 'Cebuano', ny: 'Chichewa', 'zh-CN': 'Chinese (Simplified)',
+  'zh-TW': 'Chinese (Traditional)', co: 'Corsican', hr: 'Croatian', cs: 'Czech',
+  da: 'Danish', dv: 'Dhivehi', doi: 'Dogri', nl: 'Dutch', en: 'English',
+  eo: 'Esperanto', et: 'Estonian', ee: 'Ewe', fil: 'Filipino', fi: 'Finnish',
+  fr: 'French', fy: 'Frisian', gl: 'Galician', ka: 'Georgian', de: 'German',
+  el: 'Greek', gn: 'Guarani', gu: 'Gujarati', ht: 'Haitian Creole', ha: 'Hausa',
+  haw: 'Hawaiian', he: 'Hebrew', hi: 'Hindi', hmn: 'Hmong', hu: 'Hungarian',
+  is: 'Icelandic', ig: 'Igbo', ilo: 'Ilocano', id: 'Indonesian', ga: 'Irish',
+  it: 'Italian', ja: 'Japanese', jv: 'Javanese', kn: 'Kannada', kk: 'Kazakh',
+  km: 'Khmer', rw: 'Kinyarwanda', gom: 'Konkani', ko: 'Korean', kri: 'Krio',
+  ku: 'Kurdish (Kurmanji)', ckb: 'Kurdish (Sorani)', ky: 'Kyrgyz', lo: 'Lao',
+  la: 'Latin', lv: 'Latvian', ln: 'Lingala', lt: 'Lithuanian', lg: 'Luganda',
+  lb: 'Luxembourgish', mk: 'Macedonian', mai: 'Maithili', mg: 'Malagasy',
+  ms: 'Malay', ml: 'Malayalam', mt: 'Maltese', mi: 'Maori', mr: 'Marathi',
+  'mni-Mtei': 'Meiteilon (Manipuri)', lus: 'Mizo', mn: 'Mongolian',
+  my: 'Myanmar (Burmese)', ne: 'Nepali', no: 'Norwegian', or: 'Odia (Oriya)',
+  om: 'Oromo', ps: 'Pashto', fa: 'Persian', pl: 'Polish', pt: 'Portuguese',
+  pa: 'Punjabi', ro: 'Romanian', ru: 'Russian', sm: 'Samoan', sa: 'Sanskrit',
+  gd: 'Scots Gaelic', nso: 'Sepedi', sr: 'Serbian', st: 'Sesotho', sn: 'Shona',
+  sd: 'Sindhi', si: 'Sinhala', sk: 'Slovak', sl: 'Slovenian', so: 'Somali',
+  es: 'Spanish', su: 'Sundanese', sw: 'Swahili', sv: 'Swedish', tg: 'Tajik',
+  ta: 'Tamil', tt: 'Tatar', te: 'Telugu', th: 'Thai', ti: 'Tigrinya',
+  ts: 'Tsonga', tr: 'Turkish', tk: 'Turkmen', ak: 'Twi', uk: 'Ukrainian',
+  ur: 'Urdu', ug: 'Uyghur', uz: 'Uzbek', vi: 'Vietnamese', cy: 'Welsh',
+  xh: 'Xhosa', yi: 'Yiddish', yo: 'Yoruba', zu: 'Zulu'
+};
+
+// The Translate app. A two-pane translator over the main process's engine
+// (see the translate section in main.js): the page itself never touches
+// the network, it calls one IPC and renders the answer — the same shape
+// the Currency app uses for its rates. Everything the app promises is
+// kept honestly:
+//   • online, the engine asks Google's free endpoint with a MyMemory
+//     fallback and the answer lands in the right pane with its provider;
+//   • offline, anything translated before answers from the persisted
+//     history and is stamped "from history — offline", while a never-seen
+//     text reports an honest offline state instead of pretending;
+//   • the Settings card holds the automatic target language — the one the
+//     right-click "Translate" flow uses — plus type-to-translate and the
+//     history switch;
+//   • the History card doubles as the offline cache's window: reuse a row
+//     with one click, delete one, clear all.
+// A right-click "Translate <selection>" lands here with the text in the
+// query string (?text=…), which is picked up on boot and translated at
+// once — the flow is: select, right-click, read.
+function translatePage() {
+  const body = `
+    <section class="p-card" data-filtergroup>
+      <div class="p-head"><h2>Translate</h2></div>
+      <div class="p-lede">Translate text between 100+ languages. It works online &mdash; and offline, anything you translated before still translates from the app&rsquo;s own history.</div>
+      <div class="tr-wrap">
+        <div class="tr-bar">
+          <select id="trFrom" aria-label="Translate from"></select>
+          <button class="tr-swap" id="trSwap" title="Swap the two languages" aria-label="Swap languages">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v13"/><polyline points="3.5 13.5 7 17 10.5 13.5"/><path d="M17 20V7"/><polyline points="13.5 10.5 17 7 20.5 10.5"/></svg>
+          </button>
+          <select id="trTo" aria-label="Translate into"></select>
+        </div>
+        <div class="tr-panes">
+          <div class="tr-pane">
+            <textarea id="trSource" placeholder="Type or paste text to translate" spellcheck="false" maxlength="5000"></textarea>
+            <div class="tr-meta">
+              <span class="tr-detect" id="trDetect">&nbsp;</span>
+              <span class="tr-flex"></span>
+              <button class="tr-mini" id="trClear">Clear</button>
+              <span class="tr-count" id="trCount">0 / 5,000</span>
+            </div>
+          </div>
+          <div class="tr-pane tr-outpane">
+            <div class="tr-result" id="trResult"></div>
+            <div class="tr-meta">
+              <span class="tr-detect" id="trStatus">&nbsp;</span>
+              <span class="tr-flex"></span>
+              <button class="tr-mini" id="trCopy" disabled>Copy</button>
+            </div>
+          </div>
+        </div>
+        <div class="tr-foot">
+          <span class="tr-hint">Ctrl+Enter translates &middot; with type-to-translate on, new text runs by itself</span>
+          <button class="secondary" id="trGo">Translate</button>
+        </div>
+      </div>
+    </section>
+    <section class="p-card" data-filtergroup>
+      <div class="p-head"><h2>Settings</h2></div>
+      <div class="tr-settings">
+        <div class="tr-setrow">
+          <div class="tr-setmain">
+            <div class="tr-settitle">Translate into</div>
+            <div class="tr-setsub">The language every new translation targets &mdash; here, and when you right-click a selection on any page.</div>
+          </div>
+          <select id="trDefaultTo" aria-label="Default target language"></select>
+        </div>
+        <div class="tr-setrow">
+          <div class="tr-setmain">
+            <div class="tr-settitle">Translate as you type</div>
+            <div class="tr-setsub">New text translates itself after a short pause. Turn off to translate only with the button or Ctrl+Enter.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="trAutoT" aria-label="Translate as you type"><span class="track"></span></label>
+        </div>
+        <div class="tr-setrow">
+          <div class="tr-setmain">
+            <div class="tr-settitle">Keep a translation history</div>
+            <div class="tr-setsub">Remembered translations power the offline tier and the History card below. With it off, the app only works online.</div>
+          </div>
+          <label class="switch"><input type="checkbox" id="trHist" aria-label="Keep a translation history"><span class="track"></span></label>
+        </div>
+      </div>
+    </section>
+    <section class="p-card" data-filtergroup>
+      <div class="p-head">
+        <h2>History</h2>
+        <div class="p-actions"><button class="secondary danger-text" id="trClearHist">Clear all</button></div>
+      </div>
+      <div class="p-lede">Everything you translated, newest first. Click a row to load it back into the panes &mdash; offline, this list is exactly what still translates.</div>
+      <div id="trHistList"><div class="empty">Loading&hellip;</div></div>
+      <div class="empty pn-hide" id="pnNoResults">No matching translations</div>
+    </section>
+    <style>
+      .tr-wrap { padding: 2px 20px 18px; }
+      .tr-bar { display: flex; gap: 10px; align-items: center; }
+      .tr-bar select {
+        flex: 1; min-width: 140px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px;
+        background: var(--bg); color: var(--text); font-size: 13px; outline: none;
+      }
+      .tr-swap {
+        width: 36px; height: 36px; flex-shrink: 0; border-radius: 50%;
+        border: 1px solid var(--border); background: var(--bg); color: var(--text-dim);
+        cursor: pointer; display: flex; align-items: center; justify-content: center;
+        transition: border-color .1s ease, color .1s ease;
+      }
+      .tr-swap:hover { border-color: var(--accent); color: var(--accent); }
+      .tr-swap svg { width: 16px; height: 16px; }
+      .tr-panes { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
+      @media (max-width: 860px) { .tr-panes { grid-template-columns: 1fr; } }
+      .tr-pane {
+        display: flex; flex-direction: column; min-width: 0;
+        border: 1px solid var(--border); border-radius: 10px; background: var(--bg);
+      }
+      .tr-outpane { background: color-mix(in srgb, var(--accent) 4%, var(--bg)); }
+      #trSource {
+        flex: 1; min-height: 190px; resize: vertical; border: none; outline: none;
+        padding: 14px 14px 6px; background: transparent; color: var(--text);
+        font: 15px/1.55 inherit; font-family: inherit;
+      }
+      .tr-result {
+        flex: 1; min-height: 190px; padding: 14px; overflow-y: auto;
+        font-size: 15px; line-height: 1.55; color: var(--text); white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .tr-result.busy { opacity: .55; }
+      .tr-result .tr-idle { color: var(--text-dim); font-size: 13px; }
+      .tr-meta { display: flex; align-items: center; gap: 10px; padding: 6px 12px 8px; }
+      .tr-flex { flex: 1; }
+      .tr-detect { font-size: 11.5px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .tr-count { font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+      .tr-count.near { color: var(--danger, #c5221f); }
+      .tr-mini {
+        border: none; background: none; color: var(--text-dim); font-size: 11.5px;
+        cursor: pointer; padding: 3px 6px; border-radius: 6px; flex-shrink: 0;
+        transition: color .1s ease, background-color .1s ease;
+      }
+      .tr-mini:hover:not(:disabled) { color: var(--text); background: var(--hover); }
+      .tr-mini:disabled { opacity: .45; cursor: default; }
+      .tr-foot { display: flex; align-items: center; gap: 12px; margin-top: 12px; }
+      .tr-hint { flex: 1; font-size: 11.5px; color: var(--text-dim); }
+      .tr-chip {
+        display: inline-block; padding: 2px 9px; border-radius: 999px;
+        font-size: 11px; font-weight: 600; margin-left: 8px;
+      }
+      .tr-chip.live { background: color-mix(in srgb, var(--ok, #22a06b) 16%, transparent); color: var(--ok, #22a06b); }
+      .tr-chip.old { background: color-mix(in srgb, #e8b34b 18%, transparent); color: #b98a2c; }
+      body.dark .tr-chip.old { color: #e8b34b; }
+      .tr-settings { padding: 2px 20px 14px; }
+      .tr-setrow { display: flex; align-items: center; gap: 16px; padding: 13px 0; border-bottom: 1px solid var(--border); }
+      .tr-setrow:last-child { border-bottom: none; }
+      .tr-setmain { flex: 1; min-width: 0; }
+      .tr-settitle { font-size: 13.5px; color: var(--text); font-weight: 500; }
+      .tr-setsub { font-size: 11.5px; color: var(--text-dim); margin-top: 3px; line-height: 1.45; }
+      .tr-setrow select {
+        flex-shrink: 0; width: 190px; padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px;
+        background: var(--bg); color: var(--text); font-size: 12.5px; outline: none;
+      }
+      /* Pill toggle switch (checkbox is real and focusable, only visuals are custom) */
+      .switch { position: relative; display: inline-block; width: 38px; height: 20px; flex-shrink: 0; }
+      .switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+      .switch .track {
+        position: absolute; inset: 0; border-radius: 10px; background: var(--border);
+        transition: background .14s ease; pointer-events: none;
+      }
+      .switch .track::after {
+        content: ""; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px;
+        border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25);
+        transition: transform .14s ease;
+      }
+      .switch input:checked + .track { background: var(--accent); }
+      .switch input:checked + .track::after { transform: translateX(18px); }
+      .switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .tr-hist-row { cursor: pointer; }
+      .tr-hist-text { min-width: 0; }
+      .tr-hist-text .p-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+      .tr-hist-text .p-sub { white-space: normal; }
+    </style>
+  `;
+  const script = `
+    (function () {
+      var LANGUAGES = ${JSON.stringify(LANGUAGES)};
+      function langName(code) { return LANGUAGES[code] || code || ''; }
+      var MAX = 5000;
+      var prefs = { to: 'en', from: 'auto', autoTranslate: true, saveHistory: true };
+      var lastResult = '';        // the pane's current content (for Copy)
+      var lastDetected = '';      // the engine's last detected language
+      var seq = 0;                // response token: a slower older answer never overwrites a newer one
+      var debounceTimer = null;
+
+      function fillSelect(sel, withAuto) {
+        var opts = withAuto ? ['<option value="auto">Detect language</option>'] : [];
+        var codes = Object.keys(LANGUAGES);
+        for (var i = 0; i < codes.length; i++) {
+          opts.push('<option value="' + escapeHtml(codes[i]) + '">' + escapeHtml(langName(codes[i])) + '</option>');
+        }
+        sel.innerHTML = opts.join('');
+      }
+      function q(id) { return document.getElementById(id); }
+
+      function setBusy(busy) {
+        q('trResult').classList.toggle('busy', !!busy);
+        q('trGo').disabled = !!busy;
+      }
+      function setCount() {
+        var n = q('trSource').value.length;
+        var el = q('trCount');
+        el.textContent = n.toLocaleString('en-US') + ' / 5,000';
+        el.classList.toggle('near', n >= MAX - 200);
+      }
+      function renderResult(out) {
+        var el = q('trResult');
+        if (!out) { el.innerHTML = '<div class="tr-idle">The translation appears here.</div>'; q('trCopy').disabled = true; q('trStatus').textContent = '\\u00a0'; return; }
+        lastResult = out.result || '';
+        // The translated text is page-controlled content from the engine —
+        // rendered through textContent, never parsed as markup.
+        el.textContent = lastResult;
+        q('trCopy').disabled = !lastResult;
+        var st = q('trStatus');
+        var who = out.provider === 'mymemory' ? 'Translated with MyMemory'
+          : out.provider === 'history' ? 'Translated from history'
+          : 'Translated with Google';
+        st.textContent = who + (out.stale ? ' \\u2014 offline' : '');
+        if (out.detected) {
+          q('trDetect').textContent = langName(out.detected) + (prefs.from === 'auto' ? ' \\u2014 detected' : '');
+        } else {
+          q('trDetect').textContent = langName(q('trFrom').value === 'auto' ? '' : q('trFrom').value) || '\\u00a0';
+        }
+      }
+      function renderOffline() {
+        q('trResult').innerHTML = '<div class="tr-idle">You are offline \\u2014 and this text was never translated before, so there is nothing saved to show.<br><br>Connect to the internet to translate it; anything you translate while online stays available offline from then on.</div>';
+        q('trStatus').textContent = 'Offline';
+        q('trCopy').disabled = true;
+        setBusy(false);
+      }
+
+      function translateNow() {
+        var text = q('trSource').value.trim();
+        if (!text) { renderResult(null); q('trDetect').textContent = '\\u00a0'; return; }
+        var from = q('trFrom').value || 'auto';
+        var to = q('trTo').value || prefs.to || 'en';
+        var mine = ++seq;
+        setBusy(true);
+        window.internalAPI.translateText(text, from, to).then(function (res) {
+          if (mine !== seq) return; // a newer request answered first — drop this one
+          setBusy(false);
+          if (res && res.ok) {
+            lastDetected = res.detected || '';
+            renderResult(res);
+          } else if (res && res.reason === 'offline') {
+            renderOffline();
+          } else {
+            q('trResult').innerHTML = '<div class="tr-idle">The translation could not be completed. Try again in a moment.</div>';
+            q('trStatus').textContent = 'Error';
+            q('trCopy').disabled = true;
+          }
+        }).catch(function () {
+          if (mine !== seq) return;
+          setBusy(false);
+          q('trResult').innerHTML = '<div class="tr-idle">The translation could not be completed. Try again in a moment.</div>';
+          q('trStatus').textContent = 'Error';
+          q('trCopy').disabled = true;
+        });
+      }
+      function queueTranslate() {
+        if (!prefs.autoTranslate) return;
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(translateNow, 700);
+      }
+
+      // ---- history ----
+      function fmtTime(ts) {
+        var d = new Date(ts);
+        var today = new Date();
+        var sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+        return sameDay
+          ? d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+          : d.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+      }
+      function renderHistory(list) {
+        var el = q('trHistList');
+        if (!list.length) {
+          el.innerHTML = '<div class="empty">Translations you make will appear here \\u2014 and become available offline</div>';
+        } else {
+          // Built from textContent-escaped strings only: translated text is
+          // arbitrary content, so it must never be parsed as markup.
+          el.innerHTML = list.map(function (it) {
+            var pair = langName(it.detected || it.from) + ' \\u2192 ' + langName(it.to);
+            return '<div class="p-row tr-hist-row" data-filter data-id="' + escapeHtml(it.id) + '">' +
+              '<div class="p-main tr-hist-text" style="min-width:0">' +
+              '<div class="p-title">' + escapeHtml(it.text) + '</div>' +
+              '<div class="p-sub">' + escapeHtml(it.result) + '</div>' +
+              '<div class="p-sub">' + escapeHtml(pair) + ' \\u00b7 ' + escapeHtml(fmtTime(it.at)) + '</div></div>' +
+              '<button class="icon-btn" data-use="' + escapeHtml(it.id) + '">Use</button>' +
+              '<button class="icon-btn" data-del="' + escapeHtml(it.id) + '">Remove</button>' +
+              '</div>';
+          }).join('');
+          el.querySelectorAll('.tr-hist-row').forEach(function (row) {
+            row.addEventListener('click', function () { useRow(row.getAttribute('data-id')); });
+          });
+          el.querySelectorAll('button[data-use]').forEach(function (btn) {
+            btn.addEventListener('click', function (e) { e.stopPropagation(); useRow(btn.getAttribute('data-use')); });
+          });
+          el.querySelectorAll('button[data-del]').forEach(function (btn) {
+            btn.addEventListener('click', function (e) {
+              e.stopPropagation();
+              window.internalAPI.translateHistoryRemove(btn.getAttribute('data-del')).then(renderHistory);
+            });
+          });
+        }
+        panelFilter();
+      }
+      function useRow(id) {
+        var row = hist.find(function (it) { return it.id === id; });
+        if (!row) return;
+        q('trSource').value = row.text;
+        q('trFrom').value = row.from === 'auto' ? 'auto' : (row.detected || row.from);
+        q('trTo').value = row.to;
+        setCount();
+        translateNow();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      var hist = [];
+      function loadHistory() {
+        window.internalAPI.translateHistory().then(function (list) { hist = list || []; renderHistory(hist); });
+      }
+
+      // ---- settings card ----
+      function renderPrefs() {
+        if (!LANGUAGES[prefs.to]) prefs.to = 'en';
+        q('trTo').value = prefs.to;
+        q('trFrom').value = prefs.from && (prefs.from === 'auto' || LANGUAGES[prefs.from]) ? prefs.from : 'auto';
+        q('trDefaultTo').value = prefs.to;
+        q('trAutoT').checked = prefs.autoTranslate !== false;
+        q('trHist').checked = prefs.saveHistory !== false;
+      }
+
+      // ---- boot ----
+      fillSelect(q('trFrom'), true);
+      fillSelect(q('trTo'), false);
+      fillSelect(q('trDefaultTo'), false);
+      window.internalAPI.translatePrefs().then(function (p) {
+        prefs = p || prefs;
+        renderPrefs();
+        // The right-click flow lands here with ?text=… — fill the panes and
+        // translate at once, against the Settings card's target language.
+        var preset = '';
+        try { preset = (new URLSearchParams(window.location.search)).get('text') || ''; } catch (e) { /* no query */ }
+        if (preset) {
+          q('trSource').value = preset.slice(0, MAX);
+          setCount();
+          translateNow();
+        }
+        loadHistory();
+      });
+
+      // ---- wiring ----
+      q('trSource').addEventListener('input', function () { setCount(); queueTranslate(); });
+      q('trSource').addEventListener('keydown', function (e) {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); translateNow(); }
+      });
+      q('trGo').addEventListener('click', function () { if (debounceTimer) clearTimeout(debounceTimer); translateNow(); });
+      q('trClear').addEventListener('click', function () {
+        q('trSource').value = ''; setCount(); seq++; setBusy(false); renderResult(null); q('trDetect').textContent = '\\u00a0'; q('trSource').focus();
+      });
+      q('trFrom').addEventListener('change', function () {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        if (q('trSource').value.trim()) translateNow();
+        else renderResult(null);
+      });
+      q('trTo').addEventListener('change', function () {
+        window.internalAPI.translateSetPrefs({ to: q('trTo').value });
+        q('trDefaultTo').value = q('trTo').value;
+        if (debounceTimer) clearTimeout(debounceTimer);
+        if (q('trSource').value.trim()) translateNow();
+      });
+      q('trDefaultTo').addEventListener('change', function () {
+        q('trTo').value = q('trDefaultTo').value;
+        window.internalAPI.translateSetPrefs({ to: q('trDefaultTo').value });
+        if (q('trSource').value.trim()) translateNow();
+      });
+      q('trSwap').addEventListener('click', function () {
+        var f = q('trFrom').value, t = q('trTo').value;
+        q('trFrom').value = t;
+        q('trTo').value = (f === 'auto') ? (lastDetected && LANGUAGES[lastDetected] ? lastDetected : 'en') : f;
+        window.internalAPI.translateSetPrefs({ to: q('trTo').value });
+        q('trDefaultTo').value = q('trTo').value;
+        if (q('trSource').value.trim()) translateNow();
+      });
+      q('trAutoT').addEventListener('change', function () {
+        prefs.autoTranslate = q('trAutoT').checked;
+        window.internalAPI.translateSetPrefs({ autoTranslate: prefs.autoTranslate });
+        if (prefs.autoTranslate) queueTranslate();
+      });
+      q('trHist').addEventListener('change', function () {
+        prefs.saveHistory = q('trHist').checked;
+        window.internalAPI.translateSetPrefs({ saveHistory: prefs.saveHistory });
+        showToast(prefs.saveHistory ? 'Translations will be kept for offline use' : 'Translations are no longer kept');
+      });
+      q('trClearHist').addEventListener('click', function () {
+        if (hist.length && !window.confirm('Clear the whole translation history? Offline translations of these texts stop working.')) return;
+        window.internalAPI.translateHistoryClear().then(function (list) { hist = list || []; renderHistory(hist); showToast('History cleared'); });
+      });
+      q('trCopy').addEventListener('click', function () {
+        if (!lastResult) return;
+        var done = function () { showToast('Translation copied'); };
+        var fail = function () { showToast('The translation could not be copied'); };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(lastResult).then(done, function () { legacyCopy(); });
+        } else { legacyCopy(); }
+        function legacyCopy() {
+          try {
+            var ta = document.createElement('textarea');
+            ta.value = lastResult;
+            ta.style.position = 'fixed'; ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            var ok = document.execCommand('copy');
+            document.body.removeChild(ta);
+            if (ok) done(); else fail();
+          } catch (err) { fail(); }
+        }
+      });
+
+      // A translation recorded elsewhere (the right-click flow) pushes a
+      // 'translate' store broadcast — refresh the History card in place.
+      onStoreSync('translate', loadHistory);
+    })();
+  `;
+  return panelShell({ title: 'Translate', active: 'apps', search: 'Search translations', body: body, script: script });
+}
+
 // Small self-contained tools bundled into Daybreak, reachable from the new
 // tab page and the Apps hub. Add an entry here (and its route in main.js's
 // protocol.handle) for anything added later — nothing else needs to change.
@@ -13311,6 +13779,13 @@ const APPS = [
     mark: '\u20ac',
     description: 'A live converter for 160+ currencies with a searchable rate table. The New Tab\u2019s Currency widget shares its pair and rates.',
     url: 'daybreak://currency'
+  },
+  {
+    id: 'translate',
+    name: 'Translate',
+    mark: 'A\u6587',
+    description: 'Translate text between 100+ languages \u2014 online, and offline for anything you translated before. Right-click a selection on any page to translate it in one click.',
+    url: 'daybreak://translate'
   },
   {
     id: 'saved',
@@ -14269,4 +14744,4 @@ function splitDividerPage(theme) {
 </html>`;
 }
 
-module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, adblockPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, appsPage, performancePage, notesPage, calendarPage, weatherPage, timePage, tasksPage, lockPage, currencyPage, savedPagesPage, splitDividerPage, errorPage, APPS };
+module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, adblockPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, appsPage, performancePage, notesPage, calendarPage, weatherPage, timePage, tasksPage, lockPage, currencyPage, translatePage, savedPagesPage, splitDividerPage, errorPage, APPS };

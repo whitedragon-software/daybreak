@@ -87,6 +87,7 @@ if (pages) {
     ['time', () => pages.timePage()],
     ['tasks', () => pages.tasksPage()],
     ['currency', () => pages.currencyPage()],
+    ['translate', () => pages.translatePage()],
     ['saved', () => pages.savedPagesPage()],
     ['lock', () => pages.lockPage()]
   ];
@@ -161,7 +162,7 @@ const internalBridge = bridgeMethods(tabPreloadSrc);
 const overlayBridge = bridgeMethods(preloadSrc);
 const pageScripts = [];
 if (pages) {
-  for (const fn of ['newTabPage', 'bookmarksPage', 'historyPage', 'settingsPage', 'downloadsPage', 'adblockPage', 'passwordsPage', 'clipboardPage', 'aboutPage', 'appsPage', 'performancePage', 'notesPage', 'calendarPage', 'weatherPage', 'timePage', 'tasksPage', 'currencyPage', 'savedPagesPage', 'lockPage']) {
+  for (const fn of ['newTabPage', 'bookmarksPage', 'historyPage', 'settingsPage', 'downloadsPage', 'adblockPage', 'passwordsPage', 'clipboardPage', 'aboutPage', 'appsPage', 'performancePage', 'notesPage', 'calendarPage', 'weatherPage', 'timePage', 'tasksPage', 'currencyPage', 'translatePage', 'savedPagesPage', 'lockPage']) {
     try { pageScripts.push([fn, pages[fn]()]); } catch (e) { /* covered in P3 */ }
   }
 }
@@ -519,16 +520,32 @@ check(curPage.includes('curSwap') && curPage.includes('curInverse'), 'currency a
 check(/data-widget="currency"/.test(pages ? pages.newTabPage() : ''), 'new tab: the Currency widget card exists');
 check(/WIDGET_IDS = \['time', 'weather', 'currency'/.test(pages ? pages.newTabPage() : ''), 'new tab: the Currency widget is registered on the board');
 check(/dbStoreSet\('currencyPrefs'/.test(pages ? pages.newTabPage() : '') && /currencyPrefs/.test(curPage), 'currency: app and widget share one pair through the store');
+// Translate: engine tiers + offline cache + app + right-click flow
+check(mainChannels.has('translate:text') && mainChannels.has('translate:prefs') && mainChannels.has('translate:prefs:set') && mainChannels.has('translate:history') && mainChannels.has('translate:history:remove') && mainChannels.has('translate:history:clear'), 'translate: all six handlers registered');
+check(/translate\.googleapis\.com\/translate_a\/single/.test(mainSrc), 'translate: Google translate_a/single is the primary source');
+check(/api\.mymemory\.translated\.net\/get/.test(mainSrc), 'translate: MyMemory is the fallback source');
+check(/rememberTranslation/.test(mainSrc) && /saveJSONDebounced\('translate\.json'/.test(mainSrc), 'translate: every success is remembered in translate.json (the offline tier)');
+check(/provider: 'history', stale: true/.test(mainSrc), 'translate: offline answers come from the persisted history, stamped stale');
+check(/TRANSLATE_TEXT_MAX = 5000/.test(mainSrc), 'translate: a 5,000-character cap guards the engine');
+check(/guessSourceLanguage/.test(mainSrc), 'translate: the MyMemory auto path has a source-language heuristic');
+check(/inFlightTranslates/.test(mainSrc), 'translate: identical in-flight requests share one promise');
+const trPage = pages ? pages.translatePage() : '';
+check(trPage.includes('translateText') && trPage.includes('translatePrefs'), 'translate app reads the shared engine + prefs');
+check(trPage.includes('trSwap') && trPage.includes('trDetect') && trPage.includes('trCount'), 'translate app: swap + detect + counter present');
+check(trPage.includes('trDefaultTo') && trPage.includes('trAutoT') && trPage.includes('trHist'), 'translate app: the Settings card (target language, type-to-translate, history) present');
+check(trPage.includes('translateHistoryRemove') && trPage.includes('translateHistoryClear'), 'translate app: history card wires remove + clear');
+check(/daybreak:\/\/translate\?text=/.test(mainSrc), 'translate: the right-click menu opens the app with the selection in the query');
+check(/Translate \\u201c/.test(mainSrc) || /label: 'Translate /.test(mainSrc), 'translate: the page menu carries the Translate action');
 // Routes + warm cache + Apps hub + menu
-for (const r of ["case 'currency':", "case 'saved':", "case 'lock':"]) {
+for (const r of ["case 'currency':", "case 'translate':", "case 'saved':", "case 'lock':"]) {
   check(mainSrc.includes(r), 'routes: ' + r.replace('case ', '').trim() + ' registered');
 }
-check(/\['currency', pages\.currencyPage\]/.test(mainSrc) && /\['saved', pages\.savedPagesPage\]/.test(mainSrc), 'routes: currency + saved join the warm internal-page cache');
+check(/\['currency', pages\.currencyPage\]/.test(mainSrc) && /\['translate', pages\.translatePage\]/.test(mainSrc) && /\['saved', pages\.savedPagesPage\]/.test(mainSrc), 'routes: currency + translate + saved join the warm internal-page cache');
 const appsHtml = pages ? pages.appsPage() : '';
-check(appsHtml.includes('daybreak://currency') && appsHtml.includes('daybreak://saved'), 'Apps hub lists Currency + Saved pages');
+check(appsHtml.includes('daybreak://currency') && appsHtml.includes('daybreak://translate') && appsHtml.includes('daybreak://saved'), 'Apps hub lists Currency + Translate + Saved pages');
 check(indexSrc.includes('menuLock') && indexSrc.includes('lockNow'), 'overlay: the main menu carries Lock Daybreak');
 // Bridges: both preloads expose the new surface
-for (const m of ['lockState', 'lockSetPassword', 'lockUnlock', 'lockNow', 'vaultState', 'vaultUnlock', 'vaultLock', 'currencyRates', 'getSavedPages', 'openSavedPage', 'updateSavedPage', 'removeSavedPage']) {
+for (const m of ['lockState', 'lockSetPassword', 'lockUnlock', 'lockNow', 'vaultState', 'vaultUnlock', 'vaultLock', 'currencyRates', 'translateText', 'translatePrefs', 'translateSetPrefs', 'translateHistory', 'translateHistoryRemove', 'translateHistoryClear', 'getSavedPages', 'openSavedPage', 'updateSavedPage', 'removeSavedPage']) {
   check(tabPreloadSrc.includes(m), 'tab-preload.js bridges ' + m);
 }
 for (const m of ['savePageOffline', 'getSavedPages', 'openSavedPage', 'updateSavedPage', 'removeSavedPage', 'lockNow', 'onLockChanged']) {
