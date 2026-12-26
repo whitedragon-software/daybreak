@@ -805,6 +805,47 @@ function newTabPage() {
       .cw-foot a { display:inline-flex; align-items:center; gap:6px; font-size:11px; color:var(--text-dim); text-decoration:none; }
       .cw-foot a svg { width:12px; height:12px; fill:none; stroke:currentColor; stroke-width:1.7; }
       .cw-foot a:hover { color:var(--accent); }
+      /* ---- translate widget (1.6.0) ----
+         A compact mirror of the Translate app, the way the Currency widget
+         mirrors the Currency app: source + target languages on one row, a
+         small input, and the answer underneath with the provider stamp.
+         The engine, the provider preference and the offline tier are all
+         the main process's shared ones — the widget is one IPC, no private
+         fetching. */
+      .tw-body { min-height:0; display:flex; flex-direction:column; }
+      .tw-msg { font-size:11.5px; color:var(--text-dim); line-height:1.6; padding:6px 0 3px; }
+      .tw-row { display:flex; align-items:center; gap:6px; }
+      .tw-row select {
+        min-width:0; flex:1; padding:6px 8px; border:1px solid var(--border); border-radius:8px;
+        background:var(--panel); color:var(--text); font-size:12px; outline:none;
+      }
+      .tw-swap {
+        width:26px; height:26px; flex-shrink:0; border-radius:50%;
+        border:1px solid var(--border); background:var(--panel); color:var(--text-dim);
+        cursor:pointer; display:flex; align-items:center; justify-content:center; padding:0;
+        transition:border-color .1s ease, color .1s ease;
+      }
+      .tw-swap:hover { border-color:var(--accent); color:var(--accent); }
+      .tw-swap svg { width:12px; height:12px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+      .tw-input {
+        margin-top:8px; width:100%; box-sizing:border-box; resize:none;
+        padding:8px 10px; border:1px solid var(--border); border-radius:8px;
+        background:var(--panel); color:var(--text); font-size:12.5px; line-height:1.5;
+        outline:none; font-family:inherit;
+      }
+      .tw-input:focus { border-color:var(--accent); }
+      .tw-input::placeholder { color:var(--text-dim); }
+      .tw-out {
+        margin-top:8px; flex:1 1 auto; min-height:30px; overflow-y:auto; overscroll-behavior:contain;
+        font-size:12.5px; line-height:1.55; color:var(--text); white-space:pre-wrap; word-break:break-word;
+      }
+      .tw-out.busy { opacity:.55; }
+      .tw-out .tw-idle { color:var(--text-dim); font-size:11.5px; }
+      .tw-sub { font-size:10px; color:var(--text-dim); margin-top:5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex-shrink:0; }
+      .tw-foot { margin-top:8px; flex-shrink:0; }
+      .tw-foot a { display:inline-flex; align-items:center; gap:6px; font-size:11px; color:var(--text-dim); text-decoration:none; }
+      .tw-foot a svg { width:12px; height:12px; fill:none; stroke:currentColor; stroke-width:1.7; }
+      .tw-foot a:hover { color:var(--accent); }
       /* ---- home background (1.6.0) ----
          The user's backdrop, chosen on this page itself: White is the plain
          theme surface (the shipped default — nothing paints), Aurora is a
@@ -1207,6 +1248,27 @@ function newTabPage() {
           </div>
           <div class="cw-foot">
             <a href="daybreak://currency">Open Currency</a>
+          </div>
+        </section>
+
+        <section class="nb-card nb-w nb-half" id="trCard" data-widget="translate" aria-label="Translate">
+          <div class="nb-cardhead" data-drag draggable="true" title="Drag to move this widget">
+            <div class="nb-cardtitle">Translate</div>
+            <div style="display:flex;gap:2px">
+              <a class="nb-iconbtn" href="daybreak://translate" title="Open the Translate app" style="text-decoration:none">
+                <svg viewBox="0 0 24 24"><path d="M4 5h7M7.5 5c0 4.2-1.6 7.4-4.5 9.5"/><path d="M5.5 9.5c1.2 2.2 3.2 3.9 5.5 5"/><path d="M12.5 20l4-10 4 10M13.8 16.5h5.4"/></svg>
+              </a>
+              <button class="nb-iconbtn nb-wsize" data-size="translate" title="Switch between half and full width">
+                <svg viewBox="0 0 24 24"><path class="nb-ws-in" d="M9.5 9.5L4 4M9.5 4v5.5H4M14.5 14.5L20 20M14.5 20v-5.5H20"/><path class="nb-ws-out" d="M10 10L4 4M4 10V4H10M14 14L20 20M20 14V20H14"/></svg>
+              </button>
+              <button class="nb-iconbtn nb-wremove" data-remove="translate" title="Remove widget">&times;</button>
+            </div>
+          </div>
+          <div class="tw-body" id="trWBody">
+            <div class="tw-msg">Loading the translator&hellip;</div>
+          </div>
+          <div class="tw-foot">
+            <a href="daybreak://translate">Open Translate</a>
           </div>
         </section>
 
@@ -2364,6 +2426,11 @@ function newTabPage() {
       });
       document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closePop(); });
       window.addEventListener('blur', closePop);
+      // Scrolling dismisses the picker the same way a click does — it is a
+      // fixed popover, and stranding it over moved content reads as a bug.
+      document.addEventListener('scroll', function () {
+        if (pop.classList.contains('open')) closePop();
+      }, true);
       // Preset picks are one settings write; Custom opens the image picker.
       pop.querySelectorAll('.nb-bg-opt[data-bg]').forEach(function (opt) {
         opt.addEventListener('click', function () {
@@ -2506,6 +2573,150 @@ function newTabPage() {
     dbStoreGet('currencyPrefs', function (v) {
       if (v && typeof v === 'object') cwPrefs = Object.assign(cwPrefs, v);
       cwLoad();
+    });
+
+    // ---- translate widget (1.6.0) ----
+    // The same shape the Currency widget has with its app: one shared main
+    // process engine (provider preference + offline history tier included),
+    // one small store pair ('translateWidgetPrefs') for the remembered
+    // language pair, no private fetching and no polling. The language
+    // pickers come from the same table the app renders from.
+    var TW_LANGS = ${JSON.stringify(LANGUAGES)};
+    var twPrefs = { from: 'auto', to: '' };
+    var twSeq = 0, twDebounce = null;
+    function twLangName(code) { return TW_LANGS[code] || code || ''; }
+    function twShown() {
+      var card = document.getElementById('trCard');
+      return card && card.style.display !== 'none';
+    }
+    function twFillSelect(sel, withAuto) {
+      var opts = withAuto ? ['<option value="auto">Detect</option>'] : [];
+      var codes = Object.keys(TW_LANGS);
+      for (var i = 0; i < codes.length; i++) {
+        opts.push('<option value="' + escapeHtml(codes[i]) + '">' + escapeHtml(twLangName(codes[i])) + '</option>');
+      }
+      sel.innerHTML = opts.join('');
+    }
+    function twSavePrefs() {
+      try { dbStoreSet('translateWidgetPrefs', twPrefs); } catch (e) { /* session-only then */ }
+    }
+    function twSetBusy(busy) {
+      var out = document.getElementById('twOut');
+      if (out) out.classList.toggle('busy', !!busy);
+    }
+    function twMetaOf(res) {
+      var bits = [];
+      if (res.detected) bits.push(twLangName(res.detected));
+      bits.push('\\u2192 ' + twLangName(res.to));
+      if (res.providerName) bits.push(res.providerName);
+      if (res.stale) bits.push('offline');
+      return bits.join(' \\u00b7 ');
+    }
+    function twTranslate() {
+      var src = document.getElementById('twSrc');
+      var out = document.getElementById('twOut');
+      var sub = document.getElementById('twSub');
+      if (!src || !out) return;
+      var text = src.value.trim();
+      if (!text) {
+        twSeq++;
+        twSetBusy(false);
+        out.innerHTML = '<div class="tw-idle">Type something to translate.</div>';
+        sub.textContent = '';
+        return;
+      }
+      var mine = ++twSeq;
+      twSetBusy(true);
+      window.internalAPI.translateText(text, twPrefs.from || 'auto', twPrefs.to || 'en').then(function (res) {
+        if (mine !== twSeq) return; // a newer request answered first
+        twSetBusy(false);
+        if (res && res.ok) {
+          // The answer is engine content: textContent only, never markup.
+          out.textContent = res.result || '';
+          sub.textContent = twMetaOf(res);
+        } else if (res && res.reason === 'offline') {
+          out.innerHTML = '<div class="tw-idle">Offline, and this text was never translated before.</div>';
+          sub.textContent = '';
+        } else {
+          out.innerHTML = '<div class="tw-idle">The translation could not be completed.</div>';
+          sub.textContent = '';
+        }
+      }).catch(function () {
+        if (mine !== twSeq) return;
+        twSetBusy(false);
+        out.innerHTML = '<div class="tw-idle">The translation could not be completed.</div>';
+        sub.textContent = '';
+      });
+    }
+    function twQueue() {
+      if (twDebounce) clearTimeout(twDebounce);
+      twDebounce = setTimeout(twTranslate, 700);
+    }
+    function twRender() {
+      var body = document.getElementById('trWBody');
+      if (!body) return;
+      body.innerHTML =
+        '<div class="tw-row">' +
+        '<select id="twFrom" aria-label="Translate from"></select>' +
+        '<button class="tw-swap" id="twSwap" title="Swap the two languages" aria-label="Swap languages">' +
+        '<svg viewBox="0 0 24 24"><path d="M7 4v13"/><polyline points="3.5 13.5 7 17 10.5 13.5"/><path d="M17 20V7"/><polyline points="13.5 10.5 17 7 20.5 10.5"/></svg>' +
+        '</button>' +
+        '<select id="twTo" aria-label="Translate into"></select></div>' +
+        '<textarea id="twSrc" class="tw-input" rows="2" placeholder="Type to translate&hellip;" spellcheck="false"></textarea>' +
+        '<div class="tw-out" id="twOut"><div class="tw-idle">Type something to translate.</div></div>' +
+        '<div class="tw-sub" id="twSub"></div>';
+      twFillSelect(document.getElementById('twFrom'), true);
+      twFillSelect(document.getElementById('twTo'), false);
+      document.getElementById('twFrom').value = twPrefs.from || 'auto';
+      document.getElementById('twTo').value = TW_LANGS[twPrefs.to] ? twPrefs.to : 'en';
+      twPrefs.from = document.getElementById('twFrom').value;
+      twPrefs.to = document.getElementById('twTo').value;
+      document.getElementById('twFrom').addEventListener('change', function () {
+        twPrefs.from = this.value; twSavePrefs(); twTranslate();
+      });
+      document.getElementById('twTo').addEventListener('change', function () {
+        twPrefs.to = this.value; twSavePrefs(); twTranslate();
+      });
+      document.getElementById('twSwap').addEventListener('click', function () {
+        var f = twPrefs.from, t = twPrefs.to;
+        twPrefs.from = t;
+        twPrefs.to = (f === 'auto') ? t : f;
+        document.getElementById('twFrom').value = twPrefs.from;
+        document.getElementById('twTo').value = twPrefs.to;
+        twSavePrefs();
+        twTranslate();
+      });
+      var src = document.getElementById('twSrc');
+      src.addEventListener('input', twQueue);
+      src.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (twDebounce) clearTimeout(twDebounce); twTranslate(); }
+      });
+      twTranslate();
+    }
+    function twLoad() {
+      if (!twShown()) return;
+      // The target language seeds from the app's own setting (the same one
+      // the right-click flow uses), then the widget's remembered pair wins.
+      window.internalAPI.translatePrefs().then(function (p) {
+        if (!twPrefs.to && p && p.to) twPrefs.to = p.to;
+        twRender();
+      }).catch(function () { twRender(); });
+    }
+    document.addEventListener('dbstore', function (e) {
+      if (e.detail && e.detail.key === 'translateWidgetPrefs' && e.detail.value && typeof e.detail.value === 'object') {
+        var next = Object.assign({}, twPrefs, e.detail.value);
+        if (next.from !== twPrefs.from || next.to !== twPrefs.to) {
+          twPrefs = next;
+          if (twShown() && document.getElementById('twFrom')) {
+            document.getElementById('twFrom').value = twPrefs.from || 'auto';
+            document.getElementById('twTo').value = TW_LANGS[twPrefs.to] ? twPrefs.to : 'en';
+          }
+        }
+      }
+    });
+    dbStoreGet('translateWidgetPrefs', function (v) {
+      if (v && typeof v === 'object') twPrefs = Object.assign(twPrefs, v);
+      twLoad();
     });
 
     onStoreSync('bookmarks', refreshTiles);
@@ -2887,8 +3098,8 @@ function newTabPage() {
     // localStorage as one ordered id list — hidden widgets keep their DOM
     // and state (display:none, never destroyed), so restoring one costs no
     // re-fetch of weather data or history and all the wiring survives.
-    var WIDGET_LABELS = { time: 'Time', weather: 'Weather', currency: 'Currency', recent: 'Recently visited', notes: 'Recent notes', tasks: 'Tasks', clip: 'Clipboard history', tiles: 'Frequently visited' };
-    var WIDGET_IDS = ['time', 'weather', 'currency', 'recent', 'notes', 'tasks', 'clip', 'tiles'];
+    var WIDGET_LABELS = { time: 'Time', weather: 'Weather', currency: 'Currency', translate: 'Translate', recent: 'Recently visited', notes: 'Recent notes', tasks: 'Tasks', clip: 'Clipboard history', tiles: 'Frequently visited' };
+    var WIDGET_IDS = ['time', 'weather', 'currency', 'translate', 'recent', 'notes', 'tasks', 'clip', 'tiles'];
     var nbGrid = document.getElementById('nbGrid');
     var nbWidgetOrder = [];
     try {
@@ -3020,6 +3231,7 @@ function newTabPage() {
             nbPlayEntrance(widgetCard(id)); // the restored card rises in once, on its own
             if (id === 'weather') { if (!wxCur()) wxDetect(false); else wxLoad(); } // a restored card never shows stale data
             if (id === 'currency') cwLoad(); // a restored card fetches the shared table immediately
+            if (id === 'translate') twLoad(); // a restored card reads the shared prefs + renders at once
             if (id === 'notes') refreshNotesWidget();
             if (id === 'clip') refreshClipWidget();
             if (id === 'time') tmwTick(); // repaint the clock the moment it returns
@@ -3054,6 +3266,13 @@ function newTabPage() {
     });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeAddMenu(); });
     window.addEventListener('blur', closeAddMenu);
+    // Scrolling dismisses the picker too. The popup is position:fixed, so a
+    // scroll used to strand it over whatever content moved underneath — the
+    // only way out was a click somewhere. Capture phase so it catches
+    // scrolling inside the widget cards' inner lists as well.
+    document.addEventListener('scroll', function () {
+      if (addMenu.style.display === 'block') closeAddMenu();
+    }, true);
     applyWidgetLayout();
     saveWidgetOrder(); // the seeded/upgrade order persists at boot, so the key always exists
 
@@ -3065,6 +3284,12 @@ function newTabPage() {
       if (menuEl.style.display === 'block' && !menuEl.contains(e.target)) closeTileMenu();
       if (recentMenu.style.display === 'block' && !recentMenu.contains(e.target)) closeRecentMenu();
     });
+    // The tile menus are fixed popovers too — scrolling dismisses them like
+    // any native context menu.
+    document.addEventListener('scroll', function () {
+      if (menuEl.style.display === 'block') closeTileMenu();
+      if (recentMenu.style.display === 'block') closeRecentMenu();
+    }, true);
     window.addEventListener('blur', function () { closeTileMenu(); closeRecentMenu(); });
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') { closeTileMenu(); closeRecentMenu(); if (editCtx) closeTileEditor(); }
@@ -13312,7 +13537,7 @@ function translatePage() {
   const body = `
     <section class="p-card" data-filtergroup>
       <div class="p-head"><h2>Translate</h2></div>
-      <div class="p-lede">Translate text between 100+ languages. It works online &mdash; and offline, anything you translated before still translates from the app&rsquo;s own history.</div>
+      <div class="p-lede">Translate text between 100+ languages. It works online with the provider you pick &mdash; and offline, anything you translated before still translates from the app&rsquo;s own history.</div>
       <div class="tr-wrap">
         <div class="tr-bar">
           <select id="trFrom" aria-label="Translate from"></select>
@@ -13369,6 +13594,99 @@ function translatePage() {
             <div class="tr-setsub">Remembered translations power the offline tier and the History card below. With it off, the app only works online.</div>
           </div>
           <label class="switch"><input type="checkbox" id="trHist" aria-label="Keep a translation history"><span class="track"></span></label>
+        </div>
+        <div class="tr-setrow">
+          <div class="tr-setmain">
+            <div class="tr-settitle">Translation provider</div>
+            <div class="tr-setsub">Who does the translating. Auto asks the built-in chain in order &mdash; Google, then MyMemory. A specific provider is asked alone: nothing is rerouted behind your back, and if it fails the offline history still answers with what it remembers.</div>
+          </div>
+          <select id="trProvider" aria-label="Translation provider"></select>
+        </div>
+        <div class="tr-provpanel pn-hide" id="trLibrePanel">
+          <div class="tr-fieldrow">
+            <div class="tr-fieldlab">Endpoint</div>
+            <input type="text" id="trLibreUrl" spellcheck="false" placeholder="https://libretranslate.com/translate">
+          </div>
+          <div class="tr-fieldrow">
+            <div class="tr-fieldlab">API key</div>
+            <input type="text" id="trLibreKey" spellcheck="false" placeholder="Needed by some public instances">
+          </div>
+          <div class="tr-fieldhint">A LibreTranslate server speaks the same shape everywhere &mdash; point the endpoint at your own instance for a fully self-hosted setup.</div>
+        </div>
+        <div class="tr-provpanel pn-hide" id="trDeeplPanel">
+          <div class="tr-fieldrow">
+            <div class="tr-fieldlab">API key</div>
+            <input type="text" id="trDeeplKey" spellcheck="false" placeholder="DeepL authentication key">
+          </div>
+          <div class="tr-fieldrow">
+            <div class="tr-fieldlab">Account</div>
+            <select id="trDeeplTier" aria-label="DeepL account type">
+              <option value="free">DeepL API Free</option>
+              <option value="pro">DeepL API Pro</option>
+            </select>
+          </div>
+          <div class="tr-fieldhint">Free keys end in &ldquo;:fx&rdquo; and are detected automatically &mdash; the account pick only matters for Pro keys.</div>
+        </div>
+      </div>
+    </section>
+    <section class="p-card" data-filtergroup>
+      <div class="p-head">
+        <h2>Your providers</h2>
+        <div class="p-actions"><button class="secondary" id="trProvToggle">Add a provider</button></div>
+      </div>
+      <div class="p-lede">Translate with any translate-shaped REST endpoint &mdash; a self-hosted engine, a company service, anything that takes a text and answers with one. Fill the URL with <code>{text}</code>, <code>{from}</code> and <code>{to}</code> placeholders, and (when the answer is JSON) the path of the translated string. Test it before saving; a saved provider shows up in the picker above.</div>
+      <div id="trCustomList"><div class="empty">No custom providers yet &mdash; the four built-ins cover most needs.</div></div>
+      <div id="trProvForm" class="tr-provform pn-hide">
+        <div class="tr-provgrid">
+          <div class="tr-fieldrow">
+            <div class="tr-fieldlab">Name</div>
+            <input type="text" id="trProvName" spellcheck="false" placeholder="My engine">
+          </div>
+          <div class="tr-fieldrow tr-fieldwide">
+            <div class="tr-fieldlab">Endpoint URL</div>
+            <input type="text" id="trProvUrl" spellcheck="false" placeholder="https://translate.example.com/api?text={text}&amp;to={to}">
+          </div>
+          <div class="tr-fieldrow">
+            <div class="tr-fieldlab">Method</div>
+            <select id="trProvMethod" aria-label="HTTP method">
+              <option value="GET">GET</option>
+              <option value="POST">POST</option>
+            </select>
+          </div>
+          <div class="tr-fieldrow tr-fieldwide pn-hide" id="trProvBodyRow">
+            <div class="tr-fieldlab">JSON body</div>
+            <textarea id="trProvBody" rows="3" spellcheck="false" placeholder="{ &quot;q&quot;: &quot;{text}&quot;, &quot;source&quot;: &quot;{from}&quot;, &quot;target&quot;: &quot;{to}&quot; }"></textarea>
+          </div>
+          <div class="tr-fieldrow">
+            <div class="tr-fieldlab">JSON path</div>
+            <input type="text" id="trProvPath" spellcheck="false" placeholder="data.translations[0].text">
+          </div>
+          <div class="tr-fieldrow">
+            <div class="tr-fieldlab">API key</div>
+            <input type="text" id="trProvKey" spellcheck="false" placeholder="Optional">
+          </div>
+          <div class="tr-fieldrow">
+            <div class="tr-fieldlab">Key in</div>
+            <select id="trProvKeyIn" aria-label="Where the API key goes">
+              <option value="none">No key</option>
+              <option value="header">Header</option>
+              <option value="query">Query parameter</option>
+            </select>
+          </div>
+          <div class="tr-fieldrow pn-hide" id="trProvKeyHeaderRow">
+            <div class="tr-fieldlab">Header name</div>
+            <input type="text" id="trProvKeyHeader" spellcheck="false" placeholder="X-API-Key">
+          </div>
+          <div class="tr-fieldrow pn-hide" id="trProvKeyParamRow">
+            <div class="tr-fieldlab">Parameter name</div>
+            <input type="text" id="trProvKeyParam" spellcheck="false" placeholder="key">
+          </div>
+        </div>
+        <div class="tr-provfoot">
+          <span class="tr-provtest" id="trProvTestOut"></span>
+          <span class="tr-flex"></span>
+          <button class="secondary" id="trProvTest">Test</button>
+          <button class="action" id="trProvSave">Save provider</button>
         </div>
       </div>
     </section>
@@ -13446,6 +13764,36 @@ function translatePage() {
         flex-shrink: 0; width: 190px; padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px;
         background: var(--bg); color: var(--text); font-size: 12.5px; outline: none;
       }
+      /* ---- provider settings (1.6.0) ----
+         The provider pick + its two built-in detail panels (LibreTranslate's
+         endpoint/key, DeepL's key/tier), and the "Your providers" card with
+         its add form. Form rows share one two-column grid; the panels and
+         the form open/close with a plain display flip (nothing to animate
+         that would cost a repaint loop). */
+      .tr-provpanel { padding: 4px 0 14px; border-bottom: 1px solid var(--border); }
+      .tr-fieldrow { display: flex; align-items: center; gap: 10px; padding: 5px 0; }
+      .tr-fieldlab { flex-shrink: 0; width: 108px; font-size: 11.5px; color: var(--text-dim); }
+      .tr-fieldrow input, .tr-fieldrow select, .tr-provgrid textarea {
+        flex: 1; min-width: 0; padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px;
+        background: var(--bg); color: var(--text); font-size: 12.5px; outline: none;
+        font-family: inherit;
+      }
+      .tr-fieldrow input:focus, .tr-fieldrow select:focus, .tr-provgrid textarea:focus { border-color: var(--accent); }
+      .tr-fieldhint { font-size: 11px; color: var(--text-dim); line-height: 1.5; padding: 6px 0 0 118px; }
+      .tr-provform { margin-top: 12px; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: color-mix(in srgb, var(--accent) 3%, var(--bg)); }
+      .tr-provgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 18px; }
+      @media (max-width: 860px) { .tr-provgrid { grid-template-columns: 1fr; } }
+      .tr-provfoot { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+      .tr-flex { flex: 1; }
+      .tr-provtest { font-size: 11.5px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .tr-provtest.ok { color: var(--ok, #22a06b); }
+      .tr-provtest.err { color: var(--danger, #c5221f); }
+      .tr-custom-row { cursor: default; }
+      .tr-custom-row .p-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .tr-provform code, .p-lede code {
+        font-size: 11.5px; background: var(--hover); border: 1px solid var(--border);
+        border-radius: 5px; padding: 1px 5px; color: var(--text);
+      }
       /* Pill toggle switch (checkbox is real and focusable, only visuals are custom) */
       .switch { position: relative; display: inline-block; width: 38px; height: 20px; flex-shrink: 0; }
       .switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
@@ -13472,7 +13820,7 @@ function translatePage() {
       var LANGUAGES = ${JSON.stringify(LANGUAGES)};
       function langName(code) { return LANGUAGES[code] || code || ''; }
       var MAX = 5000;
-      var prefs = { to: 'en', from: 'auto', autoTranslate: true, saveHistory: true };
+      var prefs = { to: 'en', from: 'auto', autoTranslate: true, saveHistory: true, provider: 'auto', providers: [], libreUrl: '', libreKey: '', deeplKey: '', deeplTier: 'free' };
       var lastResult = '';        // the pane's current content (for Copy)
       var lastDetected = '';      // the engine's last detected language
       var seq = 0;                // response token: a slower older answer never overwrites a newer one
@@ -13507,9 +13855,8 @@ function translatePage() {
         el.textContent = lastResult;
         q('trCopy').disabled = !lastResult;
         var st = q('trStatus');
-        var who = out.provider === 'mymemory' ? 'Translated with MyMemory'
-          : out.provider === 'history' ? 'Translated from history'
-          : 'Translated with Google';
+        var who = out.provider === 'history' ? 'Translated from history'
+          : 'Translated with ' + (out.providerName || out.provider || 'the engine');
         st.textContent = who + (out.stale ? ' \\u2014 offline' : '');
         if (out.detected) {
           q('trDetect').textContent = langName(out.detected) + (prefs.from === 'auto' ? ' \\u2014 detected' : '');
@@ -13623,6 +13970,92 @@ function translatePage() {
         q('trDefaultTo').value = prefs.to;
         q('trAutoT').checked = prefs.autoTranslate !== false;
         q('trHist').checked = prefs.saveHistory !== false;
+        renderProvider();
+      }
+
+      // ---- providers (1.6.0) ----
+      // The provider pick rides prefs.provider; the custom definitions ride
+      // prefs.providers. The select is rebuilt whenever the custom list
+      // changes so a freshly saved provider is immediately pickable.
+      var customProviders = [];
+      function providerLabel(id) {
+        if (id === 'auto') return 'Auto \\u2014 Google, then MyMemory';
+        if (id === 'google') return 'Google';
+        if (id === 'mymemory') return 'MyMemory';
+        if (id === 'libretranslate') return 'LibreTranslate';
+        if (id === 'deepl') return 'DeepL';
+        var def = customProviders.find(function (p) { return p.id === id; });
+        return def ? def.name + ' (custom)' : 'Auto \\u2014 Google, then MyMemory';
+      }
+      function renderProviderSelect() {
+        var sel = q('trProvider');
+        var ids = ['auto', 'google', 'mymemory', 'libretranslate', 'deepl'].concat(customProviders.map(function (p) { return p.id; }));
+        sel.innerHTML = ids.map(function (id) {
+          return '<option value="' + escapeHtml(id) + '">' + escapeHtml(providerLabel(id)) + '</option>';
+        }).join('');
+        sel.value = ids.indexOf(prefs.provider) !== -1 ? prefs.provider : 'auto';
+      }
+      function renderProvider() {
+        renderProviderSelect();
+        q('trLibrePanel').classList.toggle('pn-hide', prefs.provider !== 'libretranslate');
+        q('trDeeplPanel').classList.toggle('pn-hide', prefs.provider !== 'deepl');
+        q('trLibreUrl').value = prefs.libreUrl || '';
+        q('trLibreKey').value = prefs.libreKey || '';
+        q('trDeeplKey').value = prefs.deeplKey || '';
+        q('trDeeplTier').value = prefs.deeplTier === 'pro' ? 'pro' : 'free';
+        renderCustomList();
+      }
+      function renderCustomList() {
+        var el = q('trCustomList');
+        if (!customProviders.length) {
+          el.innerHTML = '<div class="empty">No custom providers yet \\u2014 the four built-ins cover most needs.</div>';
+          return;
+        }
+        // Provider names/URLs come from the user's own form: escaped, never
+        // parsed as markup.
+        el.innerHTML = customProviders.map(function (p) {
+          var detail = (p.method || 'GET') + ' \\u00b7 ' + String(p.url || '').replace(/\{text\}/g, '{text}\\u2026');
+          if (p.hasKey) detail += ' \\u00b7 with API key';
+          return '<div class="p-row tr-custom-row" data-filter data-pid="' + escapeHtml(p.id) + '">' +
+            '<div class="p-main" style="min-width:0">' +
+            '<div class="p-title">' + escapeHtml(p.name) + '</div>' +
+            '<div class="p-sub">' + escapeHtml(detail) + '</div></div>' +
+            '<button class="icon-btn danger-text" data-delprov="' + escapeHtml(p.id) + '">Remove</button>' +
+            '</div>';
+        }).join('');
+        el.querySelectorAll('button[data-delprov]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var id = btn.getAttribute('data-delprov');
+            var next = customProviders.filter(function (p) { return p.id !== id; });
+            window.internalAPI.translateSetPrefs({ providers: next, provider: prefs.provider === id ? 'auto' : prefs.provider }).then(function (res) {
+              if (res && res.ok) {
+                prefs = Object.assign({}, prefs, res.prefs);
+                customProviders = res.prefs.providers || [];
+                renderProvider();
+                showToast('Provider removed');
+              }
+            });
+          });
+        });
+        panelFilter();
+      }
+      function formProviderRaw() {
+        return {
+          name: q('trProvName').value.trim(),
+          url: q('trProvUrl').value.trim(),
+          method: q('trProvMethod').value,
+          body: q('trProvBody').value.trim(),
+          jsonPath: q('trProvPath').value.trim(),
+          apiKey: q('trProvKey').value.trim(),
+          keyIn: q('trProvKey').value.trim() ? q('trProvKeyIn').value : 'none',
+          keyHeader: q('trProvKeyHeader').value.trim() || 'X-API-Key',
+          keyParam: q('trProvKeyParam').value.trim() || 'key'
+        };
+      }
+      function resetProvTest() {
+        var out = q('trProvTestOut');
+        out.textContent = '';
+        out.classList.remove('ok', 'err');
       }
 
       // ---- boot ----
@@ -13631,6 +14064,7 @@ function translatePage() {
       fillSelect(q('trDefaultTo'), false);
       window.internalAPI.translatePrefs().then(function (p) {
         prefs = p || prefs;
+        customProviders = Array.isArray(prefs.providers) ? prefs.providers : [];
         renderPrefs();
         // The right-click flow lands here with ?text=… — fill the panes and
         // translate at once, against the Settings card's target language.
@@ -13686,6 +14120,93 @@ function translatePage() {
         prefs.saveHistory = q('trHist').checked;
         window.internalAPI.translateSetPrefs({ saveHistory: prefs.saveHistory });
         showToast(prefs.saveHistory ? 'Translations will be kept for offline use' : 'Translations are no longer kept');
+      });
+
+      // ---- provider wiring (1.6.0) ----
+      q('trProvider').addEventListener('change', function () {
+        var id = q('trProvider').value;
+        window.internalAPI.translateSetPrefs({ provider: id }).then(function (res) {
+          if (res && res.ok) {
+            prefs = Object.assign({}, prefs, res.prefs);
+            renderProvider();
+            if (q('trSource').value.trim()) translateNow();
+          } else {
+            showToast('That provider could not be selected');
+            renderProviderSelect();
+          }
+        });
+      });
+      ['trLibreUrl', 'trLibreKey'].forEach(function (id) {
+        q(id).addEventListener('change', function () {
+          var patch = {};
+          patch[id === 'trLibreUrl' ? 'libreUrl' : 'libreKey'] = q(id).value.trim();
+          window.internalAPI.translateSetPrefs(patch);
+        });
+      });
+      q('trDeeplKey').addEventListener('change', function () {
+        window.internalAPI.translateSetPrefs({ deeplKey: q('trDeeplKey').value.trim() });
+      });
+      q('trDeeplTier').addEventListener('change', function () {
+        window.internalAPI.translateSetPrefs({ deeplTier: q('trDeeplTier').value });
+      });
+
+      // The "Your providers" form: visibility follows the toggle; body /
+      // key-field visibility follows the method + key-in picks.
+      q('trProvToggle').addEventListener('click', function () {
+        var form = q('trProvForm');
+        var show = form.classList.contains('pn-hide');
+        form.classList.toggle('pn-hide', !show);
+        q('trProvToggle').textContent = show ? 'Close the form' : 'Add a provider';
+        if (show) { resetProvTest(); q('trProvName').focus(); }
+      });
+      q('trProvMethod').addEventListener('change', function () {
+        q('trProvBodyRow').classList.toggle('pn-hide', q('trProvMethod').value !== 'POST');
+      });
+      q('trProvKeyIn').addEventListener('change', function () {
+        var mode = q('trProvKeyIn').value;
+        q('trProvKeyHeaderRow').classList.toggle('pn-hide', mode !== 'header');
+        q('trProvKeyParamRow').classList.toggle('pn-hide', mode !== 'query');
+      });
+      q('trProvTest').addEventListener('click', function () {
+        var out = q('trProvTestOut');
+        out.classList.remove('ok', 'err');
+        out.textContent = 'Testing\\u2026';
+        window.internalAPI.translateProvidersTest(formProviderRaw()).then(function (res) {
+          out.classList.remove('ok', 'err');
+          if (res && res.ok) {
+            out.classList.add('ok');
+            out.textContent = 'Works \\u2014 \\u201c' + String(res.result || '').slice(0, 60) + (String(res.result || '').length > 60 ? '\\u2026' : '') + '\\u201d (' + (res.ms || 0) + ' ms, into ' + langName(res.to) + ')';
+          } else {
+            out.classList.add('err');
+            out.textContent = (res && res.error) || 'The test failed';
+          }
+        }).catch(function () {
+          out.classList.add('err');
+          out.textContent = 'The test failed';
+        });
+      });
+      q('trProvSave').addEventListener('click', function () {
+        var raw = formProviderRaw();
+        if (customProviders.length >= 8) { showToast('Eight custom providers is the limit'); return; }
+        window.internalAPI.translateSetPrefs({ providers: customProviders.concat([raw]) }).then(function (res) {
+          if (res && res.ok) {
+            prefs = Object.assign({}, prefs, res.prefs);
+            customProviders = res.prefs.providers || [];
+            renderProvider();
+            q('trProvForm').classList.add('pn-hide');
+            q('trProvToggle').textContent = 'Add a provider';
+            ['trProvName', 'trProvUrl', 'trProvBody', 'trProvPath', 'trProvKey'].forEach(function (id) { q(id).value = ''; });
+            q('trProvMethod').value = 'GET';
+            q('trProvKeyIn').value = 'none';
+            q('trProvBodyRow').classList.add('pn-hide');
+            q('trProvKeyHeaderRow').classList.add('pn-hide');
+            q('trProvKeyParamRow').classList.add('pn-hide');
+            resetProvTest();
+            showToast('Provider saved \\u2014 pick it in the Settings card');
+          } else {
+            showToast('The provider is incomplete \\u2014 a name, an http(s) URL with {text} and (for POST) a body are required');
+          }
+        });
       });
       q('trClearHist').addEventListener('click', function () {
         if (hist.length && !window.confirm('Clear the whole translation history? Offline translations of these texts stop working.')) return;

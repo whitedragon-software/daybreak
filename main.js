@@ -1947,19 +1947,19 @@ function buildPageContextMenu(st, wc, params, id) {
   }
 
   // Translate selection (1.6.0): any selected text on any page — in prose
-  // or inside an editable field — gets one menu item that opens the
-  // Translate app with the selection already filled in and translated. The
-  // target language is the app's own setting (translate.json prefs, the
-  // Settings card on daybreak://translate), so the flow needs no further
-  // input from the menu. The selection rides the URL's query string the
-  // same way the error page carries its failure data; it is clipped well
-  // below the engine's 5,000-character cap so the URL stays sane even for
-  // a select-all right-click.
+  // or inside an editable field — gets one menu item. Since the 1.6.0
+  // feedback round it answers IN PLACE: a small floating card appears right
+  // at the selection (it scrolls with the page, because it is positioned in
+  // document coordinates), shows the translation through the app's own
+  // engine — provider preference, offline tier and all — and carries a
+  // button that hands the selection to the full Translate app when the
+  // user wants the complete view. The page itself is never navigated for
+  // the translation; opening the app is always the user's click.
   if (hasSelection) {
     const tShort = selection.length > 40 ? selection.slice(0, 40) + '\u2026' : selection;
     template.push({
       label: 'Translate \u201c' + tShort + '\u201d',
-      click: () => createTab(st, 'daybreak://translate?text=' + encodeURIComponent(selection.slice(0, 2000)))
+      click: () => showTranslatePopup(st, id, wc, params)
     });
   }
 
@@ -2017,6 +2017,265 @@ function buildPageContextMenu(st, wc, params, id) {
   );
 
   return Menu.buildFromTemplate(template);
+}
+
+// ---------------- the right-click translate popup ----------------
+//
+// "Translate" on a selection answers where the user is: a small card
+// floats right at the selection, inside the PAGE ITSELF (DOM injected via
+// executeJavaScript — no extra BrowserWindow, nothing to fight focus with),
+// positioned in DOCUMENT coordinates so scrolling the page carries the
+// card along with the text it translated, exactly as requested.
+//
+// The card lives entirely in the page: the main process injects a
+// self-contained skeleton (all styling through element.style properties —
+// a page's CSP never sees an inline stylesheet to block), runs the same
+// engine the Translate app uses (provider preference + offline history
+// tier included), and delivers the answer back into the card through a
+// one-function bridge. Buttons: Copy (in-page), Open in Translate (hands
+// the selection to the full app), and the usual outside-click / Escape /
+// × dismissal. Navigating the page destroys the card with it — nothing
+// lingers anywhere.
+//
+// The injection returns a promise that settles on 'open' (show the full
+// app) or 'close'; a rejected promise (navigation mid-flight, crashed
+// renderer) is just a card that never appeared — swallowed.
+function translateDefaultTarget() {
+  return normalizeLangCode(translateStore.prefs.to) || 'en';
+}
+
+function showTranslatePopup(st, id, wc, params) {
+  if (!wc || wc.isDestroyed()) return;
+  const selection = String((params && params.selectionText) || '').trim().slice(0, TRANSLATE_TEXT_MAX);
+  if (!selection) return;
+  const fallbackX = Math.max(0, Math.round(params.x || 0));
+  const fallbackY = Math.max(0, Math.round(params.y || 0));
+
+  const skeleton = `(function () {
+    try {
+      var OLD = document.getElementById('__dbTranslatePop');
+      if (OLD && OLD.parentNode) OLD.parentNode.removeChild(OLD);
+      var dark = false;
+      try { dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches; } catch (e) {}
+      var C = dark
+        ? { bg: '#20242e', ink: '#e9edf5', dim: '#9aa5bd', line: 'rgba(255,255,255,.14)', soft: 'rgba(255,255,255,.06)', accent: '#8ab4f8', shadow: '0 14px 44px rgba(0,0,0,.55)' }
+        : { bg: '#ffffff', ink: '#1b2233', dim: '#5d6679', line: 'rgba(15,23,42,.14)', soft: 'rgba(15,23,42,.05)', accent: '#1a73e8', shadow: '0 14px 44px rgba(15,23,42,.24)' };
+
+      // Anchor: the selection's own box when the main frame holds it, the
+      // right-click point otherwise (a selection inside a sub-frame still
+      // gets a card, anchored to the cursor + the page's scroll offsets so
+      // it lands in document coordinates like everything else).
+      var sx = window.scrollX || 0, sy = window.scrollY || 0;
+      var anchor = { x: ${fallbackX} + sx, y: ${fallbackY} + sy, bottom: ${fallbackY} + sy, width: 0 };
+      try {
+        var sel = window.getSelection();
+        if (sel && sel.rangeCount && String(sel.toString()).trim()) {
+          var r = sel.getRangeAt(0).getBoundingClientRect();
+          if (r && (r.width || r.height)) {
+            anchor = { x: r.left + window.scrollX, y: r.top + window.scrollY, bottom: r.bottom + window.scrollY, width: r.width };
+          }
+        }
+      } catch (e) {}
+      var vw = Math.max(320, (window.innerWidth || 1024));
+      var W = Math.min(340, vw - 24);
+      var left = Math.round(Math.min(Math.max(sx + 8, anchor.x), sx + vw - W - 8));
+      var top = Math.round(anchor.bottom + 10);
+      if (top > sy + (window.innerHeight || 800) - 120) top = Math.round(Math.max(sy + 8, anchor.y - 10 - 190));
+
+      var pop = document.createElement('div');
+      pop.id = '__dbTranslatePop';
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-label', 'Translation');
+      var s = pop.style;
+      s.position = 'absolute'; s.zIndex = '2147483647'; s.left = left + 'px'; s.top = top + 'px';
+      s.width = W + 'px'; s.maxWidth = '92vw'; s.boxSizing = 'border-box';
+      s.background = C.bg; s.color = C.ink; s.border = '1px solid ' + C.line;
+      s.borderRadius = '12px'; s.boxShadow = C.shadow;
+      s.font = '13px/1.5 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+      s.padding = '10px 12px 11px'; s.opacity = '0'; s.transform = 'translateY(5px) scale(.97)';
+      s.transition = 'opacity .16s ease, transform .16s ease';
+      s.pointerEvents = 'auto';
+
+      var head = document.createElement('div');
+      head.style.cssText = 'display:flex;align-items:center;gap:7px;margin:0 0 7px';
+      var mark = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      mark.setAttribute('viewBox', '0 0 24 24'); mark.setAttribute('width', '15'); mark.setAttribute('height', '15');
+      mark.style.flexShrink = '0';
+      mark.innerHTML = '<path d="M4 5h7M7.5 5c0 4.2-1.6 7.4-4.5 9.5" fill="none" stroke="' + C.dim + '" stroke-width="1.7" stroke-linecap="round"/><path d="M5.5 9.5c1.2 2.2 3.2 3.9 5.5 5" fill="none" stroke="' + C.dim + '" stroke-width="1.7" stroke-linecap="round"/><path d="M12.5 20l4-10 4 10M13.8 16.5h5.4" fill="none" stroke="' + C.accent + '" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>';
+      var title = document.createElement('div');
+      title.textContent = 'Translate';
+      title.style.cssText = 'font-size:12px;font-weight:600;letter-spacing:.02em;flex:1 1 auto;min-width:0';
+      var x = document.createElement('button');
+      x.setAttribute('aria-label', 'Close');
+      x.textContent = '\\u00d7';
+      x.style.cssText = 'border:none;background:' + C.soft + ';color:' + C.dim + ';font-size:14px;line-height:1;width:22px;height:22px;border-radius:6px;cursor:pointer;flex-shrink:0;padding:0';
+      head.appendChild(mark); head.appendChild(title); head.appendChild(x);
+      pop.appendChild(head);
+
+      var body = document.createElement('div');
+      body.id = '__dbTranslateBody';
+      body.style.cssText = 'max-height:220px;overflow-y:auto;overscroll-behavior:contain;font-size:13.5px;line-height:1.55;white-space:pre-wrap;word-break:break-word;color:' + C.ink;
+      body.textContent = 'Translating\\u2026';
+      body.style.color = C.dim;
+      pop.appendChild(body);
+
+      var meta = document.createElement('div');
+      meta.id = '__dbTranslateMeta';
+      meta.style.cssText = 'margin-top:6px;font-size:11px;color:' + C.dim + ';min-height:15px';
+      pop.appendChild(meta);
+
+      var foot = document.createElement('div');
+      foot.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:9px';
+      var copy = document.createElement('button');
+      copy.textContent = 'Copy';
+      copy.disabled = true;
+      copy.style.cssText = 'border:1px solid ' + C.line + ';background:transparent;color:' + C.dim + ';font-size:12px;padding:5px 11px;border-radius:8px;cursor:pointer';
+      var spacer = document.createElement('div');
+      spacer.style.cssText = 'flex:1';
+      var openBtn = document.createElement('button');
+      openBtn.textContent = 'Open in Translate';
+      openBtn.style.cssText = 'border:none;background:' + C.accent + ';color:#fff;font-size:12px;font-weight:600;padding:6px 12px;border-radius:8px;cursor:pointer';
+      foot.appendChild(copy); foot.appendChild(spacer); foot.appendChild(openBtn);
+      pop.appendChild(foot);
+
+      document.body.appendChild(pop);
+      requestAnimationFrame(function () {
+        pop.style.opacity = '1';
+        pop.style.transform = 'none';
+      });
+
+      var done = false, state = { text: '', result: '' };
+      var settle = function (action) {
+        if (done) return;
+        done = true;
+        document.removeEventListener('mousedown', outside, true);
+        document.removeEventListener('keydown', esc, true);
+        window.removeEventListener('resize', close);
+        try { pop.style.opacity = '0'; pop.style.transform = 'translateY(4px)'; } catch (e) {}
+        setTimeout(function () { try { if (pop.parentNode) pop.parentNode.removeChild(pop); } catch (e) {} }, 160);
+        setTimeout(function () { resolve({ action: action }); }, 30);
+      };
+      var resolve;
+      var outside = function (e) { if (!pop.contains(e.target)) settle('close'); };
+      var esc = function (e) { if (e.key === 'Escape') settle('close'); };
+      var close = function () { settle('close'); };
+      x.addEventListener('click', function () { settle('close'); });
+      openBtn.addEventListener('click', function () { settle('open'); });
+      copy.addEventListener('click', function () {
+        var text = state.result || '';
+        if (!text) return;
+        var ok = function () { copy.textContent = 'Copied'; setTimeout(function () { copy.textContent = 'Copy'; }, 1200); };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(ok, function () { legacy(); });
+        } else { legacy(); }
+        function legacy() {
+          try {
+            var ta = document.createElement('textarea');
+            ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+            document.body.appendChild(ta); ta.select();
+            if (document.execCommand('copy')) ok();
+            document.body.removeChild(ta);
+          } catch (err) {}
+        }
+      });
+      document.addEventListener('mousedown', outside, true);
+      document.addEventListener('keydown', esc, true);
+      window.addEventListener('resize', close);
+
+      window.__dbTranslateDeliver = function (payload) {
+        try {
+          if (!document.getElementById('__dbTranslatePop')) return false;
+          state.text = payload && payload.text || '';
+          state.result = payload && payload.result || '';
+          body.textContent = state.result || (payload && payload.error) || 'No translation';
+          body.style.color = payload && payload.ok ? C.ink : C.dim;
+          meta.textContent = (payload && payload.meta) || '';
+          copy.disabled = !(payload && payload.ok && state.result);
+          return true;
+        } catch (e) { return false; }
+      };
+      // The card returns "shown" at once (so the main process can start the
+      // translation while it is still on screen) and the user's decision —
+      // 'open' the full app or 'close' — rides this promise, which the main
+      // process watches only AFTER the answer has been delivered.
+      window.__dbTranslateAction = new Promise(function (res) { resolve = res; });
+      return { shown: true };
+    } catch (e) {
+      try { var BAD = document.getElementById('__dbTranslatePop'); if (BAD && BAD.parentNode) BAD.parentNode.removeChild(BAD); } catch (err) {}
+      return { shown: false };
+    }
+  })()`;
+
+  (async () => {
+    let shown = false;
+    try {
+      const r = await wc.executeJavaScript(skeleton, false);
+      shown = !!(r && r.shown);
+    } catch (e) {
+      shown = false; // injection lost a navigation race / renderer gone
+    }
+    if (!shown) {
+      // The card never appeared: answer the menu click with the full app
+      // instead of nothing.
+      createTab(st, 'daybreak://translate?text=' + encodeURIComponent(selection));
+      return;
+    }
+    // Translate through the shared engine while the card is showing.
+    let out;
+    try {
+      out = await runTranslate(selection, translateStore.prefs.from || 'auto', translateDefaultTarget());
+    } catch (e) {
+      out = { ok: false, reason: 'offline' };
+    }
+    if (wc.isDestroyed()) return;
+    const meta = out.ok
+      ? [
+          out.detected ? langNameOf(out.detected) : '',
+          '\u2192', langNameOf(out.to),
+          '\u00b7', out.providerName || '',
+          out.stale ? '\u00b7 offline' : ''
+        ].filter(Boolean).join(' ')
+      : 'Offline \u2014 and this text was never translated before';
+    const payload = {
+      ok: !!out.ok,
+      text: selection,
+      result: out.ok ? out.result : '',
+      error: out.ok ? '' : 'Offline \u2014 and this text was never translated before, so there is nothing saved to show. Anything you translate while online stays available offline from then on.',
+      meta
+    };
+    try {
+      await wc.executeJavaScript('window.__dbTranslateDeliver(' + JSON.stringify(payload) + ') === true', false);
+    } catch (e) { /* the card is gone (closed / navigated) — nothing to fill */ }
+    // Then — and only then — watch for what the user does with the card.
+    wc.executeJavaScript('window.__dbTranslateAction', false).then((r) => {
+      if (r && r.action === 'open') {
+        createTab(st, 'daybreak://translate?text=' + encodeURIComponent(selection));
+      }
+    }).catch(() => { /* the page went away; the card died with it */ });
+  })();
+}
+
+// Language names for the popup's meta line — a compact copy of the page's
+// LANGUAGES table for the codes the engine actually answers with. A code
+// outside the table falls back to the code itself, never to a blank.
+const TRANSLATE_POPUP_LANGS = {
+  af: 'Afrikaans', am: 'Amharic', ar: 'Arabic', az: 'Azerbaijani', be: 'Belarusian',
+  bg: 'Bulgarian', bn: 'Bengali', bs: 'Bosnian', ca: 'Catalan', cs: 'Czech', cy: 'Welsh',
+  da: 'Danish', de: 'German', el: 'Greek', en: 'English', es: 'Spanish', et: 'Estonian',
+  eu: 'Basque', fa: 'Persian', fi: 'Finnish', fil: 'Filipino', fr: 'French', gl: 'Galician',
+  gu: 'Gujarati', he: 'Hebrew', hi: 'Hindi', hr: 'Croatian', hu: 'Hungarian', hy: 'Armenian',
+  id: 'Indonesian', is: 'Icelandic', it: 'Italian', ja: 'Japanese', ka: 'Georgian',
+  kk: 'Kazakh', km: 'Khmer', kn: 'Kannada', ko: 'Korean', lo: 'Lao', lt: 'Lithuanian',
+  lv: 'Latvian', mk: 'Macedonian', ml: 'Malayalam', mn: 'Mongolian', mr: 'Marathi',
+  ms: 'Malay', my: 'Myanmar (Burmese)', ne: 'Nepali', nl: 'Dutch', no: 'Norwegian',
+  pa: 'Punjabi', pl: 'Polish', pt: 'Portuguese', ro: 'Romanian', ru: 'Russian',
+  si: 'Sinhala', sk: 'Slovak', sl: 'Slovenian', so: 'Somali', sq: 'Albanian',
+  sr: 'Serbian', sv: 'Swedish', sw: 'Swahili', ta: 'Tamil', te: 'Telugu', th: 'Thai',
+  tr: 'Turkish', uk: 'Ukrainian', ur: 'Urdu', uz: 'Uzbek', vi: 'Vietnamese',
+  'zh-CN': 'Chinese (Simplified)', 'zh-TW': 'Chinese (Traditional)'
+};
+function langNameOf(code) {
+  return TRANSLATE_POPUP_LANGS[code] || code || '';
 }
 
 let lastViewSource = { url: '', html: '' };
@@ -11143,24 +11402,38 @@ ipcMain.handle('currency:rates', async (_e, force) => {
 //
 // The Translate app's engine lives in the main process, shaped like the
 // currency section above: the page never touches the network itself, it
-// asks one IPC and gets one answer. Three tiers, tried in order:
+// asks one IPC and gets one answer. Providers + three tiers:
 //
-//   1. Online — Google's free "translate_a/single" endpoint (client=gtx, the
-//      same one Chrome's own word context-menu uses): no key, no quota,
-//      100+ languages, and the only one of the two sources that accepts
-//      sl=auto and names the detected language back. 
-//   2. Online fallback — MyMemory (api.mymemory.translated.net): no key
-//      either, but it needs an EXPLICIT source pair and caps a request at
-//      500 characters, so it only takes over for shorter texts. When the
-//      caller asked for auto-detect a tiny script/word heuristic (below)
-//      names the source first — it only has to be right often enough to
-//      beat having no fallback at all.
-//   3. Offline — the history cache. Every successful translation is
-//      remembered in translate.json; when both sources fail (no internet),
-//      an exact match for the same text + target language answers from
-//      there, stamped stale:true. That is the honest way the app "works
-//      offline": anything you translated before still translates, while a
-//      never-seen text reports ok:false instead of pretending.
+//   The app speaks to TRANSLATION PROVIDERS, not to one hardcoded service.
+//   Four are built in — Google's free endpoint, MyMemory, LibreTranslate
+//   and DeepL (the last two bring their own settings: endpoint / API key) —
+//   and the Settings card lets the user add more of their own: any
+//   translate-shaped REST endpoint configured with a URL template, an
+//   optional key and the JSON path of the answer. The preference
+//   prefs.provider decides who is asked:
+//
+//   • 'auto' (the default) — the built-in chain, tried in order:
+//       1. Google's free "translate_a/single" endpoint (client=gtx, the
+//          same one mainstream browsers' word context-menus use): no key,
+//          no quota, 100+ languages, and the only one of the two that
+//          accepts sl=auto and names the detected language back.
+//       2. MyMemory (api.mymemory.translated.net): no key either, but it
+//          needs an EXPLICIT source pair and caps a request at 500
+//          characters, so it only takes over for shorter texts. When the
+//          caller asked for auto-detect a tiny script/word heuristic
+//          (below) names the source first — it only has to be right often
+//          enough to beat having no fallback at all.
+//   • any explicit provider (built-in or the user's own) — that provider
+//     ALONE is asked. No silent rerouting: whoever picks LibreTranslate
+//     (or a self-hosted endpoint) does not want their text quietly sent to
+//     Google when their pick fails.
+//   • Offline — the history cache, always the last tier for every path.
+//     Every successful translation is remembered in translate.json; when
+//     the provider side fails (no internet, dead endpoint), an exact match
+//     for the same text + target language answers from there, stamped
+//     stale:true. That is the honest way the app "works offline": anything
+//     you translated before still translates, while a never-seen text
+//     reports ok:false instead of pretending.
 //
 // Preferences (the app's Settings card) ride in the same file:
 //   prefs.to          the automatic target language ("translate into"),
@@ -11169,6 +11442,12 @@ ipcMain.handle('currency:rates', async (_e, force) => {
 //   prefs.from        the remembered source pick ('auto' by default)
 //   prefs.autoTranslate  translate as you type (page-side debounce)
 //   prefs.saveHistory keep recordings for the offline tier + History card
+//   prefs.provider    who translates: 'auto' (the built-in chain) or one
+//                     explicit provider id (built-in or custom:<id>)
+//   prefs.providers   the user's own provider definitions (validated on
+//                     every write, never trusted raw)
+//   prefs.libreUrl / prefs.libreKey   LibreTranslate's endpoint + key
+//   prefs.deeplKey / prefs.deeplTier  DeepL's key + free/pro endpoint
 //
 // Identical in-flight requests share one promise (the debounce + the
 // Translate button can fire within milliseconds of each other), and the
@@ -11224,6 +11503,194 @@ function guessSourceLanguage(text) {
     if (n > bestN) { bestN = n; best = code; }
   }
   return best;
+}
+
+// ---- providers ------------------------------------------------------------
+// The four built-ins below + the user's own definitions. A provider's
+// answer is always the same shape: { result, detected } — detected is best
+// effort (null when the provider does not name a source language).
+const TRANSLATE_PROVIDER_IDS = ['auto', 'google', 'mymemory', 'libretranslate', 'deepl'];
+const TRANSLATE_PROVIDER_NAMES = {
+  auto: 'Auto (Google, then MyMemory)',
+  google: 'Google',
+  mymemory: 'MyMemory',
+  libretranslate: 'LibreTranslate',
+  deepl: 'DeepL'
+};
+const TRANSLATE_CUSTOM_MAX = 8; // a sane ceiling on the user's own providers
+
+// The provider name for an engine answer, resolved against the custom
+// list at answer time — the page renders whatever this returns as-is.
+function translateProviderName(id) {
+  if (TRANSLATE_PROVIDER_NAMES[id]) return TRANSLATE_PROVIDER_NAMES[id];
+  const custom = String(id || '');
+  if (custom.startsWith('custom:')) {
+    const def = (translateStore.prefs.providers || []).find((p) => p && p.id === custom);
+    if (def && def.name) return def.name;
+    return 'Custom provider';
+  }
+  return 'Unknown provider';
+}
+
+// Validation + normalization of one user-defined provider. Returns a clean
+// definition or null — the URL template, the JSON path and the key field
+// all come from a settings form, so nothing here is trusted until it
+// parses. The URL template carries {text} {from} {to} placeholders
+// (URL-encoded at call time) and must be an http(s) endpoint.
+function sanitizeCustomProvider(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const name = String(raw.name || '').trim().slice(0, 40);
+  const url = String(raw.url || '').trim().slice(0, 2000);
+  if (!name || !url) return null;
+  if (!/^https?:\/\//i.test(url)) return null;
+  if (!/\{text\}/.test(url)) return null; // the text must reach the endpoint somehow
+  const method = String(raw.method || 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET';
+  const body = method === 'POST' ? String(raw.body || '').trim().slice(0, 4000) : '';
+  if (method === 'POST' && !body) return null; // a POST with no body template is a misconfiguration
+  const jsonPath = String(raw.jsonPath || '').trim().slice(0, 200);
+  const apiKey = String(raw.apiKey || '').trim().slice(0, 500);
+  const keyIn = ['none', 'header', 'query'].includes(raw.keyIn) ? raw.keyIn : (apiKey ? 'header' : 'none');
+  const keyHeader = String(raw.keyHeader || 'X-API-Key').trim().slice(0, 100) || 'X-API-Key';
+  const keyParam = String(raw.keyParam || 'key').trim().slice(0, 100) || 'key';
+  return {
+    id: /^custom:[a-z0-9]{6,16}$/.test(String(raw.id || '')) ? raw.id
+      : 'custom:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+    name, url, method, body: body || '',
+    jsonPath: jsonPath || '',
+    apiKey: apiKey || '', keyIn, keyHeader, keyParam
+  };
+}
+
+// Follows a JSON path like "data.translations[0].text" into an object.
+// Returns undefined when the path does not resolve — the caller treats
+// that as a failed answer, never as an empty translation.
+function pickJsonPath(obj, path) {
+  const parts = String(path || '')
+    .replace(/\[(\d+)\]/g, '.$1')
+    .split('.')
+    .filter(Boolean);
+  let cur = obj;
+  for (const part of parts) {
+    if (cur == null || typeof cur !== 'object') return undefined;
+    cur = cur[part];
+  }
+  return cur;
+}
+
+async function translateViaLibreTranslate(text, from, to) {
+  const base = String(translateStore.prefs.libreUrl || '').trim() || 'https://libretranslate.com/translate';
+  if (!/^https?:\/\//i.test(base)) throw new Error('bad endpoint');
+  const key = String(translateStore.prefs.libreKey || '').trim();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    const res = await net.fetch(base, {
+      method: 'POST',
+      signal: ctrl.signal,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(Object.assign(
+        { q: text, source: from || 'auto', target: to, format: 'text' },
+        key ? { api_key: key } : {}
+      ))
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const d = await res.json();
+    const result = d && typeof d.translatedText === 'string' ? d.translatedText : '';
+    if (!result) throw new Error('empty');
+    const detRaw = d && d.detectedLanguage && (d.detectedLanguage.language || d.detectedLanguage.confidence);
+    return { result, detected: normalizeLangCode(detRaw) || from };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function translateViaDeepl(text, from, to) {
+  const key = String(translateStore.prefs.deeplKey || '').trim();
+  if (!key) throw new Error('no key');
+  // DeepL free keys end in ":fx" and live on api-free; pro keys on api.
+  const host = translateStore.prefs.deeplTier === 'pro' || !key.endsWith(':fx')
+    ? 'api.deepl.com' : 'api-free.deepl.com';
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    const res = await net.fetch('https://' + host + '/v2/translate', {
+      method: 'POST',
+      signal: ctrl.signal,
+      headers: {
+        'Authorization': 'DeepL-Auth-Key ' + key,
+        'content-type': 'application/json'
+      },
+      body: JSON.stringify(Object.assign(
+        { text: [text], target_lang: String(to).split('-')[0].toUpperCase() },
+        (from && from !== 'auto') ? { source_lang: String(from).split('-')[0].toUpperCase() } : {}
+      ))
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const d = await res.json();
+    const t = d && Array.isArray(d.translations) && d.translations[0];
+    const result = t && typeof t.text === 'string' ? t.text : '';
+    if (!result) throw new Error('empty');
+    return { result, detected: normalizeLangCode(t.detected_source_language) || from };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// The user's own provider: template out the URL (and body), attach the key
+// where the definition asked for it, then read the answer either through
+// the configured JSON path or as plain text. Everything is filled through
+// encodeURIComponent, so arbitrary text cannot break out of a parameter.
+async function translateViaCustom(def, text, from, to) {
+  const vars = { text: encodeURIComponent(text), from: encodeURIComponent(from || 'auto'), to: encodeURIComponent(to) };
+  let url = def.url.replace(/\{text\}/g, vars.text).replace(/\{from\}/g, vars.from).replace(/\{to\}/g, vars.to);
+  if (def.apiKey && def.keyIn === 'query') {
+    url += (url.includes('?') ? '&' : '?') + encodeURIComponent(def.keyParam) + '=' + encodeURIComponent(def.apiKey);
+  }
+  const opts = { method: def.method, signal: undefined };
+  const ctrl = new AbortController();
+  opts.signal = ctrl.signal;
+  const timer = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    if (def.method === 'POST') {
+      const body = def.body
+        .replace(/\{text\}/g, text)          // JSON bodies get the RAW text (they quote it themselves)
+        .replace(/\{from\}/g, from || 'auto')
+        .replace(/\{to\}/g, to);
+      opts.headers = { 'content-type': 'application/json' };
+      if (def.apiKey && def.keyIn === 'header') opts.headers[def.keyHeader] = def.apiKey;
+      opts.body = body;
+    } else if (def.apiKey && def.keyIn === 'header') {
+      opts.headers = { [def.keyHeader]: def.apiKey };
+    }
+    const res = await net.fetch(url, opts);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const raw = await res.text();
+    let result;
+    if (def.jsonPath) {
+      let parsed;
+      try { parsed = JSON.parse(raw); } catch (e) { throw new Error('not JSON'); }
+      const picked = pickJsonPath(parsed, def.jsonPath);
+      if (typeof picked !== 'string' || !picked) throw new Error('empty at path');
+      result = picked;
+    } else {
+      // No path configured: accept a JSON body only if it carries the text
+      // under one of the common shapes, else take the plain response.
+      try {
+        const parsed = JSON.parse(raw);
+        const common = ['translatedText', 'translation', 'result', 'text', 'data.translation', 'data.translatedText', 'translations[0].text', 'translations[0].translatedText'];
+        for (const p of common) {
+          const picked = pickJsonPath(parsed, p);
+          if (typeof picked === 'string' && picked) { result = picked; break; }
+        }
+      } catch (e) { /* plain text body */ }
+      if (!result) result = raw;
+    }
+    result = String(result).trim();
+    if (!result) throw new Error('empty');
+    return { result, detected: null };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function translateViaGoogle(text, from, to) {
@@ -11291,6 +11758,66 @@ function rememberTranslation(text, result, from, detected, to) {
 }
 
 const inFlightTranslates = new Map();
+
+// The one engine every caller shares — the app's IPC, the New Tab widget,
+// the right-click popup. Provider preference decides who is asked online;
+// the history cache is always the final offline tier.
+async function runTranslate(text, from, to) {
+  const pref = String(translateStore.prefs.provider || 'auto');
+  const customs = Array.isArray(translateStore.prefs.providers) ? translateStore.prefs.providers : [];
+
+  const viaProvider = async (id) => {
+    if (id === 'google') {
+      const r = await translateViaGoogle(text, from, to);
+      return { ...r, provider: 'google' };
+    }
+    if (id === 'mymemory') {
+      const r = await translateViaMyMemory(text, from, to);
+      return { ...r, provider: 'mymemory' };
+    }
+    if (id === 'libretranslate') {
+      const r = await translateViaLibreTranslate(text, from, to);
+      return { ...r, provider: 'libretranslate' };
+    }
+    if (id === 'deepl') {
+      const r = await translateViaDeepl(text, from, to);
+      return { ...r, provider: 'deepl' };
+    }
+    if (id && id.startsWith('custom:')) {
+      const def = customs.find((p) => p && p.id === id);
+      if (!def) throw new Error('provider gone');
+      const r = await translateViaCustom(def, text, from, to);
+      return { ...r, provider: id };
+    }
+    throw new Error('unknown provider');
+  };
+
+  // 'auto' (or anything unrecognizable) runs the built-in chain; an
+  // explicit pick runs that provider ALONE — no silent rerouting.
+  const chain = (pref === 'auto' || (!TRANSLATE_PROVIDER_IDS.includes(pref) && !pref.startsWith('custom:')))
+    ? ['google', 'mymemory']
+    : [pref];
+
+  for (const id of chain) {
+    try {
+      const r = await viaProvider(id);
+      rememberTranslation(text, r.result, from, r.detected, to);
+      return {
+        ok: true, text, result: r.result, from, detected: r.detected, to,
+        provider: r.provider, providerName: translateProviderName(r.provider), stale: false
+      };
+    } catch (e) { /* next tier */ }
+  }
+  // Offline tier — an exact previous translation of the same text into the
+  // same language answers from the persisted history.
+  const key = normalizeTranslateKey(text) + ' > ' + to;
+  const hit = translateStore.history.find((it) => it.key === key);
+  if (hit) {
+    return { ok: true, text, result: hit.result, from: hit.from, detected: hit.detected || hit.from, to, provider: 'history', providerName: 'History (offline)', stale: true };
+  }
+  return { ok: false, reason: 'offline', text, from, to };
+}
+
 ipcMain.handle('translate:text', async (_e, payload) => {
   const text = payload && typeof payload.text === 'string' ? payload.text.trim().slice(0, TRANSLATE_TEXT_MAX) : '';
   const to = normalizeLangCode(payload && payload.to);
@@ -11303,28 +11830,7 @@ ipcMain.handle('translate:text', async (_e, payload) => {
   // within milliseconds — one network round, one answer for all callers.
   const flightKey = normalizeTranslateKey(text).slice(0, 500) + '|' + from + '|' + to;
   if (inFlightTranslates.has(flightKey)) return inFlightTranslates.get(flightKey);
-  const job = (async () => {
-    // Tier 1: Google (auto-detect, long texts, the detected language name).
-    try {
-      const r = await translateViaGoogle(text, from, to);
-      rememberTranslation(text, r.result, from, r.detected, to);
-      return { ok: true, text, result: r.result, from, detected: r.detected, to, provider: 'google', stale: false };
-    } catch (e) { /* fall through */ }
-    // Tier 2: MyMemory (explicit-pair fallback for short texts).
-    try {
-      const r = await translateViaMyMemory(text, from, to);
-      rememberTranslation(text, r.result, from, r.detected, to);
-      return { ok: true, text, result: r.result, from, detected: r.detected, to, provider: 'mymemory', stale: false };
-    } catch (e) { /* fall through to the offline cache */ }
-    // Tier 3: offline — an exact previous translation of the same text
-    // into the same language answers from the persisted history.
-    const key = normalizeTranslateKey(text) + ' > ' + to;
-    const hit = translateStore.history.find((it) => it.key === key);
-    if (hit) {
-      return { ok: true, text, result: hit.result, from: hit.from, detected: hit.detected || hit.from, to, provider: 'history', stale: true };
-    }
-    return { ok: false, reason: 'offline', text, from, to };
-  })();
+  const job = runTranslate(text, from, to);
   inFlightTranslates.set(flightKey, job);
   try {
     const out = await job;
@@ -11334,14 +11840,30 @@ ipcMain.handle('translate:text', async (_e, payload) => {
   }
 });
 
-ipcMain.handle('translate:prefs', () => {
+// One read-shaped view of the prefs, shared by the read + set handlers.
+function translatePrefsView() {
+  const providers = (Array.isArray(translateStore.prefs.providers) ? translateStore.prefs.providers : [])
+    .map((p) => ({
+      id: p.id, name: p.name, url: p.url, method: p.method, body: p.body,
+      jsonPath: p.jsonPath, keyIn: p.keyIn, keyHeader: p.keyHeader, keyParam: p.keyParam,
+      hasKey: !!p.apiKey
+    }));
   return {
     to: normalizeLangCode(translateStore.prefs.to) || 'en',
     from: normalizeLangCode(translateStore.prefs.from) || 'auto',
     autoTranslate: translateStore.prefs.autoTranslate !== false,
-    saveHistory: translateStore.prefs.saveHistory !== false
+    saveHistory: translateStore.prefs.saveHistory !== false,
+    provider: TRANSLATE_PROVIDER_IDS.includes(translateStore.prefs.provider) || String(translateStore.prefs.provider || '').startsWith('custom:')
+      ? translateStore.prefs.provider : 'auto',
+    providers,
+    libreUrl: String(translateStore.prefs.libreUrl || ''),
+    libreKey: String(translateStore.prefs.libreKey || ''),
+    deeplKey: String(translateStore.prefs.deeplKey || ''),
+    deeplTier: translateStore.prefs.deeplTier === 'pro' ? 'pro' : 'free'
   };
-});
+}
+
+ipcMain.handle('translate:prefs', () => translatePrefsView());
 
 ipcMain.handle('translate:prefs:set', (_e, patch) => {
   if (!patch || typeof patch !== 'object') return { ok: false };
@@ -11361,14 +11883,59 @@ ipcMain.handle('translate:prefs:set', (_e, patch) => {
   }
   if (patch.autoTranslate !== undefined) next.autoTranslate = !!patch.autoTranslate;
   if (patch.saveHistory !== undefined) next.saveHistory = !!patch.saveHistory;
+  // The provider pick must be a known id — a built-in or one of the user's
+  // own current definitions. Anything else snaps back to 'auto'.
+  if (patch.provider !== undefined) {
+    const id = String(patch.provider);
+    if (TRANSLATE_PROVIDER_IDS.includes(id)) next.provider = id;
+    else if (id.startsWith('custom:') && (translateStore.prefs.providers || []).some((p) => p && p.id === id)) next.provider = id;
+    else return { ok: false, reason: 'bad-provider' };
+  }
+  if (patch.libreUrl !== undefined) {
+    const u = String(patch.libreUrl || '').trim().slice(0, 2000);
+    if (u && !/^https?:\/\//i.test(u)) return { ok: false, reason: 'bad-url' };
+    next.libreUrl = u;
+  }
+  if (patch.libreKey !== undefined) next.libreKey = String(patch.libreKey || '').trim().slice(0, 500);
+  if (patch.deeplKey !== undefined) next.deeplKey = String(patch.deeplKey || '').trim().slice(0, 500);
+  if (patch.deeplTier !== undefined) next.deeplTier = patch.deeplTier === 'pro' ? 'pro' : 'free';
+  // The user's provider list: every entry is re-sanitized; entries that
+  // fail validation are dropped rather than stored half-broken. A removal
+  // rides the same field — the page sends the list minus the removed row.
+  if (patch.providers !== undefined) {
+    if (!Array.isArray(patch.providers)) return { ok: false, reason: 'bad-providers' };
+    // Every entry is re-sanitized; entries that fail validation are dropped
+    // rather than stored half-broken. A removal rides the same field — the
+    // page sends the list minus the removed row; surviving ids are kept so
+    // an in-use pick does not silently dangle.
+    next.providers = patch.providers.slice(0, TRANSLATE_CUSTOM_MAX).map(sanitizeCustomProvider).filter(Boolean);
+  }
   Object.assign(translateStore.prefs, next);
+  // A removed provider that was the active pick falls back to auto.
+  const cur = String(translateStore.prefs.provider || 'auto');
+  if (cur.startsWith('custom:') && !(translateStore.prefs.providers || []).some((p) => p && p.id === cur)) {
+    translateStore.prefs.provider = 'auto';
+  }
   saveJSONDebounced('translate.json', () => translateStore);
-  return { ok: true, prefs: {
-    to: normalizeLangCode(translateStore.prefs.to) || 'en',
-    from: normalizeLangCode(translateStore.prefs.from) || 'auto',
-    autoTranslate: translateStore.prefs.autoTranslate !== false,
-    saveHistory: translateStore.prefs.saveHistory !== false
-  } };
+  return { ok: true, prefs: translatePrefsView() };
+});
+
+// Test a provider definition WITHOUT saving it: the settings form's
+// "Test" button sends the raw form fields, the engine runs one real
+// translation through them and reports the outcome + timing.
+ipcMain.handle('translate:providers:test', async (_e, raw) => {
+  const def = sanitizeCustomProvider(Object.assign({}, raw, {
+    id: 'test:' + Date.now().toString(36)
+  }));
+  if (!def) return { ok: false, error: 'The provider definition is incomplete — a name, an http(s) URL with {text} and (for POST) a body template are required.' };
+  const target = normalizeLangCode(translateStore.prefs.to) || 'en';
+  const started = Date.now();
+  try {
+    const r = await translateViaCustom(def, 'Hello, how are you today?', 'auto', target);
+    return { ok: true, ms: Date.now() - started, result: r.result, to: target };
+  } catch (e) {
+    return { ok: false, ms: Date.now() - started, error: 'The test request failed (' + String(e && e.message ? e.message : 'network error') + '). Check the URL, the JSON path and the key.' };
+  }
 });
 
 ipcMain.handle('translate:history', () => translateStore.history);

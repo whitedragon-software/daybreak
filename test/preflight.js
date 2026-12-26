@@ -482,7 +482,7 @@ check(/page-title-updated[\s\S]{0,900}daybreak:\\\/\\\/\(newtab\|home\)[\s\S]{0,
 check(/parkHit[\s\S]{0,900}getTitle\(\)[\s\S]{0,300}getFavicon\(\)/.test(mainSrc), 'main: a park-hit tab adopts the parked document\'s title + favicon');
 check(/nb-card\.nb-half \.nb-wsize \.nb-ws-in \{ display:none; \}/.test(pagesSrc) && /nb-card\.nb-full \.nb-wsize \.nb-ws-out \{ display:none; \}/.test(pagesSrc), 'widgets: a HALF card shows the expand icon, a FULL card the shrink icon');
 check(/nb-ws-out" d="M10 10L4 4M4 10V4H10M14 14L20 20M20 14V20H14"/.test(pagesSrc), 'widgets: the outward (expand) arrows point to the corners');
-check((pages ? pages.newTabPage() : '').match(/class="nb-ws-in"/g).length === 8 && (pages ? pages.newTabPage() : '').match(/class="nb-ws-out"/g).length === 8, 'widgets: all eight size-toggle buttons carry both icon states');
+check((pages ? pages.newTabPage() : '').match(/class="nb-ws-in"/g).length === 9 && (pages ? pages.newTabPage() : '').match(/class="nb-ws-out"/g).length === 9, 'widgets: all nine size-toggle buttons carry both icon states');
 check(/function tabAudibleCached\(tab\)/.test(mainSrc) && /if \(tabAudibleCached\(tab\)\) return false;/.test(mainSrc), 'perf: the 15s sweep reads cached audibility instead of a per-tab native call');
 check(/async function captureParkPreview[\s\S]{0,500}isMinimized\(\)\) return;/.test(mainSrc), 'perf: the park thumbnail capture is skipped while the window is minimized');
 check(/function lockPage\(opts\)/.test(pagesSrc), 'lock page: the generator takes the resolved backdrop');
@@ -525,7 +525,7 @@ check(mainChannels.has('translate:text') && mainChannels.has('translate:prefs') 
 check(/translate\.googleapis\.com\/translate_a\/single/.test(mainSrc), 'translate: Google translate_a/single is the primary source');
 check(/api\.mymemory\.translated\.net\/get/.test(mainSrc), 'translate: MyMemory is the fallback source');
 check(/rememberTranslation/.test(mainSrc) && /saveJSONDebounced\('translate\.json'/.test(mainSrc), 'translate: every success is remembered in translate.json (the offline tier)');
-check(/provider: 'history', stale: true/.test(mainSrc), 'translate: offline answers come from the persisted history, stamped stale');
+check(/provider: 'history', providerName: 'History \(offline\)', stale: true/.test(mainSrc), 'translate: offline answers come from the persisted history, stamped stale');
 check(/TRANSLATE_TEXT_MAX = 5000/.test(mainSrc), 'translate: a 5,000-character cap guards the engine');
 check(/guessSourceLanguage/.test(mainSrc), 'translate: the MyMemory auto path has a source-language heuristic');
 check(/inFlightTranslates/.test(mainSrc), 'translate: identical in-flight requests share one promise');
@@ -536,6 +536,36 @@ check(trPage.includes('trDefaultTo') && trPage.includes('trAutoT') && trPage.inc
 check(trPage.includes('translateHistoryRemove') && trPage.includes('translateHistoryClear'), 'translate app: history card wires remove + clear');
 check(/daybreak:\/\/translate\?text=/.test(mainSrc), 'translate: the right-click menu opens the app with the selection in the query');
 check(/Translate \\u201c/.test(mainSrc) || /label: 'Translate /.test(mainSrc), 'translate: the page menu carries the Translate action');
+// The provider system (1.6.0, feedback round)
+check(/TRANSLATE_PROVIDER_IDS = \['auto', 'google', 'mymemory', 'libretranslate', 'deepl'\]/.test(mainSrc), 'translate: four built-in providers + auto are registered');
+check(/async function runTranslate\(/.test(mainSrc) && /translateViaLibreTranslate\(/.test(mainSrc) && /translateViaDeepl\(/.test(mainSrc), 'translate: the engine routes through runTranslate with LibreTranslate + DeepL paths');
+check(/function sanitizeCustomProvider\(/.test(mainSrc) && /function translateViaCustom\(/.test(mainSrc) && /function pickJsonPath\(/.test(mainSrc), 'translate: user-defined providers are sanitized, templated and JSON-pathed');
+check(mainChannels.has('translate:providers:test'), 'translate: the provider test channel is registered');
+check(/prefs\.provider \|\| 'auto'/.test(mainSrc) || /translateStore\.prefs\.provider/.test(mainSrc), 'translate: the provider preference steers the engine');
+check(/no silent rerouting/.test(mainSrc), 'translate: an explicit provider is asked alone (no silent rerouting)');
+check(/function translatePrefsView\(\)/.test(mainSrc), 'translate: one shared prefs view feeds the read + set handlers');
+check(trPage.includes('trProvider') && trPage.includes('trLibrePanel') && trPage.includes('trDeeplPanel'), 'translate app: the provider picker + its detail panels present');
+check(trPage.includes('trProvForm') && trPage.includes('trProvTest') && trPage.includes('trProvSave') && trPage.includes('trCustomList'), 'translate app: the Your providers form (test + save + list) present');
+check(trPage.includes('providerName'), 'translate app: results carry the provider name');
+check(tabPreloadSrc.includes('translateProvidersTest'), 'tab-preload.js bridges translateProvidersTest');
+// The right-click popup card (1.6.0, feedback round)
+check(/function showTranslatePopup\(/.test(mainSrc), 'translate popup: the in-page card renderer exists');
+check(/__dbTranslatePop/.test(mainSrc) && /__dbTranslateDeliver/.test(mainSrc) && /__dbTranslateAction/.test(mainSrc), 'translate popup: the skeleton + deliver/action bridges are wired');
+check(/click: \(\) => showTranslatePopup\(st, id, wc, params\)/.test(mainSrc), 'translate popup: the context-menu item answers with the card, not a new tab');
+check(/window\.scrollX/.test(mainSrc) && /position = 'absolute'/.test(mainSrc), 'translate popup: the card sits in document coordinates (moves with the page)');
+check(/Open in Translate/.test(mainSrc), 'translate popup: the card hands off to the full app');
+check(/daybreak:\/\/translate\?text=' \+ encodeURIComponent\(selection\)/.test(mainSrc), 'translate popup: the handoff carries the selection');
+// The New Tab Translate widget (1.6.0, feedback round)
+const nbHtml = pages ? pages.newTabPage() : '';
+check(nbHtml.includes('data-widget="translate"') && nbHtml.includes('id="trCard"'), 'widgets: the Translate widget card is on the board');
+check(nbHtml.includes("WIDGET_IDS = ['time', 'weather', 'currency', 'translate'"), 'widgets: Translate joined the widget registry');
+check(nbHtml.includes('translateWidgetPrefs') && nbHtml.includes('function twLoad()'), 'widgets: the Translate widget persists its pair and loads through twLoad');
+check(nbHtml.includes("if (id === 'translate') twLoad()"), 'widgets: restoring the Translate widget from the Add menu re-loads it');
+// Popup dismissal on scroll (1.6.0, feedback round)
+check(nbHtml.includes("addEventListener('scroll'") && /addEventListener\('scroll',[\s\S]{0,120}closeAddMenu\(\)/.test(nbHtml), 'widgets: the Add-widget popup dismisses on scroll');
+check(/addEventListener\('scroll',[\s\S]{0,160}closePop\(\)/.test(nbHtml), 'widgets: the background picker dismisses on scroll');
+// Translate in the three-dot menu (1.6.0, feedback round)
+check(indexSrc.includes('id="menuTranslate"') && indexSrc.includes("menuTranslate').addEventListener"), 'menu: Translate sits in the three-dot dropdown and opens the app');
 // Routes + warm cache + Apps hub + menu
 for (const r of ["case 'currency':", "case 'translate':", "case 'saved':", "case 'lock':"]) {
   check(mainSrc.includes(r), 'routes: ' + r.replace('case ', '').trim() + ' registered');

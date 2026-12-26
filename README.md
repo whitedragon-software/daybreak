@@ -52,7 +52,7 @@ about) served from a genuine registered `daybreak://` protocol, and private
   process. Since 1.6.0 it also carries the lock/vault actions (state,
   set/remove password, unlock, lock-now), the shared currency rates
   table and the saved-pages (offline) actions
-- `pages.js` — HTML generators for the internal pages and apps: new tab (the Vivaldi-style widget board — Time, Weather, Currency, Recently visited, Recent notes, Tasks, Clipboard history and Frequently visited widgets, plus the page's own background picker: White, Aurora, Black or a custom uploaded picture), bookmarks, history, downloads,
+- `pages.js` — HTML generators for the internal pages and apps: new tab (the Vivaldi-style widget board — Time, Weather, Currency, Translate, Recently visited, Recent notes, Tasks, Clipboard history and Frequently visited widgets, plus the page's own background picker: White, Aurora, Black or a custom uploaded picture), bookmarks, history, downloads,
   ad blocker, passwords (with its vault-lock gate), clipboard history, settings, about, apps, notes,
   calendar, weather, time, tasks, currency, saved pages, the app-lock cover, performance, view source, error pages
 - `index.html` — the overlay UI itself: tab strip (with tab groups),
@@ -236,7 +236,7 @@ bookmark list on the right, like a desktop bookmark manager:
   bookmarked site renaming itself — re-renders the rail and the list
   without a manual reload.
 
-### New Tab widgets: Time, Weather, Currency, Recently visited, Recent notes, Tasks, Clipboard history
+### New Tab widgets: Time, Weather, Currency, Translate, Recently visited, Recent notes, Tasks, Clipboard history
 
 Under the search bar, the New Tab page carries a dashboard of widget
 cards (arranged by the user — see the widget board section below). The
@@ -305,6 +305,17 @@ list". Rows **drag to reorder**; the manual order and removals persist in
 the page again brings it back (which is the point of the widget). The
 list refreshes itself through the same store auto-sync the tiles use.
 
+**Translate.** The board's ninth card and the Translate app's mirror:
+Detect/from/to language pickers with a swap button, a small input, and
+the answer underneath with a `detected → target · provider · offline`
+stamp. It runs on the SAME main-process engine as the app — provider
+preference, offline history tier and all — so typing translates after
+the app's own debounce and Enter translates at once, with no private
+fetching and no polling. The language pair persists through the shared
+page store (`translateWidgetPrefs`); the target language seeds from the
+app's "Translate into" setting on first load, and the header and footer
+links open the full app.
+
 **Recent notes.** The Notes app's document list, newest first (up to six
 documents, title + how long ago it was edited). Clicking a row deep-links
 into the app — `daybreak://notes?doc=<id>` opens exactly that document —
@@ -337,9 +348,10 @@ app until "Clear completed".
 
 The New Tab page is a widget board in the Vivaldi shape: the search bar on
 top, and below it a grid of widget cards — **Time**, **Weather**,
-**Recently visited**, **Recent notes**, **Tasks**, **Clipboard history**
-and **Frequently visited** (see the section above and below) — that the
-user arranges. Every card is a first-class widget:
+**Currency**, **Translate**, **Recently visited**, **Recent notes**,
+**Tasks**, **Clipboard history** and **Frequently visited** (see the
+section above and below) — that the user arranges. Every card is a
+first-class widget:
 
 - **Drag to rearrange** — grab a card's header (the dotted handle in front
   of the title) and the whole card reorders live among the others; the
@@ -853,25 +865,47 @@ removable like every other widget.
 The Translate app (`daybreak://translate`, also in the Apps hub) turns
 text between 100+ languages over an engine that lives in the main
 process — the page calls one IPC and renders the answer, exactly the
-shape the Currency app uses for its rates. Online, the free Google
-translate endpoint answers first (auto-detect included, no key, no
-quota) with MyMemory as the fallback for short texts; every success is
-remembered in `translate.json`, and that memory is the offline tier:
-when the connection is gone, anything translated before still
-translates, stamped "from history — offline", while a never-seen text
-renders an honest offline state instead of pretending. The two-pane
-page carries a Detect-language source picker, a swap button, a 5,000
-character counter, type-to-translate (a short pause after typing, or
-Ctrl+Enter, or the Translate button) and a Copy action; the Settings
-card holds **"Translate into"** — the automatic target language, which
-is the same one the right-click flow uses — plus the type-to-translate
-and history switches; and the History card lists everything translated,
-newest first, with Use / Remove per row, Clear all, live auto-sync and
-one entry per text+target so re-translating refreshes instead of
-duplicating. Selecting text anywhere and right-clicking adds
-**"Translate …"** to the page menu: the app opens in a new tab with the
-selection already filled in and translated against the Settings card's
-target language.
+shape the Currency app uses for its rates. Online, the engine asks the
+PROVIDER the Settings card picks. **Auto** (the default) runs the
+built-in chain — the free Google translate endpoint (auto-detect
+included, no key, no quota) with MyMemory as the fallback for short
+texts — and **LibreTranslate** (with endpoint + API key fields, so a
+self-hosted instance works) and **DeepL** (key + Free/Pro pick; free
+`:fx` keys are detected automatically) are one pick away. The **Your
+providers** card below takes any translate-shaped REST endpoint: a URL
+template with `{text}` / `{from}` / `{to}` placeholders, GET or POST
+with a JSON body template, the JSON path of the answer (common shapes
+are detected when it is left empty), and an API key delivered in a
+header (name configurable) or the query string. Definitions are
+validated on both sides of the IPC, up to eight persist in
+`translate.json`, and a **Test** button runs one real request before
+anything is saved. The honesty rules: an explicitly chosen provider is
+asked ALONE — nothing is rerouted to another service behind your back —
+and every success is remembered in `translate.json`, which is the
+offline tier: when the connection is gone, anything translated before
+still translates, stamped "from history — offline", while a never-seen
+text renders an honest offline state instead of pretending. Results
+everywhere (app, widget, right-click card) carry the provider's name.
+
+The two-pane page carries a Detect-language source picker, a swap
+button, a 5,000 character counter, type-to-translate (a short pause
+after typing, or Ctrl+Enter, or the Translate button) and a Copy
+action; the Settings card holds **"Translate into"** — the automatic
+target language, which is the same one the right-click flow and the
+home widget use — plus the type-to-translate and history switches; and
+the History card lists everything translated, newest first, with Use /
+Remove per row, Clear all, live auto-sync and one entry per text+target
+so re-translating refreshes instead of duplicating. Selecting text
+anywhere and right-clicking adds **"Translate …"** to the page menu —
+since the 1.6.0 feedback round it answers IN PLACE: a small floating
+card appears right at the selection, positioned in document coordinates
+so it moves with the page as you scroll, shows "Translating…" until the
+same shared engine answers, then renders the translation with its
+language pair and provider stamp. **Copy** works in the card and
+**"Open in Translate"** hands the selection to the full app; outside-
+click, Escape, the × and a resize dismiss it. The app is also one click
+away in the three-dot menu (right under Apps), and the New Tab's
+Translate widget brings the same engine onto the home board.
 
 ### Settings
 

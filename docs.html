@@ -3,750 +3,821 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Daybreak — Documentation</title>
-<meta name="description" content="Daybreak 1.6.0 — a fast, local-first desktop browser by WhiteDragon Software. Complete documentation: features, downloads engine, Memory Saver, locks, apps, shortcuts and more.">
+<title>Daybreak — the calm, fast, local-first browser</title>
+<meta name="description" content="Daybreak 1.6.0 by WhiteDragon Software. A product tour of the desktop browser: a segmented download engine, a Memory Saver that never reloads a revisited page, translation with your own providers, twelve built-in apps and everything local-first.">
 <style>
   :root {
-    --bg: #f6f7fb; --surface: #ffffff; --surface2: #f0f2f8;
-    --text: #1b2233; --dim: #5d6679; --faint: #8b93a5;
-    --accent: #1a73e8; --accent-soft: rgba(26, 115, 232, .10);
-    --teal: #0b9d8f; --amber: #d98f2b; --danger: #c53220;
-    --border: #e2e6ef; --shadow: 0 10px 30px rgba(27, 34, 51, .08);
-    --glow1: rgba(232, 161, 60, .16); --glow2: rgba(26, 115, 232, .14); --glow3: rgba(11, 157, 143, .10);
+    --bg: #f6f4ef; --surface: #ffffff; --surface2: #efece5;
+    --ink: #1a1710; --dim: #6d675c; --faint: #9a9385;
+    --line: #e5e1d8; --line2: #d8d3c7;
+    --amber: #d97e2b; --amber-deep: #b35f16; --amber-soft: rgba(217, 126, 43, .11);
+    --blue: #2b6fd9; --teal: #0b9d8f; --green: #1f9d61; --red: #c43d2e;
+    --shadow: 0 20px 50px rgba(26, 23, 16, .10);
+    --shadow-soft: 0 8px 26px rgba(26, 23, 16, .08);
   }
   html[data-theme="dark"] {
-    --bg: #0c0f16; --surface: #131824; --surface2: #1a2130;
-    --text: #e8ebf3; --dim: #9aa3b8; --faint: #6b7488;
-    --accent: #8ab4f8; --accent-soft: rgba(138, 180, 248, .12);
-    --teal: #4fd8c8; --amber: #f0b454; --danger: #ff8d7e;
-    --border: #232c3e; --shadow: 0 10px 30px rgba(0, 0, 0, .45);
-    --glow1: rgba(240, 180, 84, .10); --glow2: rgba(138, 180, 248, .12); --glow3: rgba(79, 216, 200, .08);
+    --bg: #14120e; --surface: #1d1a15; --surface2: #262219;
+    --ink: #efeae0; --dim: #a39c8f; --faint: #6e675b;
+    --line: #2c2820; --line2: #3a352a;
+    --amber: #eda14b; --amber-deep: #f0b454; --amber-soft: rgba(237, 161, 75, .13);
+    --blue: #6ea8f0; --teal: #4fd8c8; --green: #57c98d; --red: #ff8d7e;
+    --shadow: 0 20px 50px rgba(0, 0, 0, .5);
+    --shadow-soft: 0 8px 26px rgba(0, 0, 0, .35);
   }
   * { box-sizing: border-box; }
   html { scroll-behavior: smooth; }
   body {
-    margin: 0; background: var(--bg); color: var(--text);
-    font: 16px/1.65 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-    -webkit-font-smoothing: antialiased;
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 16.5px/1.65 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
   }
-  a { color: var(--accent); text-decoration: none; }
-  a:hover { text-decoration: underline; }
-  ::selection { background: var(--accent-soft); }
+  ::selection { background: var(--amber-soft); }
+  a { color: inherit; text-decoration: none; }
+  code, kbd { font-family: "SF Mono", ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; }
+  .code {
+    display: inline-block; font-size: 12.5px; padding: 2px 8px; border-radius: 6px;
+    background: var(--surface2); border: 1px solid var(--line); color: var(--ink); white-space: nowrap;
+  }
+  kbd {
+    display: inline-block; min-width: 24px; text-align: center; font-size: 11.5px; padding: 3px 7px;
+    border: 1px solid var(--line2); border-bottom-width: 2px; border-radius: 6px;
+    background: var(--surface); margin: 0 1px;
+  }
 
-  /* ---------- header ---------- */
-  header.top {
-    position: sticky; top: 0; z-index: 50;
-    background: color-mix(in srgb, var(--bg) 82%, transparent);
+  /* ---------- nav ---------- */
+  .nav {
+    position: sticky; top: 0; z-index: 60;
+    background: color-mix(in srgb, var(--bg) 84%, transparent);
     backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--line);
   }
-  .top-in { max-width: 1120px; margin: 0 auto; padding: 0 20px; height: 58px; display: flex; align-items: center; gap: 18px; }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -.01em; color: var(--text); font-size: 16.5px; }
-  a.brand:hover { text-decoration: none; }
-  .mark { width: 17px; height: 17px; border-radius: 50%; border: 3px solid var(--accent); border-bottom-color: transparent; transform: rotate(-45deg); flex-shrink: 0; }
-  nav.links { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; flex: 1; }
-  nav.links::-webkit-scrollbar { display: none; }
-  nav.links a {
-    color: var(--dim); font-size: 13.5px; padding: 6px 11px; border-radius: 8px; white-space: nowrap;
+  .nav-in { max-width: 1160px; margin: 0 auto; padding: 0 24px; height: 62px; display: flex; align-items: center; gap: 22px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 750; font-size: 16px; letter-spacing: -.01em; }
+  .ring { width: 18px; height: 18px; border-radius: 50%; border: 3px solid var(--amber); border-bottom-color: transparent; transform: rotate(-45deg); flex-shrink: 0; }
+  .nav-links { display: flex; gap: 2px; flex: 1; overflow-x: auto; scrollbar-width: none; }
+  .nav-links::-webkit-scrollbar { display: none; }
+  .nav-links a {
+    font-size: 13.5px; color: var(--dim); padding: 7px 12px; border-radius: 9px; white-space: nowrap;
     transition: color .15s ease, background-color .15s ease;
   }
-  nav.links a:hover { color: var(--text); background: var(--surface2); text-decoration: none; }
-  nav.links a.active { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+  .nav-links a:hover { color: var(--ink); background: var(--surface2); }
+  .nav-links a.on { color: var(--amber-deep); background: var(--amber-soft); font-weight: 650; }
+  .ver-chip {
+    font-size: 12px; font-weight: 700; color: var(--amber-deep); white-space: nowrap;
+    border: 1px solid color-mix(in srgb, var(--amber) 40%, var(--line));
+    background: var(--amber-soft); border-radius: 999px; padding: 4px 12px;
+  }
   .theme-btn {
-    border: 1px solid var(--border); background: var(--surface); color: var(--dim);
-    width: 34px; height: 34px; border-radius: 10px; cursor: pointer; flex-shrink: 0;
+    width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--surface); color: var(--dim); cursor: pointer; flex-shrink: 0;
     display: inline-flex; align-items: center; justify-content: center;
     transition: color .15s ease, border-color .15s ease, transform .15s ease;
   }
-  .theme-btn:hover { color: var(--text); transform: translateY(-1px); }
+  .theme-btn:hover { color: var(--ink); border-color: var(--amber); transform: translateY(-1px); }
   .theme-btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-  html[data-theme="light"] .moon { display: block; } html[data-theme="light"] .sun { display: none; }
-  html[data-theme="dark"] .moon { display: none; } html[data-theme="dark"] .sun { display: block; }
+  html[data-theme="light"] .sun-i { display: none; }
+  html[data-theme="dark"] .moon-i { display: none; }
 
   /* ---------- hero ---------- */
-  .hero { position: relative; overflow: hidden; border-bottom: 1px solid var(--border); }
+  .hero { position: relative; overflow: clip; border-bottom: 1px solid var(--line); }
   .hero::before {
-    content: ""; position: absolute; inset: -40% -20% auto; height: 130%; pointer-events: none;
+    content: ""; position: absolute; inset: -30% -10% auto; height: 120%; pointer-events: none;
     background:
-      radial-gradient(560px 340px at 16% 20%, var(--glow1), transparent 65%),
-      radial-gradient(640px 380px at 82% 12%, var(--glow2), transparent 65%),
-      radial-gradient(520px 320px at 55% 90%, var(--glow3), transparent 60%);
+      radial-gradient(700px 420px at 14% 24%, rgba(217, 126, 43, .14), transparent 62%),
+      radial-gradient(640px 400px at 86% 10%, rgba(43, 111, 217, .10), transparent 64%),
+      radial-gradient(560px 360px at 55% 96%, rgba(11, 157, 143, .09), transparent 60%);
   }
-  .hero-in { position: relative; max-width: 1120px; margin: 0 auto; padding: 84px 20px 66px; }
-  .chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 22px; }
-  .chip {
-    font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--dim);
-    border: 1px solid var(--border); background: var(--surface);
-    padding: 5px 12px; border-radius: 999px; display: inline-flex; align-items: center; gap: 6px;
+  .hero-in {
+    position: relative; max-width: 1160px; margin: 0 auto; padding: 88px 24px 80px;
+    display: grid; grid-template-columns: 1.05fr .95fr; gap: 56px; align-items: center;
   }
-  .chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--teal); }
-  .chip.version { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); background: var(--accent-soft); }
-  h1.big { margin: 0 0 16px; font-size: clamp(34px, 5.4vw, 56px); line-height: 1.08; letter-spacing: -.03em; font-weight: 800; max-width: 760px; }
-  h1.big em { font-style: normal; color: var(--accent); }
-  .hero p.lede { margin: 0 0 30px; max-width: 640px; color: var(--dim); font-size: 18px; line-height: 1.6; }
-  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  @media (max-width: 980px) { .hero-in { grid-template-columns: 1fr; gap: 44px; padding-top: 64px; } }
+  .eyebrow {
+    display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 700;
+    letter-spacing: .1em; text-transform: uppercase; color: var(--amber-deep); margin: 0 0 20px;
+  }
+  .eyebrow::before { content: ""; width: 22px; height: 2px; background: var(--amber); border-radius: 2px; }
+  h1 {
+    margin: 0 0 20px; font-size: clamp(36px, 4.7vw, 56px); line-height: 1.08;
+    letter-spacing: -.028em; font-weight: 800;
+  }
+  h1 em { font-style: normal; color: transparent; background: linear-gradient(100deg, var(--amber) 10%, var(--amber-deep) 55%, var(--blue) 110%); -webkit-background-clip: text; background-clip: text; }
+  .hero .lede { margin: 0 0 30px; font-size: 19px; line-height: 1.6; color: var(--dim); max-width: 540px; }
+  .cta-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
   .btn {
-    display: inline-flex; align-items: center; gap: 8px; padding: 11px 22px; border-radius: 12px;
-    font-size: 15px; font-weight: 600; cursor: pointer; border: 1px solid transparent;
-    transition: transform .16s ease, box-shadow .16s ease, background-color .16s ease;
+    display: inline-flex; align-items: center; gap: 9px; padding: 13px 24px; border-radius: 13px;
+    font-size: 15px; font-weight: 700; cursor: pointer; border: 1px solid transparent;
+    transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease, color .16s ease;
   }
-  .btn:hover { text-decoration: none; transform: translateY(-2px); }
-  .btn.primary { background: var(--accent); color: #fff; box-shadow: 0 8px 22px var(--accent-soft); }
-  html[data-theme="dark"] .btn.primary { color: #0d1117; }
-  .btn.ghost { background: var(--surface); color: var(--text); border-color: var(--border); }
-  .btn.ghost:hover { border-color: var(--accent); color: var(--accent); }
+  .btn:hover { transform: translateY(-2px); }
+  .btn.primary { background: linear-gradient(135deg, var(--amber), var(--amber-deep)); color: #fff; box-shadow: 0 10px 26px rgba(217, 126, 43, .35); }
+  html[data-theme="dark"] .btn.primary { color: #171410; }
+  .btn.ghost { background: var(--surface); color: var(--ink); border-color: var(--line2); box-shadow: var(--shadow-soft); }
+  .btn.ghost:hover { border-color: var(--amber); color: var(--amber-deep); }
+  .btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .hero-note { margin-top: 22px; font-size: 13px; color: var(--faint); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .hero-note b { color: var(--dim); font-weight: 600; }
 
-  /* ---------- layout ---------- */
-  main { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
-  section.block { padding: 64px 0 8px; scroll-margin-top: 78px; }
-  .eyebrow { font-size: 12px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); margin: 0 0 10px; }
-  h2 { margin: 0 0 12px; font-size: clamp(24px, 3vw, 32px); letter-spacing: -.02em; line-height: 1.2; font-weight: 750; }
-  .lead { color: var(--dim); font-size: 16.5px; max-width: 720px; margin: 0 0 30px; }
-  h3 { font-size: 17.5px; margin: 26px 0 10px; letter-spacing: -.01em; }
+  /* the product shot */
+  .shot-wrap { position: relative; }
+  .shot-wrap::after {
+    content: ""; position: absolute; inset: auto -6% -12% -6%; height: 40%; z-index: -1;
+    background: radial-gradient(closest-side, rgba(217, 126, 43, .22), transparent);
+    filter: blur(6px);
+  }
+  .shot {
+    background: var(--surface); border: 1px solid var(--line2); border-radius: 16px;
+    box-shadow: var(--shadow); overflow: hidden; transform: perspective(1400px) rotateY(-4deg) rotateX(1.5deg);
+    transition: transform .5s cubic-bezier(.2, .7, .3, 1);
+  }
+  .shot-wrap:hover .shot { transform: perspective(1400px) rotateY(0) rotateX(0); }
+  .shot-bar {
+    display: flex; align-items: center; gap: 6px; padding: 10px 12px;
+    background: var(--surface2); border-bottom: 1px solid var(--line);
+  }
+  .dot { width: 10px; height: 10px; border-radius: 50%; }
+  .dot.r { background: #e5675c; } .dot.y { background: #e6b455; } .dot.g { background: #62c578; }
+  .shot-tabs { display: flex; gap: 5px; margin-left: 10px; flex: 1; min-width: 0; }
+  .shot-tab {
+    flex: 1; min-width: 0; font-size: 10.5px; color: var(--dim); padding: 5px 9px;
+    border-radius: 7px; border: 1px solid transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .shot-tab.on { background: var(--surface); border-color: var(--line); color: var(--ink); font-weight: 600; box-shadow: var(--shadow-soft); }
+  .shot-url {
+    margin: 0 12px; transform: translateY(-4px); display: flex; align-items: center; gap: 8px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 999px;
+    font-size: 11.5px; color: var(--dim); padding: 7px 14px; font-family: "SF Mono", ui-monospace, Consolas, monospace;
+  }
+  .shot-url .lock { width: 9px; height: 9px; border: 1.6px solid var(--green); border-radius: 2.5px; position: relative; top: -1px; }
+  .shot-body {
+    padding: 30px 22px 26px; transform: translateY(-4px);
+    background:
+      radial-gradient(420px 200px at 18% 0%, rgba(217, 126, 43, .13), transparent 60%),
+      radial-gradient(380px 200px at 88% 8%, rgba(43, 111, 217, .10), transparent 62%);
+  }
+  .shot-brand { text-align: center; margin-bottom: 20px; }
+  .shot-ring { width: 26px; height: 26px; border-radius: 50%; border: 3.5px solid var(--amber); border-bottom-color: transparent; transform: rotate(-45deg); margin: 0 auto 8px; }
+  .shot-brand .nm { font-size: 17px; font-weight: 350; letter-spacing: .01em; color: var(--ink); }
+  .shot-search { max-width: 330px; margin: 0 auto; background: var(--surface); border: 1px solid var(--line2); border-radius: 999px; padding: 10px 16px; font-size: 12px; color: var(--faint); box-shadow: var(--shadow-soft); }
+  .shot-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 18px; }
+  .wcard { background: var(--surface); border: 1px solid var(--line); border-radius: 11px; padding: 10px 11px; box-shadow: var(--shadow-soft); }
+  .wcard .wl { font-size: 8.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); margin-bottom: 6px; }
+  .wcard .wbig { font-size: 19px; font-weight: 750; letter-spacing: -.02em; }
+  .wcard .wsub { font-size: 9.5px; color: var(--dim); margin-top: 2px; }
+  .wcard .wrow { display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--dim); }
+  .wcard .tick { width: 11px; height: 11px; border-radius: 50%; background: var(--green); position: relative; flex-shrink: 0; }
+  .wcard .tick::after { content: ""; position: absolute; left: 3px; top: 3px; width: 4px; height: 2.2px; border-left: 1.4px solid #fff; border-bottom: 1.4px solid #fff; transform: rotate(-45deg); }
+  .wcard.strike .wtxt { text-decoration: line-through; color: var(--faint); }
 
-  .grid { display: grid; gap: 16px; }
-  .g2 { grid-template-columns: repeat(2, 1fr); }
-  .g3 { grid-template-columns: repeat(3, 1fr); }
-  .g4 { grid-template-columns: repeat(4, 1fr); }
-  @media (max-width: 900px) { .g3, .g4 { grid-template-columns: repeat(2, 1fr); } }
-  @media (max-width: 620px) { .g2, .g3, .g4 { grid-template-columns: 1fr; } }
+  /* ---------- stat band ---------- */
+  .stats { border-bottom: 1px solid var(--line); background: var(--surface); }
+  .stats-in { max-width: 1160px; margin: 0 auto; padding: 26px 24px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+  @media (max-width: 760px) { .stats-in { grid-template-columns: repeat(2, 1fr); } }
+  .stat { display: flex; flex-direction: column; gap: 2px; }
+  .stat .n { font-size: 27px; font-weight: 800; letter-spacing: -.03em; color: var(--ink); }
+  .stat .n span { color: var(--amber); }
+  .stat .l { font-size: 12.5px; color: var(--dim); }
 
-  .card {
-    background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 20px;
+  /* ---------- sections ---------- */
+  main { max-width: 1160px; margin: 0 auto; padding: 0 24px; }
+  section { padding: 92px 0 12px; scroll-margin-top: 70px; }
+  h2 { margin: 0 0 14px; font-size: clamp(28px, 3.6vw, 42px); letter-spacing: -.028em; line-height: 1.12; font-weight: 800; }
+  h2 em { font-style: normal; color: var(--amber-deep); }
+  .lead { color: var(--dim); font-size: 17.5px; line-height: 1.65; max-width: 660px; margin: 0 0 44px; }
+  h3 { font-size: 18px; letter-spacing: -.01em; margin: 0 0 8px; font-weight: 750; }
+
+  /* feature tour rows */
+  .feat {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 54px; align-items: center;
+    padding: 30px 0 58px; border-bottom: 1px dashed var(--line);
+  }
+  .feat:last-of-type { border-bottom: none; }
+  .feat.flip .feat-copy { order: 2; }
+  .feat.flip .feat-visual { order: 1; }
+  @media (max-width: 920px) { .feat { grid-template-columns: 1fr; gap: 30px; } .feat.flip .feat-copy { order: 1; } .feat.flip .feat-visual { order: 2; } }
+  .feat-no { font-size: 12px; font-weight: 800; letter-spacing: .14em; color: var(--amber-deep); margin-bottom: 12px; }
+  .feat p { color: var(--dim); margin: 0 0 14px; font-size: 15.5px; }
+  .feat ul { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 9px; }
+  .feat li { display: flex; gap: 10px; align-items: flex-start; font-size: 14.5px; color: var(--dim); }
+  .feat li b { color: var(--ink); font-weight: 650; }
+  .feat li::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); margin-top: 8px; flex-shrink: 0; }
+
+  .visual {
+    background: var(--surface); border: 1px solid var(--line2); border-radius: 18px;
+    padding: 26px; box-shadow: var(--shadow-soft);
+  }
+  .visual .vtag { font-size: 10.5px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--faint); margin-bottom: 14px; }
+
+  /* widgets visual */
+  .vgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .vgrid .wcard { padding: 14px; border-radius: 13px; }
+  .vgrid .wcard .wbig { font-size: 23px; }
+  .vgrid .wcard .wsub { font-size: 11px; margin-top: 4px; }
+  .vgrid .wcard .wl { font-size: 9.5px; }
+  .vgrid .wrow { font-size: 12px; }
+  .vgrid .tick { width: 15px; height: 15px; }
+  .vgrid .tick::after { left: 4.5px; top: 5px; }
+
+  /* translate popup visual */
+  .tr-doc { font-size: 14px; line-height: 1.9; color: var(--dim); }
+  .tr-doc mark { background: rgba(217, 126, 43, .28); color: var(--ink); border-radius: 4px; padding: 1px 3px; }
+  .tr-pop {
+    margin: 16px auto 4px; max-width: 320px; background: var(--surface);
+    border: 1px solid var(--line2); border-radius: 14px; padding: 13px 15px 14px;
+    box-shadow: 0 18px 40px rgba(26, 23, 16, .18); position: relative;
+  }
+  .tr-pop::before {
+    content: ""; position: absolute; top: -6px; left: 46px; width: 12px; height: 12px;
+    background: var(--surface); border-left: 1px solid var(--line2); border-top: 1px solid var(--line2);
+    transform: rotate(45deg);
+  }
+  .tr-pop .tp-head { display: flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 700; color: var(--ink); margin-bottom: 7px; }
+  .tr-pop .tp-head .ab { color: var(--amber-deep); font-size: 13px; }
+  .tr-pop .tp-head .x { margin-left: auto; color: var(--faint); font-weight: 400; }
+  .tr-pop .tp-body { font-size: 15px; color: var(--ink); line-height: 1.5; }
+  .tr-pop .tp-meta { font-size: 11px; color: var(--faint); margin-top: 7px; }
+  .tr-pop .tp-foot { display: flex; gap: 8px; margin-top: 11px; align-items: center; }
+  .tp-btn { font-size: 11.5px; font-weight: 700; padding: 6px 13px; border-radius: 8px; border: none; background: var(--amber); color: #fff; }
+  html[data-theme="dark"] .tp-btn { color: #171410; }
+  .tp-btn.ghost { background: transparent; border: 1px solid var(--line2); color: var(--dim); font-weight: 600; }
+  .tr-langs { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+  .tr-langs .code { font-size: 11px; color: var(--dim); }
+
+  /* downloads visual */
+  .dl-file { border: 1px solid var(--line); border-radius: 13px; padding: 15px 16px; background: var(--surface); }
+  .dl-name { display: flex; justify-content: space-between; font-size: 13px; font-weight: 650; margin-bottom: 10px; }
+  .dl-name .sz { color: var(--faint); font-weight: 500; }
+  .segs { display: flex; gap: 4px; height: 10px; }
+  .segs i { flex: 1; border-radius: 3px; background: var(--surface2); position: relative; overflow: hidden; }
+  .segs i::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, var(--amber), var(--amber-deep)); transform-origin: left; }
+  .segs i.f::after { transform: scaleX(1); }
+  .segs i.p::after { transform: scaleX(.55); }
+  .segs i.e::after { transform: scaleX(0); }
+  .dl-meta { display: flex; justify-content: space-between; margin-top: 9px; font-size: 11px; color: var(--faint); font-family: "SF Mono", ui-monospace, Consolas, monospace; }
+  .dl-meta b { color: var(--green); font-weight: 600; }
+  .dl-row2 { display: flex; gap: 10px; margin-top: 12px; }
+  .dl-chip { flex: 1; border: 1px dashed var(--line2); border-radius: 10px; padding: 9px 12px; font-size: 11px; color: var(--dim); text-align: center; }
+  .dl-chip b { color: var(--ink); display: block; font-size: 12.5px; margin-bottom: 1px; }
+
+  /* memory visual */
+  .mem-bar { display: flex; height: 26px; border-radius: 9px; overflow: hidden; border: 1px solid var(--line2); }
+  .mem-bar i { display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; color: #fff; font-style: normal; }
+  html[data-theme="dark"] .mem-bar i { color: #171410; }
+  .m1 { width: 34%; background: #3f8f5f; } .m2 { width: 22%; background: #c98a2e; } .m3 { width: 30%; background: #3e79c9; } .m4 { width: 14%; background: var(--surface2); color: var(--faint) !important; }
+  .mem-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 14px; font-size: 11.5px; color: var(--dim); }
+  .mem-legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .mem-legend i { width: 9px; height: 9px; border-radius: 3px; }
+  .mem-big { margin-top: 18px; font-size: 30px; font-weight: 800; letter-spacing: -.03em; }
+  .mem-big span { color: var(--green); }
+
+  /* lock visual */
+  .lock-card { max-width: 300px; margin: 0 auto; background: var(--surface); border: 1px solid var(--line2); border-radius: 16px; padding: 22px; text-align: center; box-shadow: var(--shadow-soft); }
+  .lock-ring { width: 42px; height: 42px; margin: 0 auto 12px; border-radius: 12px; background: var(--amber-soft); display: flex; align-items: center; justify-content: center; }
+  .lock-ring svg { width: 20px; height: 20px; fill: none; stroke: var(--amber-deep); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .lock-card .lt { font-size: 14px; font-weight: 700; margin-bottom: 4px; }
+  .lock-card .ls { font-size: 11.5px; color: var(--faint); margin-bottom: 14px; }
+  .lock-field { height: 34px; border: 1px solid var(--line2); border-radius: 9px; display: flex; align-items: center; padding: 0 12px; gap: 5px; }
+  .lock-field i { width: 6px; height: 6px; border-radius: 50%; background: var(--ink); }
+  .lock-field i.h { background: var(--line2); }
+  .lock-row { display: flex; gap: 8px; margin-top: 10px; }
+  .lock-row .code { flex: 1; text-align: center; }
+
+  /* saved pages visual */
+  .sv-card { border: 1px solid var(--line); border-radius: 13px; padding: 14px 16px; background: var(--surface); }
+  .sv-top { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .sv-fav { width: 26px; height: 26px; border-radius: 8px; background: var(--amber-soft); color: var(--amber-deep); display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 12px; }
+  .sv-tt { font-size: 13px; font-weight: 650; }
+  .sv-uu { font-size: 11px; color: var(--faint); font-family: "SF Mono", ui-monospace, Consolas, monospace; }
+  .sv-badge { margin-left: auto; font-size: 10px; font-weight: 800; letter-spacing: .06em; color: var(--green); background: rgba(31, 157, 97, .12); border-radius: 999px; padding: 3px 9px; }
+  .sv-lines { display: flex; flex-direction: column; gap: 5px; }
+  .sv-lines i { height: 6px; border-radius: 3px; background: var(--surface2); }
+  .sv-lines i:nth-child(1) { width: 86%; } .sv-lines i:nth-child(2) { width: 100%; } .sv-lines i:nth-child(3) { width: 64%; }
+  .sv-actions { display: flex; gap: 8px; margin-top: 12px; }
+  .sv-actions .code { flex: none; }
+
+  /* apps grid */
+  .apps-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  @media (max-width: 1000px) { .apps-grid { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 560px) { .apps-grid { grid-template-columns: 1fr; } }
+  .app {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 18px;
+    display: flex; flex-direction: column; gap: 8px; position: relative;
     transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
   }
-  .card:hover { transform: translateY(-3px); box-shadow: var(--shadow); border-color: color-mix(in srgb, var(--accent) 28%, var(--border)); }
-  .card h4 { margin: 12px 0 6px; font-size: 15.5px; letter-spacing: -.01em; }
-  .card p { margin: 0; color: var(--dim); font-size: 14px; line-height: 1.6; }
-  .ic {
-    width: 38px; height: 38px; border-radius: 11px; display: flex; align-items: center; justify-content: center;
-    background: var(--accent-soft); color: var(--accent);
+  .app:hover { transform: translateY(-3px); box-shadow: var(--shadow); border-color: color-mix(in srgb, var(--amber) 40%, var(--line)); }
+  .app .mark {
+    width: 34px; height: 34px; border-radius: 10px; background: var(--amber-soft); color: var(--amber-deep);
+    display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 14px;
   }
-  .ic svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-  .ic.teal { background: rgba(11, 157, 143, .12); color: var(--teal); }
-  .ic.amber { background: rgba(217, 143, 43, .13); color: var(--amber); }
-  .ic.danger { background: rgba(197, 50, 32, .11); color: var(--danger); }
+  .app .nm { font-weight: 750; font-size: 15px; letter-spacing: -.01em; }
+  .app .ds { font-size: 12.5px; color: var(--dim); line-height: 1.55; flex: 1; }
+  .app .code { font-size: 11px; color: var(--faint); }
 
-  /* ---------- tables ---------- */
-  .tbl-wrap { border: 1px solid var(--border); border-radius: 14px; overflow: hidden; background: var(--surface); overflow-x: auto; }
+  /* tables */
+  .tbl-wrap { border: 1px solid var(--line); border-radius: 16px; overflow: hidden; background: var(--surface); box-shadow: var(--shadow-soft); overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; min-width: 560px; }
-  th, td { text-align: left; padding: 11px 16px; border-bottom: 1px solid var(--border); vertical-align: top; }
-  thead th { background: var(--surface2); font-size: 12.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); font-weight: 650; }
-  tbody tr:last-child td { border-bottom: none; }
-  tbody tr { transition: background-color .12s ease; }
-  tbody tr:hover { background: var(--surface2); }
-  td b { font-weight: 650; }
-  td .sub { display: block; color: var(--faint); font-size: 12.5px; margin-top: 2px; }
-  kbd {
-    display: inline-block; padding: 2.5px 8px; border-radius: 7px; font-size: 12.5px; font-family: inherit;
-    background: var(--surface2); border: 1px solid var(--border); border-bottom-width: 2px; color: var(--text); white-space: nowrap;
+  th {
+    text-align: left; font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--faint); font-weight: 700; padding: 12px 18px; border-bottom: 1px solid var(--line); background: var(--surface2);
   }
-  code.inline { background: var(--surface2); border: 1px solid var(--border); padding: 1.5px 7px; border-radius: 6px; font-size: 13px; font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  td { padding: 12px 18px; border-bottom: 1px solid var(--line); color: var(--dim); vertical-align: top; }
+  tr:last-child td { border-bottom: none; }
+  td b { color: var(--ink); font-weight: 650; }
+  .sub { color: var(--faint); font-size: 12px; }
 
-  /* ---------- callouts ---------- */
-  .callout { border-radius: 14px; padding: 16px 18px; margin: 22px 0; border: 1px solid; font-size: 14.5px; line-height: 1.6; }
-  .callout b { display: inline; }
-  .callout.tip { background: rgba(11, 157, 143, .08); border-color: rgba(11, 157, 143, .30); }
-  .callout.tip .c-title { color: var(--teal); }
-  .callout.warn { background: rgba(217, 143, 43, .08); border-color: rgba(217, 143, 43, .30); }
-  .callout.warn .c-title { color: var(--amber); }
-  .callout.key { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 32%, var(--border)); }
-  .callout.key .c-title { color: var(--accent); }
-  .c-title { font-weight: 700; display: block; margin-bottom: 4px; }
-  .callout p { margin: 0; color: var(--text); }
-
-  /* ---------- tier diagram ---------- */
-  .tiers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 26px 0; }
-  @media (max-width: 800px) { .tiers { grid-template-columns: 1fr; } }
-  .tier { border-radius: 16px; padding: 18px; border: 1px solid var(--border); background: var(--surface); position: relative; }
-  .tier .num {
-    width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center;
-    font-weight: 800; font-size: 14px; color: #fff; margin-bottom: 10px;
+  /* faq */
+  .faq { border: 1px solid var(--line); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow-soft); overflow: hidden; }
+  details { border-bottom: 1px solid var(--line); }
+  details:last-child { border-bottom: none; }
+  summary {
+    list-style: none; cursor: pointer; display: flex; align-items: center; gap: 14px;
+    padding: 18px 22px; font-weight: 650; font-size: 15px; transition: background-color .15s ease;
   }
-  .tier.t1 .num { background: var(--teal); } .tier.t2 .num { background: var(--accent); } .tier.t3 .num { background: var(--amber); }
-  .tier h4 { margin: 0 0 6px; font-size: 15.5px; }
-  .tier p { margin: 0; font-size: 13.5px; color: var(--dim); line-height: 1.6; }
-  .tier .tag { position: absolute; top: 18px; right: 16px; max-width: calc(100% - 66px); text-align: right; font-size: 10.5px; font-weight: 700; letter-spacing: .05em; color: var(--faint); text-transform: uppercase; line-height: 1.35; }
+  summary::-webkit-details-marker { display: none; }
+  summary:hover { background: var(--surface2); }
+  summary .n { color: var(--amber-deep); font-weight: 800; font-size: 13px; }
+  summary::after { content: "+"; margin-left: auto; color: var(--faint); font-size: 19px; font-weight: 400; transition: transform .2s ease; }
+  details[open] summary::after { transform: rotate(45deg); }
+  details .a { padding: 0 22px 20px 49px; color: var(--dim); font-size: 14.5px; line-height: 1.7; }
 
-  /* ---------- app grid ---------- */
-  .apps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
-  @media (max-width: 860px) { .apps { grid-template-columns: repeat(2, 1fr); } }
-  @media (max-width: 560px) { .apps { grid-template-columns: 1fr; } }
-  .app { display: flex; gap: 13px; align-items: flex-start; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; transition: transform .18s ease, box-shadow .18s ease; }
-  .app:hover { transform: translateY(-2px); box-shadow: var(--shadow); }
-  .app .mark2 {
-    width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0; display: flex; align-items: center; justify-content: center;
-    font-weight: 800; font-size: 13px; background: var(--accent-soft); color: var(--accent);
+  /* get section */
+  .get { text-align: center; padding-bottom: 20px; }
+  .get .panel {
+    position: relative; overflow: hidden; border-radius: 24px; border: 1px solid var(--line2);
+    background:
+      radial-gradient(600px 300px at 20% 0%, rgba(217, 126, 43, .16), transparent 60%),
+      radial-gradient(600px 300px at 85% 100%, rgba(43, 111, 217, .12), transparent 60%),
+      var(--surface);
+    padding: 60px 28px 56px; box-shadow: var(--shadow);
   }
-  .app h4 { margin: 1px 0 4px; font-size: 14.5px; }
-  .app p { margin: 0; font-size: 13px; color: var(--dim); line-height: 1.55; }
+  .get h2 { margin-bottom: 12px; }
+  .get .lead { margin: 0 auto 30px; }
+  .get .fine { margin-top: 20px; font-size: 12.5px; color: var(--faint); }
 
-  /* ---------- faq ---------- */
-  details.faq { background: var(--surface); border: 1px solid var(--border); border-radius: 13px; margin-bottom: 10px; overflow: hidden; }
-  details.faq summary { cursor: pointer; padding: 15px 18px; font-weight: 600; font-size: 15px; list-style: none; display: flex; justify-content: space-between; gap: 12px; }
-  details.faq summary::-webkit-details-marker { display: none; }
-  details.faq summary::after { content: "+"; color: var(--accent); font-weight: 700; font-size: 17px; transition: transform .2s ease; }
-  details.faq[open] summary::after { transform: rotate(45deg); }
-  details.faq .faq-a { padding: 0 18px 16px; color: var(--dim); font-size: 14.5px; line-height: 1.65; }
-  details.faq .faq-a p { margin: 0; }
+  /* footer */
+  footer { border-top: 1px solid var(--line); margin-top: 90px; }
+  .foot-in { max-width: 1160px; margin: 0 auto; padding: 34px 24px 44px; display: flex; flex-wrap: wrap; gap: 18px; align-items: center; justify-content: space-between; color: var(--faint); font-size: 13px; }
+  .foot-in .brand { font-size: 14px; color: var(--dim); }
+  .foot-in a:hover { color: var(--amber-deep); }
+  .foot-links { display: flex; gap: 16px; flex-wrap: wrap; }
 
-  /* ---------- timeline ---------- */
-  .vlist { border-left: 2px solid var(--border); margin: 26px 0 6px 8px; padding-left: 26px; display: grid; gap: 22px; }
-  .vitem { position: relative; }
-  .vitem::before {
-    content: ""; position: absolute; left: -33px; top: 6px; width: 12px; height: 12px; border-radius: 50%;
-    background: var(--accent); border: 3px solid var(--bg); box-shadow: 0 0 0 1px var(--border);
-  }
-  .vitem .vtag { font-size: 12.5px; font-weight: 700; color: var(--accent); letter-spacing: .04em; }
-  .vitem h4 { margin: 3px 0 6px; font-size: 16px; }
-  .vitem p { margin: 0; color: var(--dim); font-size: 14px; line-height: 1.6; max-width: 780px; }
-
-  /* ---------- install steps ---------- */
-  .steps { counter-reset: step; display: grid; gap: 12px; margin: 24px 0; }
-  .step { display: flex; gap: 14px; align-items: flex-start; }
-  .step::before {
-    counter-increment: step; content: counter(step);
-    width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; margin-top: 1px;
-    background: var(--accent-soft); color: var(--accent); font-weight: 800; font-size: 14px;
-    display: flex; align-items: center; justify-content: center;
-  }
-  .step .s-body { min-width: 0; }
-  .step h4 { margin: 4px 0 4px; font-size: 15px; }
-  .step p { margin: 0; color: var(--dim); font-size: 14px; line-height: 1.6; }
-  pre.code {
-    background: var(--surface2); border: 1px solid var(--border); border-radius: 11px;
-    padding: 12px 16px; font: 13px/1.6 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-    overflow-x: auto; margin: 8px 0 4px; color: var(--text);
-  }
-
-  /* ---------- footer ---------- */
-  footer { border-top: 1px solid var(--border); margin-top: 90px; }
-  .foot-in { max-width: 1120px; margin: 0 auto; padding: 34px 20px 44px; display: flex; flex-wrap: wrap; gap: 18px; justify-content: space-between; align-items: center; color: var(--faint); font-size: 13.5px; }
-  .foot-in .brand { font-size: 14.5px; color: var(--dim); }
-
-  /* ---------- reveal motion (one-shot, reduced-motion aware) ---------- */
-  .reveal { opacity: 0; transform: translateY(16px); transition: opacity .5s ease, transform .5s ease; }
-  .reveal.in { opacity: 1; transform: none; }
+  /* reveal */
+  .rv { opacity: 0; transform: translateY(16px); transition: opacity .55s cubic-bezier(.2, .7, .3, 1), transform .55s cubic-bezier(.2, .7, .3, 1); }
+  .rv.in { opacity: 1; transform: none; }
   @media (prefers-reduced-motion: reduce) {
     html { scroll-behavior: auto; }
-    .reveal { opacity: 1; transform: none; transition: none; }
-    .card:hover, .app:hover, .btn:hover, .theme-btn:hover { transform: none; }
-  }
-  @media (max-width: 720px) {
-    .top-in { gap: 10px; }
-    .hero-in { padding: 60px 20px 50px; }
-    section.block { padding: 48px 0 6px; }
+    .rv { opacity: 1; transform: none; transition: none; }
+    .shot, .shot-wrap:hover .shot, .btn, .app { transition: none; transform: none; }
   }
 </style>
 </head>
 <body>
 
-<header class="top">
-  <div class="top-in">
-    <a class="brand" href="#top"><span class="mark"></span>Daybreak</a>
-    <nav class="links" id="navLinks">
-      <a href="#overview">Overview</a>
-      <a href="#features">Features</a>
-      <a href="#downloads">Downloads</a>
-      <a href="#memory">Memory Saver</a>
-      <a href="#privacy">Privacy &amp; Locks</a>
+<nav class="nav">
+  <div class="nav-in">
+    <a class="brand" href="#top"><span class="ring" aria-hidden="true"></span>Daybreak</a>
+    <div class="nav-links">
+      <a href="#tour">Product tour</a>
       <a href="#apps">Apps</a>
-      <a href="#newtab">New Tab</a>
-      <a href="#backgrounds">Backgrounds</a>
-      <a href="#shortcuts">Shortcuts</a>
-      <a href="#pages">Internal Pages</a>
+      <a href="#downloads">Downloads</a>
       <a href="#performance">Performance</a>
-      <a href="#install">Install</a>
-      <a href="#data">Your Data</a>
+      <a href="#translate">Translate</a>
+      <a href="#shortcuts">Shortcuts</a>
+      <a href="#pages">daybreak:// map</a>
       <a href="#faq">FAQ</a>
-      <a href="#history">Versions</a>
-    </nav>
-    <button class="theme-btn" id="themeBtn" title="Toggle light / dark" aria-label="Toggle color theme">
-      <svg class="moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
-      <svg class="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+    </div>
+    <span class="ver-chip">v1.6.0</span>
+    <button class="theme-btn" id="themeBtn" title="Switch between light and dark" aria-label="Switch theme">
+      <svg class="moon-i" viewBox="0 0 24 24"><path d="M20 13.5A8.5 8.5 0 0 1 10.5 4 7.5 7.5 0 1 0 20 13.5z"/></svg>
+      <svg class="sun-i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
     </button>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="hero-in">
+    <div>
+      <p class="eyebrow">WhiteDragon Software &middot; Version 1.6.0</p>
+      <h1>The browser that<br>starts <em>with your day</em>,<br>not after it.</h1>
+      <p class="lede">Daybreak is a desktop browser built around three promises: downloads that use the whole pipe, tabs that never come back reloading, and translation that follows you everywhere &mdash; in the app, on any page, on your home board.</p>
+      <div class="cta-row">
+        <a class="btn primary" href="#get">
+          <svg viewBox="0 0 24 24"><path d="M12 3v11"/><polyline points="7.5 10 12 14.5 16.5 10"/><path d="M5 19h14"/></svg>
+          Get Daybreak 1.6.0
+        </a>
+        <a class="btn ghost" href="#tour">Take the 2-minute tour</a>
+      </div>
+      <p class="hero-note"><b>Local-first.</b> No account, no telemetry, no sync server &mdash; your data lives in plain files on your machine.</p>
+    </div>
+    <div class="shot-wrap">
+      <div class="shot" role="img" aria-label="The Daybreak browser showing its home dashboard with widgets">
+        <div class="shot-bar">
+          <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+          <div class="shot-tabs">
+            <span class="shot-tab on">New Tab</span>
+            <span class="shot-tab">Research notes</span>
+            <span class="shot-tab">white-dragon.dev</span>
+          </div>
+        </div>
+        <div class="shot-url"><span class="lock"></span>daybreak://home</div>
+        <div class="shot-body">
+          <div class="shot-brand">
+            <div class="shot-ring" aria-hidden="true"></div>
+            <div class="nm">daybreak</div>
+          </div>
+          <div class="shot-search">Search or enter address</div>
+          <div class="shot-grid">
+            <div class="wcard"><div class="wl">Time</div><div class="wbig">07:12</div><div class="wsub">Tuesday &middot; sunrise in 34 min</div></div>
+            <div class="wcard"><div class="wl">Weather</div><div class="wbig">-2&deg;</div><div class="wsub">Clear &middot; feels like -6&deg;</div></div>
+            <div class="wcard"><div class="wl">Translate</div><div class="wbig" style="font-size:13.5px">Buenos d&iacute;as</div><div class="wsub">&rarr; Good morning &middot; Google</div></div>
+            <div class="wcard"><div class="wl">Tasks</div><div class="wrow"><span class="tick"></span><span class="wtxt" style="text-decoration:line-through;color:var(--faint)">Ship 1.6.0</span></div><div class="wrow" style="margin-top:4px"><span class="tick" style="background:var(--surface2)"></span><span class="wtxt">Write release notes</span></div></div>
+            <div class="wcard"><div class="wl">Currency</div><div class="wbig" style="font-size:16px">1 USD = 0.91 EUR</div><div class="wsub">160+ pairs, cached</div></div>
+            <div class="wcard"><div class="wl">Frequently visited</div><div class="wrow"><span class="tick" style="background:var(--amber)"></span><span class="wtxt">Docs &middot; 42 visits</span></div><div class="wrow" style="margin-top:4px"><span class="tick" style="background:var(--blue)"></span><span class="wtxt">Mail &middot; 31 visits</span></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 </header>
 
-<div class="hero" id="top">
-  <div class="hero-in">
-    <div class="chip-row">
-      <span class="chip version">Version 1.6.0</span>
-      <span class="chip"><span class="dot"></span>Local-first · no account</span>
-      <span class="chip"><span class="dot"></span>Windows · macOS · Linux</span>
-      <span class="chip"><span class="dot"></span>Free</span>
-    </div>
-    <h1 class="big">The browser that starts <em>fresh every dawn</em> — and never gives your pages back to the reload button.</h1>
-    <p class="lede">Daybreak is a fast, private, local-first desktop browser. A multi-connection download engine, a Memory Saver that parks inactive tabs without ever reloading them, a built-in app suite, and locks for the browser and the password vault — everything stays on your device.</p>
-    <div class="cta">
-      <a class="btn primary" href="#install">Get started</a>
-      <a class="btn ghost" href="#features">Explore the features</a>
-    </div>
+<div class="stats">
+  <div class="stats-in">
+    <div class="stat"><span class="n"><span>12</span> apps</span><span class="l">built in &mdash; notes, calendar, translate, 2FA and more</span></div>
+    <div class="stat"><span class="n"><span>100+</span> languages</span><span class="l">translation, online and from the offline history</span></div>
+    <div class="stat"><span class="n"><span>8</span> connections</span><span class="l">per download by default &mdash; the whole pipe, always</span></div>
+    <div class="stat"><span class="n"><span>0</span> accounts</span><span class="l">no sign-in, no telemetry; plain files on your disk</span></div>
   </div>
 </div>
 
 <main>
 
-  <!-- ================= OVERVIEW ================= -->
-  <section class="block reveal" id="overview">
-    <p class="eyebrow">Overview</p>
-    <h2>What is Daybreak?</h2>
-    <p class="lead">Daybreak is a desktop browser built by WhiteDragon Software for people who want speed and privacy without giving anything up. It renders modern pages with the Chromium engine under the hood, but everything around that engine — the interface, the data, the features — is Daybreak's own, and it is designed around one principle: <b>your browsing lives on your device, not in someone's cloud</b>.</p>
-    <div class="grid g3">
-      <div class="card">
-        <div class="ic"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="9"/></svg></div>
-        <h4>No accounts, no telemetry</h4>
-        <p>There is no sign-in, no sync service and no analytics. Settings, bookmarks, history and passwords are plain files inside your own profile folder.</p>
-      </div>
-      <div class="card">
-        <div class="ic teal"><svg viewBox="0 0 24 24"><path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12z"/></svg></div>
-        <h4>Fast where it matters</h4>
-        <p>GPU rasterization, eager script caching, a warm spare renderer for instant new tabs and byte-cached internal pages — the speed work is structural, not cosmetic.</p>
-      </div>
-      <div class="card">
-        <div class="ic amber"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div>
-        <h4>Two independent locks</h4>
-        <p>Lock the whole browser behind a password screen, and seal the password vault behind its own — the browser can stay usable while the vault stays sealed.</p>
-      </div>
-    </div>
-    <div class="callout key">
-      <span class="c-title">The Memory Saver promise</span>
-      <p>Daybreak parks tabs you are not using to save memory — and when you click back, you get the <b>same untouched page</b>: same scroll, same typed text, same state. A parked tab is never reloaded to wake it up. That is a hard design rule, not a preference.</p>
-    </div>
-  </section>
+<!-- ================= TOUR ================= -->
+<section id="tour">
+  <p class="eyebrow rv">Product tour</p>
+  <h2 class="rv">Six things that make it <em>Daybreak</em></h2>
+  <p class="lead rv">No feature list padding &mdash; these are the pieces that decide whether a browser feels fast, calm and yours. Everything below ships in 1.6.0.</p>
 
-  <!-- ================= FEATURES ================= -->
-  <section class="block reveal" id="features">
-    <p class="eyebrow">Features</p>
-    <h2>Everything on board</h2>
-    <p class="lead">The full surface of 1.6.0 at a glance — each card links to its own section below with the details.</p>
-    <div class="grid g4">
-      <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="8" height="14" rx="2"/><rect x="13" y="5" width="8" height="8" rx="2"/><path d="M13 17h8"/></svg></div><h4>Tab workspace</h4><p>Groups, pins, drag reordering, hover preview cards, duplicate and reopen — plus true split screen with a draggable divider.</p></div>
-      <div class="card"><div class="ic teal"><svg viewBox="0 0 24 24"><path d="M12 3v12M6 11l6 6 6-6"/><path d="M5 21h14"/></svg></div><h4>Download engine</h4><p>Multi-connection segmented transfers, resume across restarts, queues, caps and checksum verification.</p></div>
-      <div class="card"><div class="ic amber"><svg viewBox="0 0 24 24"><path d="M4 17V9m5 8V5m5 12v-6m5 6V8"/></svg></div><h4>Memory Saver</h4><p>Throttle, freeze and pressure-discard tiers — with the no-reload resume guarantee built in.</p></div>
-      <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div><h4>Browser &amp; vault locks</h4><p>A full-window lock screen that follows your theme, and a password vault with its own seal.</p></div>
-      <div class="card"><div class="ic teal"><svg viewBox="0 0 24 24"><path d="M5 4h14v16H5z"/><path d="M9 4v16M5 9h4"/></svg></div><h4>Saved pages</h4><p>One-click full-page offline copies (MHTML), a manager with search, and an Update action to re-fetch a page.</p></div>
-      <div class="card"><div class="ic amber"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v18M3 12h18" opacity=".4"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"/></svg></div><h4>Home backgrounds</h4><p>White, Aurora, Black or your own uploaded picture — with a crossfade on every change.</p></div>
-      <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></div><h4>Built-in apps</h4><p>Tasks, Notes, Calendar, Weather, Time, Authenticator, Clipboard history, Currency, Translate and Saved pages.</p></div>
-      <div class="card"><div class="ic danger"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M5.5 5.5l13 13"/></svg></div><h4>Ad blocker</h4><p>Built-in request-level blocking, on by default, with per-site allow and block lists you control.</p></div>
+  <div class="feat rv">
+    <div class="feat-copy">
+      <div class="feat-no">01 &mdash; THE HOME BOARD</div>
+      <h3>A new tab that works for a living</h3>
+      <p>The home page is a widget dashboard you compose yourself. Drag cards to reorder, size them half or full width, remove them, bring them back &mdash; the board remembers your arrangement.</p>
+      <ul>
+        <li><b>Nine widgets:</b> Time (analog or flip clock), Weather, Currency, Translate, Tasks, Recent notes, Clipboard history, Recently and Frequently visited.</li>
+        <li><b>Backdrops:</b> White, the Aurora dawn gradient, Black, or any picture you upload &mdash; it crossfades between them.</li>
+        <li><b>Everything is one click from the same place:</b> the Apps pill sits under the search box; the background picker floats at the bottom edge.</li>
+      </ul>
     </div>
-  </section>
+    <div class="feat-visual">
+      <div class="visual">
+        <div class="vtag">The board, live</div>
+        <div class="vgrid">
+          <div class="wcard"><div class="wl">Time &middot; flip</div><div class="wbig">09:41:07</div><div class="wsub">Friday &middot; AM</div></div>
+          <div class="wcard"><div class="wl">Weather</div><div class="wbig">21&deg;</div><div class="wsub">Lisbon &middot; clear &middot; UV 4</div></div>
+          <div class="wcard"><div class="wl">Tasks</div><div class="wrow"><span class="tick"></span><span class="wtxt">Book flights</span></div><div class="wrow" style="margin-top:5px"><span class="tick" style="background:var(--surface2)"></span><span class="wtxt">Draft the spec</span></div></div>
+          <div class="wcard"><div class="wl">Currency</div><div class="wbig">1 USD = 0.91 EUR</div><div class="wsub">1 EUR = 1.0978 USD</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
 
-  <!-- ================= DOWNLOADS ================= -->
-  <section class="block reveal" id="downloads">
-    <p class="eyebrow">Downloads</p>
-    <h2>A download engine built like a download manager</h2>
-    <p class="lead">Daybreak's engine is one of the deepest parts of the browser: a multi-connection, resumable, verifiable transfer system with a queue and bandwidth governor — not a thin wrapper around the network stack.</p>
-    <div class="grid g2">
-      <div class="card">
-        <h4>Multi-connection segments</h4>
-        <p>Large files are split into ranged segments fetched in parallel — up to <b>16 connections</b> per file by default. Servers that allow it transfer several times faster than a single stream; HTTP/2 hosts multiplex automatically. The <b>accelerator</b> is on by default and a split-size threshold keeps small downloads single-stream.</p>
-      </div>
-      <div class="card">
-        <h4>Pause, resume, retry</h4>
-        <p>Every download keeps a segment table on disk, so <b>pause and resume work across app restarts</b> — a resumed transfer continues from its recorded segments instead of starting over. Failed segments retry automatically (8 attempts by default), and a completed transfer can be <b>verified against its checksum</b> when the server publishes one (MD5, SHA-1 or SHA-256).</p>
-      </div>
-      <div class="card">
-        <h4>Queue and bandwidth governor</h4>
-        <p>Set how many downloads run in parallel, a per-download speed cap and a <b>global cap</b> for the whole browser. An optional ramp-up warms connections gradually. A per-host fairness governor splits the socket pool when two downloads target the same server, so one busy file can never starve the other.</p>
-      </div>
-      <div class="card">
-        <h4>Folders, on your terms</h4>
-        <p>Pick a folder per download, or let Daybreak remember a folder <b>per site</b> — that project's files always land in that project's folder. The downloads page (daybreak://downloads) lists, searches, re-opens and re-verifies everything.</p>
+  <div class="feat flip rv" id="translate">
+    <div class="feat-copy">
+      <div class="feat-no">02 &mdash; TRANSLATE EVERYWHERE</div>
+      <h3>Any text, any page, one click &mdash; and your own providers</h3>
+      <p>Select text anywhere, right-click, press <b>Translate</b>: a small card appears right at the selection, scrolls with the page, and shows the answer in place. One button opens the full app when you want the complete view.</p>
+      <ul>
+        <li><b>Four built-in providers:</b> Google's free endpoint, MyMemory, LibreTranslate and DeepL. Pick who translates in the app's Settings card.</li>
+        <li><b>Bring your own:</b> add any translate-shaped REST endpoint &mdash; URL template, GET or POST, JSON path, API key in a header or the query. A live Test button checks it before you save.</li>
+        <li><b>Honest offline:</b> everything translated before still works with no internet (stamped from history); a never-seen text says so instead of pretending.</li>
+        <li><b>Everywhere:</b> the <span class="code">daybreak://translate</span> app, the right-click card, the home widget, and the menu item in the three-dot menu.</li>
+      </ul>
+    </div>
+    <div class="feat-visual">
+      <div class="visual">
+        <div class="vtag">Right-click &rarr; Translate</div>
+        <div class="tr-doc">El proyecto avanz&oacute; seg&uacute;n lo <mark>planeado esta semana</mark> gracias al nuevo motor de descargas.</div>
+        <div class="tr-pop">
+          <div class="tp-head"><span class="ab">A&#257;</span> Translate <span class="x">&times;</span></div>
+          <div class="tp-body">the project went as planned this week</div>
+          <div class="tp-meta">Spanish &rarr; English &middot; Google</div>
+          <div class="tp-foot"><button class="tp-btn">Open in Translate</button><button class="tp-btn ghost">Copy</button></div>
+        </div>
+        <div class="tr-langs"><span class="code">Spanish</span><span class="code">English</span><span class="code">Japanese</span><span class="code">German</span><span class="code">+ 100 more</span></div>
       </div>
     </div>
-    <div class="callout tip">
-      <span class="c-title">Tip</span>
-      <p>Settings → Downloads controls every knob: connections per file, the split threshold, retries, ramp-up, the parallel queue, both speed caps and the folder rules. Defaults are tuned for speed; nothing needs configuring.</p>
-    </div>
-  </section>
+  </div>
 
-  <!-- ================= MEMORY SAVER ================= -->
-  <section class="block reveal" id="memory">
-    <p class="eyebrow">Memory Saver</p>
-    <h2>Inactive tabs cost nothing — and come back exactly as they were</h2>
-    <p class="lead">The Memory Saver is a three-tier lifecycle swept every 15 seconds. It is aggressive with idle tabs and absolutely protective of the page in front of you — and it is built around a promise Daybreak will not break: <b>waking a parked tab never reloads it</b>.</p>
-    <div class="tiers">
-      <div class="tier t1">
-        <span class="tag">after 30 s hidden</span>
-        <div class="num">1</div>
-        <h4>Throttle</h4>
-        <p>A settled background tab gets Chromium's own timer throttling: animations stop, timers collapse to a budgeted wake rate. The active tab, anything loading and anything audible keep full speed.</p>
-      </div>
-      <div class="tier t2">
-        <span class="tag">after 3 min hidden (1–60 adjustable)</span>
-        <div class="num">2</div>
-        <h4>Freeze</h4>
-        <p>The tab's JavaScript is paused while the whole page — DOM, typed values, heap — stays in RAM. Clicking the tab resumes it <b>in place, with no reload</b>, however long it sat parked. Tabs playing audio, on a video call, holding open WebSockets or typed into are never frozen; a manual "Memory save" command can park them on purpose.</p>
-      </div>
-      <div class="tier t3">
-        <span class="tag">only under real pressure — off by default</span>
-        <div class="num">3</div>
-        <h4>Discard</h4>
-        <p>The only tier that reloads, and it is shipped disabled: it fires solely when system free RAM drops below your threshold or a frozen-tab cap is exceeded — never just because a tab sat in the background.</p>
+  <div class="feat rv" id="downloads">
+    <div class="feat-copy">
+      <div class="feat-no">03 &mdash; THE DOWNLOAD ENGINE</div>
+      <h3>The whole pipe, every time</h3>
+      <p>Daybreak splits every download into parallel segments and pours them down the connection at once. Pause it, close the browser, lose the network &mdash; resume picks up at the exact byte where things stopped.</p>
+      <ul>
+        <li><b>Multi-segment, multi-connection:</b> up to 8 connections per file by default, with automatic queue management.</li>
+        <li><b>Resumable by design:</b> a temporary file keeps the state; an interrupted download continues, it does not restart.</li>
+        <li><b>Speed limit</b> you set, honored across all segments.</li>
+        <li><b>Checksums:</b> give it an expected SHA-256 (or MD5/SHA-1) and it verifies the finished file byte-for-byte.</li>
+        <li><b>A real manager:</b> progress, pause/resume, retry, verify, redownload, open &mdash; at <span class="code">daybreak://downloads</span>.</li>
+      </ul>
+    </div>
+    <div class="feat-visual">
+      <div class="visual">
+        <div class="vtag">daybreak://downloads</div>
+        <div class="dl-file">
+          <div class="dl-name"><span>daybreak-setup-1.6.0.appimage</span><span class="sz">128.4 MB</span></div>
+          <div class="segs"><i class="f"></i><i class="f"></i><i class="f"></i><i class="p"></i><i class="f"></i><i class="p"></i><i class="f"></i><i class="e"></i></div>
+          <div class="dl-meta"><span>6.9 MB/s &middot; 8 connections</span><span><b>87%</b> &middot; 12s left</span></div>
+        </div>
+        <div class="dl-row2">
+          <div class="dl-chip"><b>Resume</b>continues at the exact byte</div>
+          <div class="dl-chip"><b>Verify</b>SHA-256 checked</div>
+          <div class="dl-chip"><b>Queue</b>speed limit honored</div>
+        </div>
       </div>
     </div>
-    <h3>The no-reload guarantee</h3>
-    <p>When a frozen tab wakes, Daybreak asks the page whether its JavaScript actually runs. A page that answers slowly gets <b>more patience, not a reload</b>: the wake ladder widens its ping windows and adds rounds based on how long the tab was parked, and the tab you are looking at gets extra rounds on top. Only a genuinely dead renderer process is rebuilt — from the crash path, with your scroll position and typed form values replayed. A page that is merely slow to warm up is left alone.</p>
-    <div class="callout key">
-      <span class="c-title">Always protected, in every tier</span>
-      <p>The active tab · pinned tabs · anything playing audio · WebRTC pages · pages you typed into · tabs still loading · tabs showing DevTools · every host on your "Never discard these sites" list.</p>
-    </div>
-  </section>
+  </div>
 
-  <!-- ================= PRIVACY ================= -->
-  <section class="block reveal" id="privacy">
-    <p class="eyebrow">Privacy &amp; Locks</p>
-    <h2>Two locks, one vault, zero cloud</h2>
-    <p class="lead">Daybreak separates "who can use the browser" from "who can see the passwords" — and both questions are answered entirely on your device.</p>
-    <div class="grid g2">
-      <div class="card">
-        <h4>The browser lock</h4>
-        <p>Set a lock password in Settings → Lock and every launch opens on a full-window lock screen; <b>Ctrl+Shift+L</b> locks on demand from the menu. The lock screen is born in your theme — a White home gets a White cover, Black gets Black, Aurora keeps its dawn gradient — and can pin its own color from Settings → Lock → <i>Lock screen background</i> (Auto follows the home page). The password is checked with a salted scrypt hash; the session underneath is never painted, not even for one frame.</p>
-      </div>
-      <div class="card">
-        <h4>The password vault</h4>
-        <p>Saved passwords live in an encrypted local vault with their own seal — an optional vault password that keeps logins, their notes and one-time (TOTP) codes sealed even while the browser is open. Opening daybreak://passwords behind the seal shows a gate card, not the rows; nothing about an entry is readable until the vault is unlocked.</p>
-      </div>
-      <div class="card">
-        <h4>Private windows</h4>
-        <p><b>Ctrl+Shift+N</b> opens a private window on its own in-memory session: no history entries, no saved passwords, no closed-tab list, no cache writes — and its interface runs dark to make the mode obvious at a glance.</p>
-      </div>
-      <div class="card">
-        <h4>Site-level control</h4>
-        <p>Camera, microphone, location and notification prompts are one-click decisions with a persistent per-site memory you can edit later. Site themes (force dark), a no-pictures mode and the ad blocker's allow/block lists are all per-origin and stored locally.</p>
+  <div class="feat flip rv" id="performance">
+    <div class="feat-copy">
+      <div class="feat-no">04 &mdash; MEMORY SAVER</div>
+      <h3>Tabs get out of the way &mdash; and never make you pay for it</h3>
+      <p>The Memory Saver works in tiers: protected while you watch, throttled when hidden, frozen when parked, discarded only when the machine truly needs the RAM. The part that matters: <b>a frozen or parked tab comes back exactly as you left it &mdash; no reload, no lost scroll, no re-authentication.</b></p>
+      <ul>
+        <li><b>Live dashboard</b> at <span class="code">daybreak://performance</span>: which tab sits in which tier, how much RAM is free.</li>
+        <li><b>Background tabs</b> get timer throttling and an idle-page suspension after five minutes.</li>
+        <li><b>Renderer pool</b> scales with your machine (2&ndash;8 processes) so a dozen tabs share the work sensibly.</li>
+        <li><b>Background services</b> for features Daybreak does not ship are switched off wholesale &mdash; less idle CPU, less RAM.</li>
+      </ul>
+    </div>
+    <div class="feat-visual">
+      <div class="visual">
+        <div class="vtag">Where your tabs live right now</div>
+        <div class="mem-bar"><i class="m1">34%</i><i class="m2">22%</i><i class="m3">30%</i><i class="m4">14%</i></div>
+        <div class="mem-legend">
+          <span><i style="background:#3f8f5f"></i>Protected</span>
+          <span><i style="background:#c98a2e"></i>Throttled</span>
+          <span><i style="background:#3e79c9"></i>Frozen</span>
+          <span><i style="background:var(--surface2)"></i>Discarded</span>
+        </div>
+        <div class="mem-big"><span>1.9 GB</span> freed this week &mdash; <br>0 pages reloaded to get it.</div>
       </div>
     </div>
-    <div class="callout warn">
-      <span class="c-title">Honest limits</span>
-      <p>The browser lock deters casual access, not forensic tooling — it is a privacy screen, not disk encryption. The Clipboard history feature records everything you copy while Daybreak runs (last 1,000 copies, on this device); copies made on the Passwords page are excluded automatically.</p>
-    </div>
-  </section>
+  </div>
 
-  <!-- ================= APPS ================= -->
-  <section class="block reveal" id="apps">
-    <p class="eyebrow">Apps</p>
-    <h2>A small suite, built in</h2>
-    <p class="lead">Nine self-contained tools ship inside the browser, reachable from the New Tab page and the Apps hub (daybreak://apps). They all work offline and store everything locally.</p>
-    <div class="apps">
-      <div class="app"><div class="mark2">✓</div><div><h4>Tasks</h4><p>A local to-do list with due dates, filters and a progress line. Open tasks show on the New Tab's Tasks widget.</p></div></div>
-      <div class="app"><div class="mark2">N</div><div><h4>Notes</h4><p>A full writing app: word-processor editing, Markdown shortcuts and real math formulas, with autosave.</p></div></div>
-      <div class="app"><div class="mark2">31</div><div><h4>Calendar</h4><p>Month, week and day views with colored calendars and drag-to-move events. A local planner.</p></div></div>
-      <div class="app"><div class="mark2">°</div><div><h4>Weather</h4><p>Current conditions, the next 24 hours and a seven-day outlook for saved places, in °C or °F.</p></div></div>
-      <div class="app"><div class="mark2">T</div><div><h4>Time</h4><p>A desk clock with world clocks for the cities you follow, plus reminders that fire real system notifications.</p></div></div>
-      <div class="app"><div class="mark2">2F</div><div><h4>Authenticator</h4><p>Local two-factor codes (TOTP) for your accounts — no phone needed when you sign in on this machine.</p></div></div>
-      <div class="app"><div class="mark2">CB</div><div><h4>Clipboard history</h4><p>The last 1,000 things you copied, searchable, one click to copy any of them back.</p></div></div>
-      <div class="app"><div class="mark2">€</div><div><h4>Currency</h4><p>A live converter for 160+ currencies with a searchable rate table. Rates refresh every 30 minutes and are kept for offline use.</p></div></div>
-      <div class="app"><div class="mark2">A文</div><div><h4>Translate</h4><p>Text translation between 100+ languages — online, and offline for anything translated before. Right-click a selection on any page to translate it in one click; the target language lives in the app's own settings.</p></div></div>
-      <div class="app"><div class="mark2">⇣</div><div><h4>Saved pages</h4><p>The manager for your offline copies — open, update or remove them, with search over every row.</p></div></div>
+  <div class="feat rv">
+    <div class="feat-copy">
+      <div class="feat-no">05 &mdash; PRIVACY, LOCKED SHUT</div>
+      <h3>Lock the whole browser. Lock the vault. Ship the keys separately.</h3>
+      <p>One shortcut covers the entire browser behind a password &mdash; tabs, toolbar, everything. The password vault has its own gate, and both arm themselves automatically when the machine sleeps.</p>
+      <ul>
+        <li><b>App lock</b> (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>L</kbd>): the first frame shown is the lock screen &mdash; nothing underneath ever paints.</li>
+        <li><b>Vault lock:</b> saved logins sit behind a second password, sealed with the OS credential store.</li>
+        <li><b>Ad blocker</b> with a live counter and per-site exceptions, on by default.</li>
+        <li><b>Private windows</b> with their own session, their own theme, no traces.</li>
+        <li><b>Authenticator app</b> &mdash; local two-factor codes, never leaving the machine.</li>
+      </ul>
     </div>
-  </section>
-
-  <!-- ================= NEW TAB ================= -->
-  <section class="block reveal" id="newtab">
-    <p class="eyebrow">New Tab</p>
-    <h2>The dashboard you open a hundred times a day</h2>
-    <p class="lead">A search-first hero over a widget board. Every widget can be reordered by dragging, hidden or removed, and switched between half and full width — the size button always shows the action it will perform: <b>expand arrows</b> on a half card, <b>shrink arrows</b> on a full one.</p>
-    <div class="grid g4">
-      <div class="card"><h4>Time</h4><p>Analog or flip clock, styled to taste.</p></div>
-      <div class="card"><h4>Weather</h4><p>Current conditions and the week ahead for your places.</p></div>
-      <div class="card"><h4>Currency</h4><p>A live converter sharing one rate table with the app.</p></div>
-      <div class="card"><h4>Recently visited</h4><p>Your latest history, one click to reopen.</p></div>
-      <div class="card"><h4>Recent notes</h4><p>The newest pages from your Notes app.</p></div>
-      <div class="card"><h4>Tasks</h4><p>Open to-dos, checkable right on the dashboard.</p></div>
-      <div class="card"><h4>Clipboard history</h4><p>Your last copies, ready to paste back.</p></div>
-      <div class="card"><h4>Frequently visited</h4><p>Tiles ranked by real visit frequency and bookmarks.</p></div>
-    </div>
-    <div class="callout tip">
-      <span class="c-title">Frequently visited is a frequency view, not a bookmark dump</span>
-      <p>One tile per site — the page you actually land on most — boosted if the site is bookmarked anywhere in your tree. Right-click a tile to hide it (non-destructively) and "Show hidden tiles" brings everything back.</p>
-    </div>
-  </section>
-
-  <!-- ================= BACKGROUNDS ================= -->
-  <section class="block reveal" id="backgrounds">
-    <p class="eyebrow">Backgrounds</p>
-    <h2>Pick the light you work in</h2>
-    <p class="lead">The Background pill sits at the <b>bottom of the New Tab page</b> and opens a picker that launches upward from it. Four choices, one crossfade:</p>
-    <div class="grid g4">
-      <div class="card"><h4>White</h4><p>The plain light surface — the shipped default. Nothing is painted; the page reads fastest.</p></div>
-      <div class="card"><h4>Aurora</h4><p>A soft static dawn gradient — warm amber and cool blue glows. Costs one paint, no animation.</p></div>
-      <div class="card"><h4>Black</h4><p>A dark base with light hero ink. Cards keep their own panel surfaces for contrast.</p></div>
-      <div class="card"><h4>Custom picture</h4><p>Upload any image; it is downscaled locally and stored with your profile (under 3 MB), so it follows you across reinstalls of the same profile.</p></div>
-    </div>
-    <p>Changing the choice <b>crossfades</b> the new backdrop in over the old one instead of snapping. The lock screen follows this setting automatically — and can override it with its own pinned color (see <a href="#privacy">Privacy &amp; Locks</a>).</p>
-  </section>
-
-  <!-- ================= SHORTCUTS ================= -->
-  <section class="block reveal" id="shortcuts">
-    <p class="eyebrow">Shortcuts</p>
-    <h2>Keyboard map</h2>
-    <p class="lead">The shortcuts Daybreak answers, everywhere in the browser.</p>
-    <div class="tbl-wrap">
-      <table>
-        <thead><tr><th>Action</th><th>Windows / Linux</th><th>macOS</th></tr></thead>
-        <tbody>
-          <tr><td><b>New tab</b></td><td><kbd>Ctrl</kbd> <kbd>T</kbd></td><td><kbd>⌘</kbd> <kbd>T</kbd></td></tr>
-          <tr><td><b>Close tab</b></td><td><kbd>Ctrl</kbd> <kbd>W</kbd></td><td><kbd>⌘</kbd> <kbd>W</kbd></td></tr>
-          <tr><td><b>Reopen closed tab</b></td><td><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>T</kbd></td><td><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>T</kbd></td></tr>
-          <tr><td><b>New private window</b></td><td><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>N</kbd></td><td><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>N</kbd></td></tr>
-          <tr><td><b>Reload page</b></td><td><kbd>Ctrl</kbd> <kbd>R</kbd></td><td><kbd>⌘</kbd> <kbd>R</kbd></td></tr>
-          <tr><td><b>Focus address bar</b></td><td><kbd>Ctrl</kbd> <kbd>L</kbd></td><td><kbd>⌘</kbd> <kbd>L</kbd></td></tr>
-          <tr><td><b>Find in page</b></td><td><kbd>Ctrl</kbd> <kbd>F</kbd></td><td><kbd>⌘</kbd> <kbd>F</kbd></td></tr>
-          <tr><td><b>Bookmark this page</b></td><td><kbd>Ctrl</kbd> <kbd>D</kbd></td><td><kbd>⌘</kbd> <kbd>D</kbd></td></tr>
-          <tr><td><b>Duplicate tab</b></td><td><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>D</kbd></td><td><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>D</kbd></td></tr>
-          <tr><td><b>View page source</b></td><td><kbd>Ctrl</kbd> <kbd>U</kbd></td><td><kbd>⌘</kbd> <kbd>U</kbd></td></tr>
-          <tr><td><b>Mute / unmute tab</b></td><td><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>M</kbd></td><td><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>M</kbd></td></tr>
-          <tr><td><b>Lock the browser</b></td><td><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>L</kbd></td><td><kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>L</kbd></td></tr>
-          <tr><td><b>Back / Forward</b></td><td><kbd>Alt</kbd> <kbd>←</kbd> / <kbd>→</kbd></td><td><kbd>⌥</kbd> <kbd>←</kbd> / <kbd>→</kbd></td></tr>
-        </tbody>
-      </table>
-    </div>
-    <p style="color:var(--dim);font-size:14px">Middle-clicking a link, bookmark or tile opens it in a background tab. Right-click almost anything for its own menu — tabs, tiles, page content and downloads all have one.</p>
-  </section>
-
-  <!-- ================= INTERNAL PAGES ================= -->
-  <section class="block reveal" id="pages">
-    <p class="eyebrow">Internal Pages</p>
-    <h2>The <code class="inline">daybreak://</code> map</h2>
-    <p class="lead">Every built-in page lives on its own <code class="inline">daybreak://</code> address — type them like URLs, or reach them from the sidebar and the Apps hub.</p>
-    <div class="tbl-wrap">
-      <table>
-        <thead><tr><th>Address</th><th>Page</th></tr></thead>
-        <tbody>
-          <tr><td><code class="inline">daybreak://newtab</code></td><td>The New Tab dashboard <span class="sub">also answers daybreak://home</span></td></tr>
-          <tr><td><code class="inline">daybreak://bookmarks</code></td><td>Bookmarks manager — folders, search, edit</td></tr>
-          <tr><td><code class="inline">daybreak://history</code></td><td>Browsing history with search and clearing</td></tr>
-          <tr><td><code class="inline">daybreak://downloads</code></td><td>Downloads — progress, pause/resume, verify, open</td></tr>
-          <tr><td><code class="inline">daybreak://passwords</code></td><td>Password vault <span class="sub">sealed behind the vault gate</span></td></tr>
-          <tr><td><code class="inline">daybreak://settings</code></td><td>Settings — appearance, privacy, downloads, performance, lock</td></tr>
-          <tr><td><code class="inline">daybreak://performance</code></td><td>Memory Saver dashboard — live tiers, parked tabs, archives</td></tr>
-          <tr><td><code class="inline">daybreak://apps</code></td><td>The Apps hub</td></tr>
-          <tr><td><code class="inline">daybreak://tasks</code></td><td>Tasks app</td></tr>
-          <tr><td><code class="inline">daybreak://notes</code></td><td>Notes app</td></tr>
-          <tr><td><code class="inline">daybreak://calendar</code></td><td>Calendar app</td></tr>
-          <tr><td><code class="inline">daybreak://weather</code></td><td>Weather app</td></tr>
-          <tr><td><code class="inline">daybreak://time</code></td><td>Time app — world clocks and reminders</td></tr>
-          <tr><td><code class="inline">daybreak://2FA</code></td><td>Authenticator app</td></tr>
-          <tr><td><code class="inline">daybreak://clipboard</code></td><td>Clipboard history</td></tr>
-          <tr><td><code class="inline">daybreak://currency</code></td><td>Currency app</td></tr>
-          <tr><td><code class="inline">daybreak://translate</code></td><td>Translate app — text translation, online + offline history</td></tr>
-          <tr><td><code class="inline">daybreak://saved</code></td><td>Saved pages manager — open, update, remove</td></tr>
-          <tr><td><code class="inline">daybreak://adblock</code></td><td>Ad blocker — stats and site lists</td></tr>
-          <tr><td><code class="inline">daybreak://about</code></td><td>About Daybreak — version and credits</td></tr>
-        </tbody>
-      </table>
-    </div>
-    <p style="color:var(--dim);font-size:14px">Two more addresses are managed by the browser itself: <code class="inline">daybreak://lock</code> (the lock cover) and <code class="inline">daybreak://error</code> (network-error pages). You never need to type either.</p>
-  </section>
-
-  <!-- ================= PERFORMANCE ================= -->
-  <section class="block reveal" id="performance">
-    <p class="eyebrow">Performance</p>
-    <h2>What Daybreak does so you never think about it</h2>
-    <p class="lead">The engine-level work shipped in every build, plus the dials you can turn in Settings → Performance.</p>
-    <div class="grid g2">
-      <div class="card">
-        <h4>Rendering</h4>
-        <p><b>GPU rasterization</b> moves paint onto the graphics card; <b>zero-copy</b> tiles skip a full memory copy on the way there. Page scripts are compiled-and-cached eagerly, so a site's JavaScript is cached code from its second visit on. Internal pages are byte-cached: loading one is a memory-map hit, not a rebuild.</p>
-      </div>
-      <div class="card">
-        <h4>Idle CPU</h4>
-        <p>Hidden pages get intensive wake-up throttling (one timer wake per minute after five minutes), on top of the Memory Saver's per-tab tiers. Background services Chromium starts for features Daybreak does not ship — translate, cast discovery, on-device ML hints, component updates, crash-report handlers — are switched off wholesale.</p>
-      </div>
-      <div class="card">
-        <h4>Memory</h4>
-        <p>The renderer process pool scales with your RAM (2–8 processes), so a dozen tabs share work sensibly instead of each paying a full process. A single warm spare renderer makes the next new tab instant, and steps aside automatically when the machine is memory-starved. The Memory Saver's freeze tier keeps parked tabs at the cost of their DOM alone.</p>
-      </div>
-      <div class="card">
-        <h4>Networking &amp; cache</h4>
-        <p>A 256 MB HTTP disk cache makes repeat visits dramatically cheaper, and shared tables (currency rates, weather, favicons) are fetched once per TTL for every open page and widget — the New Tab widget and the app share one request, never two.</p>
+    <div class="feat-visual">
+      <div class="visual">
+        <div class="vtag">daybreak://lock</div>
+        <div class="lock-card">
+          <div class="lock-ring"><svg viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></svg></div>
+          <div class="lt">Daybreak is locked</div>
+          <div class="ls">Enter your password to come back</div>
+          <div class="lock-field"><i></i><i></i><i></i><i></i><i></i><i class="h"></i><i class="h"></i><i class="h"></i></div>
+          <div class="lock-row"><span class="code">vault &middot; sealed</span><span class="code">2FA &middot; local</span></div>
+        </div>
       </div>
     </div>
-    <h3>Your dials (Settings → Performance)</h3>
-    <div class="tbl-wrap">
-      <table>
-        <thead><tr><th>Setting</th><th>Range</th><th>Default</th></tr></thead>
-        <tbody>
-          <tr><td><b>Memory Saver</b></td><td>on / off</td><td>On</td></tr>
-          <tr><td><b>Freeze inactive tabs after</b></td><td>1–60 minutes</td><td>3 minutes</td></tr>
-          <tr><td><b>Discard tabs when free memory falls below</b></td><td>0–16384 MB <span class="sub">0 = never discard</span></td><td>0 (disabled)</td></tr>
-          <tr><td><b>Frozen tab cap</b></td><td>0–500 <span class="sub">0 = unlimited</span></td><td>0 (disabled)</td></tr>
-          <tr><td><b>Never discard these sites</b></td><td>comma-separated hosts</td><td>empty</td></tr>
-        </tbody>
-      </table>
-    </div>
-    <div class="callout key">
-      <span class="c-title">Remember the rule</span>
-      <p>Whatever you set here, a frozen tab always comes back <b>exactly where you left it — without a reload</b>. The pressure tiers only ever discard when you explicitly enable them and the machine is genuinely out of room.</p>
-    </div>
-  </section>
+  </div>
 
-  <!-- ================= INSTALL ================= -->
-  <section class="block reveal" id="install">
-    <p class="eyebrow">Install</p>
-    <h2>Getting Daybreak</h2>
-    <p class="lead">Installers exist for all three desktop platforms; the same tree builds them.</p>
-    <div class="steps">
-      <div class="step"><div class="s-body">
-        <h4>Download the installer for your platform</h4>
-        <p><b>Windows</b> — the NSIS installer (<code class="inline">.exe</code>). <b>macOS</b> — the disk image (<code class="inline">.dmg</code>). <b>Linux</b> — the AppImage; make it executable and run.</p>
-      </div></div>
-      <div class="step"><div class="s-body">
-        <h4>Or run from source</h4>
-        <pre class="code">npm install
-npm start</pre>
-        <p>Any machine with Node.js and npm can run the browser directly from its folder.</p>
-      </div></div>
-      <div class="step"><div class="s-body">
-        <h4>Or build your own installer</h4>
-        <pre class="code">npm run dist</pre>
-        <p>Produces the platform's installer into <code class="inline">dist/</code> — signed builds need your own signing identity configured first.</p>
-      </div></div>
-      <div class="step"><div class="s-body">
-        <h4>First launch</h4>
-        <p>You land on the New Tab dashboard. Set the background from the pill at the bottom, drag your widgets into the order you like, and — if you want the locks — set both passwords under Settings → Lock.</p>
-      </div></div>
+  <div class="feat flip rv">
+    <div class="feat-copy">
+      <div class="feat-no">06 &mdash; PAGES THAT SURVIVE</div>
+      <h3>Save it once, read it forever &mdash; or split the screen instead</h3>
+      <p>Any page can be saved as a complete offline copy from its site-info popup: it opens exactly as saved, images and all, with no internet. Stale copies refresh themselves with one Update click.</p>
+      <ul>
+        <li><b>Saved pages</b> at <span class="code">daybreak://saved</span> &mdash; open, update, remove; works in private windows too.</li>
+        <li><b>Split screen</b> puts two pages side by side in one tab, each with its own controls.</li>
+        <li><b>Clipboard history</b> keeps the last 1,000 things you copied anywhere on the computer.</li>
+        <li><b>Full-text history and bookmarks</b> with folders, search, drag-to-reorder and a bookmarks bar.</li>
+      </ul>
     </div>
-  </section>
-
-  <!-- ================= DATA ================= -->
-  <section class="block reveal" id="data">
-    <p class="eyebrow">Your Data</p>
-    <h2>Where everything lives</h2>
-    <p class="lead">Daybreak keeps no secrets about its own storage: plain JSON files in your profile folder (<code class="inline">%APPDATA%/daybreak</code> on Windows, <code class="inline">~/Library/Application Support/daybreak</code> on macOS, <code class="inline">~/.config/daybreak</code> on Linux), plus two folders. The passwords file is encrypted; everything else is readable JSON you can back up by copying.</p>
-    <div class="tbl-wrap">
-      <table>
-        <thead><tr><th>File / folder</th><th>What it holds</th></tr></thead>
-        <tbody>
-          <tr><td><code class="inline">settings.json</code></td><td>Every preference — theme, homepage, backgrounds, locks, download rules, Memory Saver dials</td></tr>
-          <tr><td><code class="inline">bookmarks.json</code></td><td>Bookmarks and their folder tree</td></tr>
-          <tr><td><code class="inline">history.json</code></td><td>Browsing history</td></tr>
-          <tr><td><code class="inline">downloads.json</code></td><td>Download history and per-site folder rules</td></tr>
-          <tr><td><code class="inline">passwords.json</code></td><td>The encrypted password vault <span class="sub">sealed behind the vault password</span></td></tr>
-          <tr><td><code class="inline">saved-pages.json</code> + <code class="inline">Saved Pages/</code></td><td>The offline index and its MHTML copies</td></tr>
-          <tr><td><code class="inline">notes.json</code> · <code class="inline">calendar.json</code> · <code class="inline">reminders.json</code></td><td>Notes, events and Time-app reminders</td></tr>
-          <tr><td><code class="inline">clipboard.json</code> · <code class="inline">shared-store.json</code></td><td>Clipboard history; the data the apps and their New Tab widgets share</td></tr>
-          <tr><td><code class="inline">currency.json</code> · <code class="inline">favicon-cache.json</code> · <code class="inline">site-themes.json</code> · <code class="inline">site-images.json</code></td><td>Offline rate table, site icons, per-site theme and no-pictures choices</td></tr>
-          <tr><td><code class="inline">adblock-stats.json</code> · <code class="inline">permissions.json</code></td><td>Blocker counters; per-site permission decisions</td></tr>
-          <tr><td><code class="inline">lock.json</code> · <code class="inline">archived-tabs.json</code></td><td>The salted lock-password hash; archived ("deep parked") tabs</td></tr>
-          <tr><td>the download sidecars</td><td>Each paused/partial download keeps its segment table next to itself for resuming</td></tr>
-        </tbody>
-      </table>
-    </div>
-    <p style="color:var(--dim);font-size:14px">Private windows keep their session entirely in memory — nothing above is written while you browse privately.</p>
-  </section>
-
-  <!-- ================= FAQ ================= -->
-  <section class="block reveal" id="faq">
-    <p class="eyebrow">FAQ</p>
-    <h2>Questions, answered plainly</h2>
-    <details class="faq"><summary>Does Daybreak sync my data anywhere?</summary><div class="faq-a"><p>No. There is no account and no server. Everything Daybreak stores is on your device (see <a href="#data">Your Data</a>); back it up by copying the profile folder.</p></div></details>
-    <details class="faq"><summary>Will Memory Saver reload my pages?</summary><div class="faq-a"><p>Never for waking a frozen tab — that is the design's hard rule. Freezing keeps the page's DOM, scroll position and typed values in RAM, and clicking the tab resumes it in place, whether it was parked for three minutes or three days. The discard tier (the only one that reloads) ships disabled and only runs if you turn it on and the machine actually runs out of memory.</p></div></details>
-    <details class="faq"><summary>A parked tab feels slow for a second when I click it — why?</summary><div class="faq-a"><p>A long-frozen page spends its first moments re-rasterizing and warming up its engine. Daybreak waits for that: the wake ladder widens its patience with the park duration instead of falling back to a reload. One beat of thaw, then the exact page you left.</p></div></details>
-    <details class="faq"><summary>How do I change the lock screen's color?</summary><div class="faq-a"><p>By default it follows your home background (White home → White cover, Black → Black, and so on). To pin it independently: Settings → Lock → <i>Lock screen background</i> — Auto, White, Aurora, Black or a custom picture. The Daybreak mark and the unlock button always use the theme's accent color.</p></div></details>
-    <details class="faq"><summary>Can I limit how much bandwidth downloads use?</summary><div class="faq-a"><p>Yes — a per-download cap and a global cap, plus how many downloads may run in parallel. Settings → Downloads. The queue holds the rest until slots free up.</p></div></details>
-    <details class="faq"><summary>A download failed halfway — do I start over?</summary><div class="faq-a"><p>No. The engine keeps a segment table for every transfer, so retrying continues from the received segments, even after closing the browser. Finished downloads can be re-verified against their published checksum from the downloads page.</p></div></details>
-    <details class="faq"><summary>Where do saved pages go, and can they get stale?</summary><div class="faq-a"><p>Into the profile's <code class="inline">Saved Pages</code> folder as self-contained MHTML files. They open with zero connectivity. When the live page changes, use the manager's <b>Update</b> action — it re-fetches the source page and replaces your copy in place; the old file is only removed once the new one is safely on disk.</p></div></details>
-    <details class="faq"><summary>Does private mode leave anything behind?</summary><div class="faq-a"><p>Nothing that persists: private windows run on an in-memory session — no history, no closed-tab list, no password saving, no cache writes. (An offline page you explicitly save in a private window is still written to disk, like any download — it is an artifact you asked for.)</p></div></details>
-    <details class="faq"><summary>Why does the Currency or Weather widget sometimes show older data?</summary><div class="faq-a"><p>Both share one cached table per app — refreshed every 30 minutes (currency) or on its own cadence (weather) — so every window and widget reads the same copy, and a cached table also answers when you are offline, stamped as stale.</p></div></details>
-  </section>
-
-  <!-- ================= VERSIONS ================= -->
-  <section class="block reveal" id="history">
-    <p class="eyebrow">Version History</p>
-    <h2>How Daybreak got here</h2>
-    <div class="vlist">
-      <div class="vitem">
-        <span class="vtag">1.6.0 — current</span>
-        <h4>Locks, saved pages, backgrounds, currency — and the polish pass</h4>
-        <p>The browser lock and the password-vault seal; full-page offline saving with a manager that can update its copies; home backgrounds (White / Aurora / Black / custom upload) with the picker at the bottom of the New Tab; the Currency app and its New Tab widget; the Translate app with its right-click flow and offline history; the Memory Saver's no-reload guarantee made absolute; and a polish round — one consistent "New Tab" title, widget size buttons whose icon always matches the action, a cheaper idle sweep, a lock screen that follows the theme, and smoother one-shot motion everywhere.</p>
-      </div>
-      <div class="vitem">
-        <span class="vtag">1.5.0</span>
-        <h4>Naming, instant internal pages, download-log hygiene</h4>
-        <p>Lowercase file naming across the project, instant loading for internal pages (with the parked-spare renderer that makes new tabs open pre-painted), a fixed probe-error log line and tightened download metadata.</p>
-      </div>
-      <div class="vitem">
-        <span class="vtag">1.4.0</span>
-        <h4>The download engine comes of age</h4>
-        <p>Multi-connection segmented transfers, resume across restarts, the parallel queue with bandwidth caps and the per-host fairness governor, checksum verification — and the test harness that keeps it honest.</p>
-      </div>
-      <div class="vitem">
-        <span class="vtag">1.3.0</span>
-        <h4>The tiered tab lifecycle</h4>
-        <p>The three-tier Memory Saver (throttle / freeze / pressure-discard) with its protection list, manual parking and archiving, and the scroll-and-form snapshot system that brings a restored tab back where you left it.</p>
-      </div>
-      <div class="vitem">
-        <span class="vtag">1.0 – 1.2</span>
-        <h4>The foundation</h4>
-        <p>The multi-tab WebContentsView architecture, split screen, groups and pins, bookmarks and history, private windows, the ad blocker, the password manager, and the first built-in apps.</p>
+    <div class="feat-visual">
+      <div class="visual">
+        <div class="vtag">daybreak://saved</div>
+        <div class="sv-card">
+          <div class="sv-top">
+            <div class="sv-fav">W</div>
+            <div><div class="sv-tt">The complete field guide</div><div class="sv-uu">example.com/field-guide</div></div>
+            <span class="sv-badge">OFFLINE</span>
+          </div>
+          <div class="sv-lines"><i></i><i></i><i></i></div>
+          <div class="sv-actions"><span class="code">Open</span><span class="code">Update page</span><span class="code">Remove</span></div>
+        </div>
+        <div class="sv-card" style="margin-top:12px">
+          <div class="sv-top">
+            <div class="sv-fav" style="background:rgba(43,111,217,.12);color:var(--blue)">R</div>
+            <div><div class="sv-tt">Release checklist 1.6.0</div><div class="sv-uu">intranet.local/checklists/160</div></div>
+            <span class="sv-badge" style="color:var(--amber-deep);background:var(--amber-soft)">UPDATING&hellip;</span>
+          </div>
+          <div class="sv-lines"><i style="width:92%"></i><i style="width:70%"></i></div>
+        </div>
       </div>
     </div>
-  </section>
+  </div>
+</section>
+
+<!-- ================= APPS ================= -->
+<section id="apps">
+  <p class="eyebrow rv">Built-in apps</p>
+  <h2 class="rv">Twelve apps that <em>ship inside</em></h2>
+  <p class="lead rv">Reach them from the home board, the three-dot menu, or the hub at <span class="code">daybreak://apps</span>. Each one is a real tool, not a bookmark to a website &mdash; and each one keeps its data on your disk.</p>
+  <div class="apps-grid">
+    <div class="app rv"><div class="mark">&#10003;</div><div class="nm">Tasks</div><div class="ds">Local to-dos with due dates, filters and a progress line. Open items mirror onto the home board.</div><span class="code">daybreak://tasks</span></div>
+    <div class="app rv"><div class="mark">N</div><div class="nm">Notes</div><div class="ds">A full writing app: word-processor editing, Markdown shortcuts, real math formulas. Autosaved.</div><span class="code">daybreak://notes</span></div>
+    <div class="app rv"><div class="mark">31</div><div class="nm">Calendar</div><div class="ds">Month, week and day views, colored calendars, drag-to-move events. Everything stays local.</div><span class="code">daybreak://calendar</span></div>
+    <div class="app rv"><div class="mark">&deg;</div><div class="nm">Weather</div><div class="ds">Current conditions, 24 hours and a 7-day outlook for your saved places, in &deg;C or &deg;F.</div><span class="code">daybreak://weather</span></div>
+    <div class="app rv"><div class="mark">T</div><div class="nm">Time</div><div class="ds">A desk clock with world clocks for the cities you follow, plus reminders with real notifications.</div><span class="code">daybreak://time</span></div>
+    <div class="app rv"><div class="mark">2F</div><div class="nm">Authenticator</div><div class="ds">Two-factor codes, generated and stored entirely on this device.</div><span class="code">daybreak://2FA</span></div>
+    <div class="app rv"><div class="mark">CB</div><div class="nm">Clipboard history</div><div class="ds">The last 1,000 things you copied anywhere on the computer, searchable, one click to restore.</div><span class="code">daybreak://clipboard</span></div>
+    <div class="app rv"><div class="mark">&euro;</div><div class="nm">Currency</div><div class="ds">A live converter for 160+ currencies with a searchable rate table. Shares rates with the home widget.</div><span class="code">daybreak://currency</span></div>
+    <div class="app rv"><div class="mark">A&#257;</div><div class="nm">Translate</div><div class="ds">100+ languages with the provider you choose &mdash; built-ins or your own endpoint. Works offline for anything translated before.</div><span class="code">daybreak://translate</span></div>
+    <div class="app rv"><div class="mark">&#8675;</div><div class="nm">Saved pages</div><div class="ds">Full offline copies of web pages. They open exactly as saved, with no internet. Update in one click.</div><span class="code">daybreak://saved</span></div>
+    <div class="app rv"><div class="mark">&#9935;</div><div class="nm">Ad blocker</div><div class="ds">A curated tracker and ad host list with a live counter and per-site exceptions.</div><span class="code">daybreak://adblock</span></div>
+    <div class="app rv"><div class="mark">&#9211;</div><div class="nm">Performance</div><div class="ds">The Memory Saver dashboard: live tiers per tab, parked tabs, archives and free RAM.</div><span class="code">daybreak://performance</span></div>
+  </div>
+</section>
+
+<!-- ================= FAQ + MAP ================= -->
+<section id="pages">
+  <p class="eyebrow rv">Internal pages</p>
+  <h2 class="rv">The <em>daybreak://</em> map</h2>
+  <p class="lead rv">Every built-in page lives on its own address &mdash; type them like URLs, or reach them from the sidebar and the Apps hub.</p>
+  <div class="tbl-wrap rv">
+    <table>
+      <thead><tr><th>Address</th><th>Page</th></tr></thead>
+      <tbody>
+        <tr><td><span class="code">daybreak://home</span></td><td>The New Tab dashboard <span class="sub">also answers daybreak://newtab</span></td></tr>
+        <tr><td><span class="code">daybreak://apps</span></td><td>The Apps hub</td></tr>
+        <tr><td><span class="code">daybreak://translate</span></td><td>Translate app <span class="sub">providers, settings, history</span></td></tr>
+        <tr><td><span class="code">daybreak://currency</span></td><td>Currency app and rate table</td></tr>
+        <tr><td><span class="code">daybreak://downloads</span></td><td>Downloads &mdash; progress, pause/resume, verify</td></tr>
+        <tr><td><span class="code">daybreak://saved</span></td><td>Saved pages manager &mdash; open, update, remove</td></tr>
+        <tr><td><span class="code">daybreak://passwords</span></td><td>Password vault <span class="sub">behind the vault gate</span></td></tr>
+        <tr><td><span class="code">daybreak://settings</span></td><td>Settings &mdash; appearance, privacy, downloads, performance, lock</td></tr>
+        <tr><td><span class="code">daybreak://performance</span></td><td>Memory Saver dashboard</td></tr>
+        <tr><td><span class="code">daybreak://bookmarks</span> &middot; <span class="code">daybreak://history</span></td><td>Bookmarks manager &middot; browsing history</td></tr>
+        <tr><td><span class="code">daybreak://notes</span> &middot; <span class="code">daybreak://tasks</span> &middot; <span class="code">daybreak://calendar</span></td><td>Notes &middot; Tasks &middot; Calendar</td></tr>
+        <tr><td><span class="code">daybreak://weather</span> &middot; <span class="code">daybreak://time</span> &middot; <span class="code">daybreak://2FA</span></td><td>Weather &middot; Time &middot; Authenticator</td></tr>
+        <tr><td><span class="code">daybreak://clipboard</span> &middot; <span class="code">daybreak://adblock</span> &middot; <span class="code">daybreak://about</span></td><td>Clipboard history &middot; Ad blocker &middot; About</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="rv" style="color:var(--faint);font-size:14px;margin-top:14px">Two more addresses are managed by the browser itself: <span class="code">daybreak://lock</span> (the lock cover) and <span class="code">daybreak://error</span> (network-error pages). You never need to type either.</p>
+</section>
+
+<section id="shortcuts">
+  <p class="eyebrow rv">Shortcuts</p>
+  <h2 class="rv">The keyboard map</h2>
+  <p class="lead rv">The shortcuts Daybreak answers, everywhere in the browser.</p>
+  <div class="tbl-wrap rv">
+    <table>
+      <thead><tr><th>Action</th><th>Windows / Linux</th><th>macOS</th></tr></thead>
+      <tbody>
+        <tr><td><b>New tab</b></td><td><kbd>Ctrl</kbd> <kbd>T</kbd></td><td><kbd>&#8984;</kbd> <kbd>T</kbd></td></tr>
+        <tr><td><b>Close tab</b></td><td><kbd>Ctrl</kbd> <kbd>W</kbd></td><td><kbd>&#8984;</kbd> <kbd>W</kbd></td></tr>
+        <tr><td><b>Reopen closed tab</b></td><td><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>T</kbd></td><td><kbd>&#8984;</kbd> <kbd>&#8679;</kbd> <kbd>T</kbd></td></tr>
+        <tr><td><b>New private window</b></td><td><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>N</kbd></td><td><kbd>&#8984;</kbd> <kbd>&#8679;</kbd> <kbd>N</kbd></td></tr>
+        <tr><td><b>Reload page</b></td><td><kbd>Ctrl</kbd> <kbd>R</kbd></td><td><kbd>&#8984;</kbd> <kbd>R</kbd></td></tr>
+        <tr><td><b>Focus address bar</b></td><td><kbd>Ctrl</kbd> <kbd>L</kbd></td><td><kbd>&#8984;</kbd> <kbd>L</kbd></td></tr>
+        <tr><td><b>Find in page</b></td><td><kbd>Ctrl</kbd> <kbd>F</kbd></td><td><kbd>&#8984;</kbd> <kbd>F</kbd></td></tr>
+        <tr><td><b>Bookmark this page</b></td><td><kbd>Ctrl</kbd> <kbd>D</kbd></td><td><kbd>&#8984;</kbd> <kbd>D</kbd></td></tr>
+        <tr><td><b>Duplicate tab</b></td><td><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>D</kbd></td><td><kbd>&#8984;</kbd> <kbd>&#8679;</kbd> <kbd>D</kbd></td></tr>
+        <tr><td><b>View page source</b></td><td><kbd>Ctrl</kbd> <kbd>U</kbd></td><td><kbd>&#8984;</kbd> <kbd>U</kbd></td></tr>
+        <tr><td><b>Mute / unmute tab</b></td><td><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>M</kbd></td><td><kbd>&#8984;</kbd> <kbd>&#8679;</kbd> <kbd>M</kbd></td></tr>
+        <tr><td><b>Lock the browser</b></td><td><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>L</kbd></td><td><kbd>&#8984;</kbd> <kbd>&#8679;</kbd> <kbd>L</kbd></td></tr>
+        <tr><td><b>Back / Forward</b></td><td><kbd>Alt</kbd> <kbd>&#8592;</kbd> / <kbd>&#8594;</kbd></td><td><kbd>&#8997;</kbd> <kbd>&#8592;</kbd> / <kbd>&#8594;</kbd></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="rv" style="color:var(--faint);font-size:14px;margin-top:14px">Middle-clicking a link, bookmark or tile opens it in a background tab. Right-click almost anything for its own menu &mdash; tabs, tiles, page content and downloads all have one.</p>
+</section>
+
+<section id="faq">
+  <p class="eyebrow rv">FAQ</p>
+  <h2 class="rv">Fair questions, <em>straight answers</em></h2>
+  <p class="lead rv"></p>
+  <div class="faq rv">
+    <details>
+      <summary><span class="n">01</span>What exactly does "local-first" mean here?</summary>
+      <div class="a">Every store &mdash; history, bookmarks, passwords, notes, tasks, translations, saved pages &mdash; is a plain file on your disk. There is no account to create, no telemetry to opt out of, and no sync server to trust. Backing up your data means copying files; leaving means deleting them.</div>
+    </details>
+    <details>
+      <summary><span class="n">02</span>How does translation work without internet?</summary>
+      <div class="a">Honestly. Every translation is remembered locally; when the network is gone, the engine answers exact repeats from that history and marks them "from history &mdash; offline". A text that was never translated before reports that it cannot be translated instead of making something up. With a self-hosted provider on your own network, even first-time translations can work offline.</div>
+    </details>
+    <details>
+      <summary><span class="n">03</span>Can I use my own translation service?</summary>
+      <div class="a">Yes &mdash; that is the point of the provider system. Settings &rarr; Your providers takes any translate-shaped REST endpoint: a URL template with {text}, {from} and {to}, GET or POST, an optional JSON path to the answer, and an API key in a header or the query string. The Test button runs one real request before you save. A chosen provider is asked alone &mdash; your text is never rerouted to another service behind your back.</div>
+    </details>
+    <details>
+      <summary><span class="n">04</span>Will the Memory Saver reload my pages?</summary>
+      <div class="a">No &mdash; that is the line the design refuses to cross. Frozen and parked tabs keep their live state; clicking back into them restores the page exactly as you left it, scroll position included. Discarding (the last tier, only under real memory pressure) reloads from cache and restores the page state, and a discarded tab is announced, never silent.</div>
+    </details>
+    <details>
+      <summary><span class="n">05</span>Is the download engine resumable across restarts?</summary>
+      <div class="a">Yes. Each download keeps a stateful temporary file, so an interrupted transfer &mdash; paused, network loss, or the browser closed &mdash; continues from the exact byte where it stopped. Segments run in parallel (up to 8 connections by default), the speed limit holds across all of them, and an expected checksum is verified before the file is called done.</div>
+    </details>
+    <details>
+      <summary><span class="n">06</span>Where are the release notes?</summary>
+      <div class="a">Version 1.6.0's changes &mdash; the lock screens, saved pages, backgrounds, the Currency and Translate apps, and this round's provider system, translation popup and home widget &mdash; are documented in <span class="code">RELEASE_NOTES_1.6.0.md</span> and the <span class="code">CHANGELOG.md</span> that ships alongside the app. The About page at <span class="code">daybreak://about</span> shows the running version any time.</div>
+    </details>
+  </div>
+</section>
+
+<section id="get" class="get">
+  <div class="panel rv">
+    <p class="eyebrow" style="justify-content:center;display:flex">Ready when you are</p>
+    <h2>Start the day <em>already ahead</em></h2>
+    <p class="lead" style="max-width:520px;margin:0 auto 30px">Daybreak 1.6.0 installs on Windows, macOS and Linux. No account, no setup wizard that sells you anything &mdash; just a browser that keeps its promises.</p>
+    <div class="cta-row" style="justify-content:center">
+      <a class="btn primary" href="#top"><svg viewBox="0 0 24 24"><path d="M12 3v11"/><polyline points="7.5 10 12 14.5 16.5 10"/><path d="M5 19h14"/></svg>Download for your platform</a>
+      <a class="btn ghost" href="#tour">Re-read the tour</a>
+    </div>
+    <p class="fine">Built and maintained by WhiteDragon Software &middot; version 1.6.0 &middot; see <span class="code">daybreak://about</span> inside the app</p>
+  </div>
+</section>
 
 </main>
 
 <footer>
   <div class="foot-in">
-    <span class="brand"><span class="mark"></span>Daybreak</span>
-    <span>Version 1.6.0 · Built by WhiteDragon Software</span>
-    <span>Local-first · No accounts · No telemetry</span>
+    <a class="brand" href="#top"><span class="ring" aria-hidden="true"></span>Daybreak</a>
+    <div class="foot-links">
+      <a href="#tour">Product tour</a>
+      <a href="#apps">Apps</a>
+      <a href="#downloads">Downloads</a>
+      <a href="#performance">Performance</a>
+      <a href="#translate">Translate</a>
+      <a href="#faq">FAQ</a>
+    </div>
+    <span>&copy; 2026 WhiteDragon Software &middot; v1.6.0 &middot; local-first, always</span>
   </div>
 </footer>
 
 <script>
-(function () {
-  // ---- light / dark toggle (remembered per visitor of the hosted page) ----
-  var root = document.documentElement;
-  var stored = null;
-  try { stored = localStorage.getItem('daybreak-docs-theme'); } catch (e) {}
-  var prefersDark = false;
-  try { prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches; } catch (e) {}
-  root.setAttribute('data-theme', stored === 'dark' || stored === 'light' ? stored : (prefersDark ? 'dark' : 'light'));
-  document.getElementById('themeBtn').addEventListener('click', function () {
-    var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-    root.setAttribute('data-theme', next);
-    try { localStorage.setItem('daybreak-docs-theme', next); } catch (e) {}
-  });
+  (function () {
+    // Theme: persists across visits, respects the OS preference on first load.
+    var btn = document.getElementById('themeBtn');
+    var root = document.documentElement;
+    try {
+      var saved = localStorage.getItem('dbDocsTheme');
+      if (!saved) saved = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      root.setAttribute('data-theme', saved);
+    } catch (e) { /* keep the default */ }
+    btn.addEventListener('click', function () {
+      var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      try { localStorage.setItem('dbDocsTheme', next); } catch (e) { /* session-only */ }
+    });
 
-  // ---- one-shot reveal on scroll ----
-  var revealEls = document.querySelectorAll('.reveal');
-  var reduced = false;
-  try { reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) {}
-  if (!('IntersectionObserver' in window) || reduced) {
-    revealEls.forEach(function (el) { el.classList.add('in'); });
-  } else {
-    var io = new IntersectionObserver(function (entries) {
-      entries.forEach(function (entry) {
-        if (entry.isIntersecting) { entry.target.classList.add('in'); io.unobserve(entry.target); }
-      });
-    }, { rootMargin: '0px 0px -8% 0px', threshold: 0.06 });
-    revealEls.forEach(function (el) { io.observe(el); });
-  }
-
-  // ---- scrollspy: highlight the section currently on screen ----
-  var links = Array.prototype.slice.call(document.querySelectorAll('#navLinks a'));
-  var byId = {};
-  links.forEach(function (a) { byId[a.getAttribute('href').slice(1)] = a; });
-  var sections = Array.prototype.slice.call(document.querySelectorAll('section.block'));
-  function spy() {
-    var current = sections[0] ? sections[0].id : '';
-    var probe = window.scrollY + 120;
-    for (var i = 0; i < sections.length; i++) {
-      if (sections[i].offsetTop <= probe) current = sections[i].id;
+    // Reveal on scroll: one IntersectionObserver, transform-only motion.
+    var els = document.querySelectorAll('.rv');
+    if ('IntersectionObserver' in window && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      var io = new IntersectionObserver(function (entries) {
+        entries.forEach(function (en) {
+          if (en.isIntersecting) { en.target.classList.add('in'); io.unobserve(en.target); }
+        });
+      }, { threshold: 0.12, rootMargin: '0px 0px -40px 0px' });
+      els.forEach(function (el) { io.observe(el); });
+    } else {
+      els.forEach(function (el) { el.classList.add('in'); });
     }
-    links.forEach(function (a) { a.classList.remove('active'); });
-    if (byId[current]) byId[current].classList.add('active');
-  }
-  var spyTick = false;
-  window.addEventListener('scroll', function () {
-    if (spyTick) return;
-    spyTick = true;
-    requestAnimationFrame(function () { spy(); spyTick = false; });
-  }, { passive: true });
-  spy();
-})();
+
+    // Active section highlight in the nav.
+    var links = document.querySelectorAll('.nav-links a');
+    var map = {};
+    links.forEach(function (a) {
+      var id = (a.getAttribute('href') || '').slice(1);
+      if (id) map[id] = a;
+    });
+    if ('IntersectionObserver' in window) {
+      var sec = new IntersectionObserver(function (entries) {
+        entries.forEach(function (en) {
+          if (en.isIntersecting && map[en.target.id]) {
+            links.forEach(function (a) { a.classList.remove('on'); });
+            map[en.target.id].classList.add('on');
+          }
+        });
+      }, { rootMargin: '-30% 0px -60% 0px' });
+      Object.keys(map).forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) sec.observe(el);
+      });
+    }
+  })();
 </script>
 </body>
 </html>
