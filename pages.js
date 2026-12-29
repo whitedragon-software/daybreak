@@ -4016,6 +4016,13 @@ function settingsPage() {
       }
       .s-ctl input[type="number"]:focus { border-color: var(--accent); }
       .st-home input[type="text"] { width: 240px; }
+      /* Site settings: grouped per-site rule blocks — one quiet group per
+         origin with its remembered settings as sub-lines, so a site with
+         several rules reads as one entry instead of N loose rows. */
+      .srow.ss-site { align-items: flex-start; }
+      .srow.ss-site .s-title { margin-bottom: 3px; }
+      .srow.ss-site .s-desc.ss-rule { padding: 1px 0; }
+      .s-ctl select + select { margin-left: 6px; }
       .se-option {
         display: flex; align-items: flex-start; gap: 14px;
         padding: 13px 20px; cursor: pointer; border-top: 1px solid var(--border);
@@ -4102,6 +4109,18 @@ function settingsPage() {
                   <div class="s-desc">White, the Aurora gradient, Black, or your own picture — picked on the home page itself with its Background button at the bottom of the page</div>
                 </div>
                 <div class="s-ctl"><button class="secondary" id="openHomeBackground">Open home page</button></div>
+              </div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">PDF viewer theme</div>
+                  <div class="s-desc">The chrome around PDF documents — the reader is white by default and the document pages keep their own colors either way; the toolbar switch applies the same choice</div>
+                </div>
+                <div class="s-ctl">
+                  <select id="pdfViewerTheme" aria-label="PDF viewer theme">
+                    <option value="light">Light</option>
+                    <option value="dark">Dark</option>
+                  </select>
+                </div>
               </div>
             </div>
           </section>
@@ -4336,27 +4355,73 @@ function settingsPage() {
               <div class="srow">
                 <div class="s-main">
                   <div class="s-title">Permissions websites ask for</div>
-                  <div class="s-desc">Choose what any site gets by default. "Ask" raises a prompt under the toolbar the moment a site needs something; answering Allow or Block there can remember that site — every remembered choice is listed below.</div>
+                  <div class="s-desc">The default for every site. "Ask" shows a prompt under the toolbar when a site needs something; answering Allow or Block there can remember that site — remembered choices are listed under Site rules.</div>
                 </div>
               </div>
               <div id="permDefaults"></div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Site rules</div>
+                  <div class="s-desc">Choices remembered for one site — a site rule always wins over the defaults above. Grouped by site; Remove falls that site back to the defaults.</div>
+                </div>
+                <div class="s-ctl"><select id="permAddKind" aria-label="Permission"></select><select id="permAddValue" aria-label="Setting"><option value="allow">Allow</option><option value="block">Block</option></select></div>
+              </div>
               <div id="permSites"></div>
               <div class="srow">
                 <div class="s-main">
-                  <div class="s-title">Add a site rule</div>
-                  <div class="s-desc">Allow or block one permission for one site — a site rule always wins over the default above</div>
+                  <div class="s-desc">Add a rule — type a site, pick the permission and the setting, then press Add</div>
                   <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
                     <input type="text" id="permOrigin" placeholder="https://example.com" spellcheck="false" aria-label="Site" style="flex:1;min-width:170px;padding:6px 9px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font-size:12.5px;outline:none">
-                    <select id="permAddKind" aria-label="Permission"></select>
-                    <select id="permAddValue" aria-label="Setting"><option value="allow">Allow</option><option value="block">Block</option></select>
                     <button class="secondary" id="permAddBtn">Add</button>
                   </div>
                 </div>
               </div>
+            </div>
+            <div class="card">
+              <h2>Website theme rules</h2>
               <div class="srow">
                 <div class="s-main">
-                  <div class="s-title">Download folders</div>
-                  <div class="s-desc">Give one site its own download folder — everything downloaded from that exact host lands there, while every other download keeps going to the folder chosen under Downloads &rarr; Location. A rule matches the exact host only: <strong>demo.sth.com</strong> never applies to <strong>sth.com</strong>, to another subdomain, or to any other site. Rules are off by default — pick a folder to turn one on, and the toggle switches it off without losing the folder.</div>
+                  <div class="s-title">Force how one site renders</div>
+                  <div class="s-desc">Dark uses the site's own dark styling and auto-darkens sites without one; Light forces the light look. The site-info popup's Website theme section sets the same rule.</div>
+                </div>
+              </div>
+              <div id="siteThemeRules"></div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-desc">Add a theme rule — type a site and pick how it should render</div>
+                  <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+                    <input type="text" id="siteThemeOrigin" placeholder="https://example.com" spellcheck="false" aria-label="Site for the theme rule" style="flex:1;min-width:170px;padding:6px 9px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font-size:12.5px;outline:none">
+                    <select id="siteThemeValue" aria-label="Theme"><option value="dark">Dark</option><option value="light">Light</option></select>
+                    <button class="secondary" id="siteThemeAddBtn">Add</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <h2>Pictures</h2>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Load pages without images</div>
+                  <div class="s-desc">A site on this list loads text and layout only — photos, thumbnails and banner graphics never load. Handy for slow or metered connections; the site-info popup sets the same rule.</div>
+                </div>
+              </div>
+              <div id="siteImageRules"></div>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-desc">Add a site — its pages will load without images</div>
+                  <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">
+                    <input type="text" id="siteImageOrigin" placeholder="https://example.com" spellcheck="false" aria-label="Site for the no-picture rule" style="flex:1;min-width:170px;padding:6px 9px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font-size:12.5px;outline:none">
+                    <button class="secondary" id="siteImageAddBtn">Add</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="card">
+              <h2>Download folders</h2>
+              <div class="srow">
+                <div class="s-main">
+                  <div class="s-title">Give one site its own download folder</div>
+                  <div class="s-desc">Everything downloaded from that exact host lands there; every other download keeps the folder chosen under Downloads &rarr; Location. A rule matches the exact host only: <strong>demo.sth.com</strong> never applies to <strong>sth.com</strong> or another subdomain. Rules are off by default — pick a folder to turn one on, and the toggle switches it off without losing the folder.</div>
                 </div>
               </div>
               <div id="dlSiteFolders"></div>
@@ -4425,9 +4490,14 @@ function settingsPage() {
       document.getElementById('homepage').value = s.homepage || 'daybreak://newtab';
       var radio = document.querySelector('input[name="searchEngine"][value="' + (s.searchEngine || 'google') + '"]');
       if (radio) radio.checked = true;
+      document.getElementById('pdfViewerTheme').value = s.pdfViewerTheme === 'dark' ? 'dark' : 'light';
       lockBgPaint(s);
       __dbApplyDark(s);
     }).catch(function () {});
+
+    document.getElementById('pdfViewerTheme').addEventListener('change', function () {
+      API.setSettings({ pdfViewerTheme: this.value }).catch(function () { showToast('Could not save the setting'); });
+    });
 
     // ---------- lock (1.6.0) ----------
     // Both switches live behind the lock password's existence: without one,
@@ -4739,10 +4809,13 @@ function settingsPage() {
 
     // ---------- Site settings: permission defaults + site exceptions ----------
     // One row per permission kind (the Ask/Allow/Block default), then every
-    // remembered site rule, then the add form. All values live in the main
-    // process's permissions.json; the bridge calls validate everything
-    // there, so a bad origin or an unknown kind simply returns not-ok and
-    // the toast says so instead of silently keeping stale UI.
+    // remembered site rule GROUPED BY SITE (one compact block per origin —
+    // the setting each kind is pinned to, and one Remove that falls the
+    // whole site back to the defaults), then the add form's pickers in the
+    // section header. All values live in the main process's permissions.json;
+    // the bridge calls validate everything there, so a bad origin or an
+    // unknown kind simply returns not-ok and the toast says so instead of
+    // silently keeping stale UI.
     var permLabels = {};
     function permSettingLabel(v) { return v === 'allow' ? 'Allowed' : v === 'block' ? 'Blocked' : 'Ask'; }
     function renderPermRules(rules) {
@@ -4768,22 +4841,36 @@ function settingsPage() {
           }).catch(function () { showToast('Could not save the setting'); });
         });
       });
+      // Site rules grouped by origin — one quiet group header per site,
+      // one row per remembered kind, one Remove per site (not per kind).
       var sites = rules.sites || [];
-      var sHtml;
       if (!sites.length) {
-        sHtml = '<div class="srow"><div class="s-main"><div class="s-desc">No site rules yet — every site follows the defaults above until a prompt is answered with Allow or Block, or a rule is added below.</div></div></div>';
+        s.innerHTML = '<div class="srow"><div class="s-main"><div class="s-desc">No site rules yet — every site follows the defaults above until a prompt is answered with Allow or Block, or a rule is added below.</div></div></div>';
       } else {
-        sHtml = sites.map(function (r) {
-          var kl = (rules.labels && rules.labels[r.kind]) || r.kind;
-          return '<div class="srow"><div class="s-main"><div class="s-title">' + escapeHtml(r.origin) + '</div>' +
-            '<div class="s-desc">' + escapeHtml(kl) + ' — ' + permSettingLabel(r.setting) + '</div></div>' +
-            '<div class="s-ctl"><button class="icon-btn" data-porigin="' + escapeHtml(r.origin) + '" data-pkind="' + escapeHtml(r.kind) + '">Remove</button></div></div>';
+        var byOrigin = {};
+        sites.forEach(function (r) { (byOrigin[r.origin] = byOrigin[r.origin] || []).push(r); });
+        s.innerHTML = Object.keys(byOrigin).sort().map(function (origin) {
+          var rows = byOrigin[origin].map(function (r) {
+            var kl = (rules.labels && rules.labels[r.kind]) || r.kind;
+            return '<div class="s-desc ss-rule">' + escapeHtml(kl) + ' — ' + permSettingLabel(r.setting) + '</div>';
+          }).join('');
+          return '<div class="srow ss-site"><div class="s-main"><div class="s-title">' + escapeHtml(origin) + '</div>' + rows + '</div>' +
+            '<div class="s-ctl"><button class="icon-btn" data-porigin="' + escapeHtml(origin) + '">Remove</button></div></div>';
         }).join('');
       }
-      s.innerHTML = sHtml;
       s.querySelectorAll('button[data-porigin]').forEach(function (btn) {
         btn.addEventListener('click', function () {
-          API.removePermissionSiteRule(btn.getAttribute('data-porigin'), btn.getAttribute('data-pkind')).then(loadPermRules);
+          var origin = btn.getAttribute('data-porigin');
+          var kinds = sites.filter(function (r) { return r.origin === origin; });
+          // Remove kind by kind until the site is clean; each call is
+          // independent, so the last one leaves nothing behind.
+          var chain = Promise.resolve();
+          kinds.forEach(function (r) {
+            chain = chain.then(function () {
+              return API.removePermissionSiteRule(origin, r.kind);
+            });
+          });
+          chain.then(loadPermRules).catch(function () { showToast('Could not remove the rule'); loadPermRules(); });
         });
       });
     }
@@ -4793,6 +4880,8 @@ function settingsPage() {
         if (!rules) return;
         permLabels = rules.labels || {};
         renderPermRules(rules);
+        renderSiteThemeRules(rules.themes || []);
+        renderSiteImageRules(rules.images || []);
         var ak = document.getElementById('permAddKind');
         if (ak) {
           ak.innerHTML = (rules.kinds || []).map(function (k) {
@@ -4817,6 +4906,82 @@ function settingsPage() {
     });
     document.getElementById('permOrigin').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); document.getElementById('permAddBtn').click(); }
+    });
+
+    // ---------- Site settings: website theme + no-picture rules ----------
+    // Both ride the same perm:getRules read (main.js attaches the flat
+    // lists), are written through their dedicated handlers, and are removed
+    // by writing the default back — one Add row per card, one Remove per
+    // row, exactly the Site rules rhythm.
+    function renderSiteThemeRules(rows) {
+      var el = document.getElementById('siteThemeRules');
+      if (!el) return;
+      if (!rows.length) {
+        el.innerHTML = '<div class="srow"><div class="s-main"><div class="s-desc">No theme rules yet — every site renders with its own look.</div></div></div>';
+        return;
+      }
+      el.innerHTML = rows.map(function (r) {
+        return '<div class="srow"><div class="s-main"><div class="s-title">' + escapeHtml(r.origin) + '</div>' +
+          '<div class="s-desc">' + (r.value === 'dark' ? 'Dark' : 'Light') + '</div></div>' +
+          '<div class="s-ctl"><button class="icon-btn" data-stheme="' + escapeHtml(r.origin) + '">Remove</button></div></div>';
+      }).join('');
+      el.querySelectorAll('button[data-stheme]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          API.setSiteTheme(btn.getAttribute('data-stheme'), 'default').then(loadPermRules)
+            .catch(function () { showToast('Could not remove the rule'); loadPermRules(); });
+        });
+      });
+    }
+    function renderSiteImageRules(rows) {
+      var el = document.getElementById('siteImageRules');
+      if (!el) return;
+      if (!rows.length) {
+        el.innerHTML = '<div class="srow"><div class="s-main"><div class="s-desc">No sites on the list — every site loads its pictures.</div></div></div>';
+        return;
+      }
+      el.innerHTML = rows.map(function (r) {
+        return '<div class="srow"><div class="s-main"><div class="s-title">' + escapeHtml(r.origin) + '</div>' +
+          '<div class="s-desc">Pictures blocked</div></div>' +
+          '<div class="s-ctl"><button class="icon-btn" data-simg="' + escapeHtml(r.origin) + '">Remove</button></div></div>';
+      }).join('');
+      el.querySelectorAll('button[data-simg]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          API.setSiteImages(btn.getAttribute('data-simg'), 'default').then(loadPermRules)
+            .catch(function () { showToast('Could not remove the rule'); loadPermRules(); });
+        });
+      });
+    }
+    document.getElementById('siteThemeAddBtn').addEventListener('click', function () {
+      var origin = document.getElementById('siteThemeOrigin').value.trim();
+      if (!origin) { showToast('Type a site first, e.g. https://example.com'); return; }
+      if (!/^https?:\\/\\//i.test(origin)) origin = 'https://' + origin;
+      API.setSiteTheme(origin, document.getElementById('siteThemeValue').value)
+        .then(function (res) {
+          if (res && res.ok === false) { showToast('That site is not a valid URL'); return; }
+          document.getElementById('siteThemeOrigin').value = '';
+          showToast('Theme rule saved');
+          loadPermRules();
+        })
+        .catch(function () { showToast('Could not save the rule'); });
+    });
+    document.getElementById('siteThemeOrigin').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); document.getElementById('siteThemeAddBtn').click(); }
+    });
+    document.getElementById('siteImageAddBtn').addEventListener('click', function () {
+      var origin = document.getElementById('siteImageOrigin').value.trim();
+      if (!origin) { showToast('Type a site first, e.g. https://example.com'); return; }
+      if (!/^https?:\\/\\//i.test(origin)) origin = 'https://' + origin;
+      API.setSiteImages(origin, 'block')
+        .then(function (res) {
+          if (res && res.ok === false) { showToast('That site is not a valid URL'); return; }
+          document.getElementById('siteImageOrigin').value = '';
+          showToast('Pictures blocked for that site');
+          loadPermRules();
+        })
+        .catch(function () { showToast('Could not save the rule'); });
+    });
+    document.getElementById('siteImageOrigin').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); document.getElementById('siteImageAddBtn').click(); }
     });
 
     // ---------- Site settings: per-site download folders ----------
@@ -14822,7 +14987,917 @@ ${script}</script>
 </html>`;
 }
 
-// ---------------- error page ----------------
+// ---------------- PDF viewer (daybreak://pdf, 1.6.0) ----------------
+//
+// Daybreak's own PDF reader. The built-in Chromium viewer is bypassed at
+// the network layer (see main.js's application/pdf redirect): a main-frame
+// PDF lands here, on daybreak://pdf?src=…, and renders through Daybreak's
+// PDF engine — ONE generated file, daybreak://vendor/pdf-engine.js, that
+// carries Mozilla's PDF.js (API module + parsing/render worker) plus every
+// CMap table and standard font file inside it as base64 payloads (see
+// VENDOR_DIST in main.js). The page hands PDF.js the embedded tables from
+// memory through its BinaryDataFactory hook, so there are no per-file
+// vendor URLs any more — the whole engine is one script load.
+//
+// The document's URL rides the query string; the bytes arrive over
+// pdf:fetchSource (net.fetch for the web, the filesystem for file://). The
+// address bar and the tab strip still name the DOCUMENT — main.js rewrites
+// tab.url back from the ?src= parameter on did-navigate.
+//
+// Reader surface, deliberately focused: a slim toolbar (thumbnails,
+// filename, page navigator, zoom presets, rotate, theme, download), an
+// optional thumbnail rail, a continuous page list that renders lazily
+// around the viewport, and a light/dark chrome around the (unchanged) paper
+// — white by default, switchable in the toolbar and in Settings →
+// Appearance ("PDF viewer theme"). Downloads go through the SAME will-download
+// path as every other file, so the download engine's queue, Turbo and
+// verification all apply untouched.
+function pdfViewerPage() {
+  const css = `
+    html, body { height: 100%; }
+    body { margin: 0; overflow: hidden; background: #eef0f3; color: #202124;
+      font: 13px/1.4 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      -webkit-font-smoothing: antialiased; }
+    body.dark { background: #17181a; color: #e8eaed; }
+    #pvRoot { height: 100vh; display: flex; flex-direction: column; }
+    /* ---- toolbar ---- */
+    #pvToolbar {
+      height: 44px; flex-shrink: 0; display: flex; align-items: center; gap: 6px;
+      padding: 0 8px; background: #ffffff; border-bottom: 1px solid #dadce0;
+      transition: background-color .15s ease, border-color .15s ease;
+    }
+    body.dark #pvToolbar { background: #202124; border-bottom-color: #3c4043; }
+    .pv-btn {
+      width: 32px; height: 32px; border: none; border-radius: 8px; flex-shrink: 0;
+      background: transparent; color: #444746; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+      transition: background-color .12s ease, color .12s ease;
+    }
+    .pv-btn:hover { background: rgba(60, 64, 67, .09); color: #202124; }
+    body.dark .pv-btn { color: #9aa0a6; }
+    body.dark .pv-btn:hover { background: rgba(232, 234, 237, .1); color: #e8eaed; }
+    .pv-btn svg { width: 17px; height: 17px; display: block; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .pv-btn.on { background: rgba(11, 87, 208, .12); color: #0b57d0; }
+    body.dark .pv-btn.on { background: rgba(138, 180, 248, .18); color: #8ab4f8; }
+    .pv-sep { width: 1px; height: 22px; background: #dadce0; margin: 0 4px; flex-shrink: 0; }
+    body.dark .pv-sep { background: #3c4043; }
+    #pvTitle {
+      flex: 0 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 8px;
+      margin: 0 6px; overflow: hidden;
+    }
+    #pvName { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #pvHost { font-size: 11px; color: #5f6368; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 999; }
+    body.dark #pvHost { color: #9aa0a6; }
+    .pv-spring { flex: 1 1 auto; }
+    /* page navigator */
+    #pvPageBox { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+    #pvPageNum {
+      width: 44px; height: 28px; text-align: center; border: 1px solid transparent; border-radius: 7px;
+      background: transparent; color: inherit; font: inherit; outline: none;
+      transition: border-color .12s ease, background-color .12s ease;
+    }
+    #pvPageNum:hover, #pvPageNum:focus { background: rgba(60, 64, 67, .07); }
+    body.dark #pvPageNum:hover, body.dark #pvPageNum:focus { background: rgba(232, 234, 237, .08); }
+    #pvPageNum:focus { border-color: #0b57d0; }
+    body.dark #pvPageNum:focus { border-color: #8ab4f8; }
+    #pvPageCount { font-size: 12.5px; color: #5f6368; white-space: nowrap; margin-left: 2px; }
+    body.dark #pvPageCount { color: #9aa0a6; }
+    /* zoom */
+    #pvZoom {
+      height: 30px; max-width: 128px; border: 1px solid transparent; border-radius: 7px;
+      background: transparent; color: inherit; font: inherit; outline: none; cursor: pointer;
+      padding: 0 4px 0 8px; flex-shrink: 0;
+      transition: background-color .12s ease, border-color .12s ease;
+    }
+    #pvZoom:hover { background: rgba(60, 64, 67, .07); }
+    body.dark #pvZoom:hover { background: rgba(232, 234, 237, .08); }
+    #pvZoom:focus { border-color: #0b57d0; }
+    body.dark #pvZoom:focus { border-color: #8ab4f8; }
+    #pvZoomPct { font-size: 12.5px; color: #5f6368; min-width: 44px; text-align: center; flex-shrink: 0; }
+    body.dark #pvZoomPct { color: #9aa0a6; }
+    /* ---- body: rail + pages ---- */
+    #pvMain { flex: 1 1 auto; min-height: 0; display: flex; }
+    #pvThumbs {
+      width: 176px; flex-shrink: 0; overflow-y: auto; padding: 10px 8px 16px;
+      background: #f1f3f4; border-right: 1px solid #dadce0;
+      transition: background-color .15s ease, border-color .15s ease, width .15s ease;
+    }
+    body.dark #pvThumbs { background: #1e1f22; border-right-color: #3c4043; }
+    #pvThumbs.hide { width: 0; padding-left: 0; padding-right: 0; border-right-width: 0; overflow: hidden; }
+    .pv-thumb { width: 132px; margin: 0 auto 10px; cursor: pointer; }
+    .pv-thumb-cv {
+      display: block; width: 100%; border-radius: 4px; background: #ffffff;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, .22);
+    }
+    .pv-thumb-label { font-size: 10.5px; color: #5f6368; text-align: center; margin-top: 4px; }
+    .pv-thumb.cur .pv-thumb-cv { outline: 2px solid #0b57d0; outline-offset: 1px; }
+    body.dark .pv-thumb.cur .pv-thumb-cv { outline-color: #8ab4f8; }
+    body.dark .pv-thumb-cv { background: #ffffff; }
+    #pvScroll { flex: 1 1 auto; min-width: 0; overflow-y: auto; overscroll-behavior: contain; }
+    #pvPages { padding: 18px 0 28px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+    .pv-page {
+      position: relative; flex-shrink: 0; background: #ffffff;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, .18), 0 0 1px rgba(0, 0, 0, .2);
+      border-radius: 2px;
+    }
+    .pv-page canvas { display: block; }
+    .pv-loading {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    }
+    .pv-loading::after {
+      content: ""; width: 22px; height: 22px; border-radius: 50%;
+      border: 2.5px solid #c6cace; border-top-color: #0b57d0;
+      animation: pvSpin .8s linear infinite;
+    }
+    body.dark .pv-loading::after { border-color: #3c4043; border-top-color: #8ab4f8; }
+    @keyframes pvSpin { to { transform: rotate(360deg); } }
+    /* ---- cover states ---- */
+    .pv-cover {
+      position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 14px; padding: 24px;
+      background: #eef0f3; text-align: center; transition: background-color .15s ease;
+    }
+    body.dark .pv-cover { background: #17181a; }
+    .pv-cover[hidden] { display: none; }
+    .pv-cover svg { width: 46px; height: 46px; fill: none; stroke: #9aa0a6; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+    .pv-cover-title { font-size: 15.5px; font-weight: 600; color: inherit; }
+    .pv-cover-sub { font-size: 12.5px; color: #5f6368; max-width: 460px; line-height: 1.55; word-break: break-all; }
+    body.dark .pv-cover-sub { color: #9aa0a6; }
+    .pv-cover-btn {
+      height: 34px; padding: 0 20px; border: none; border-radius: 17px; cursor: pointer;
+      background: #0b57d0; color: #fff; font-size: 13px; font-weight: 500;
+      transition: filter .12s ease;
+    }
+    .pv-cover-btn:hover { filter: brightness(1.08); }
+    #pvLoadPct { font-size: 12.5px; color: #5f6368; }
+    body.dark #pvLoadPct { color: #9aa0a6; }
+    #pvSpinner { width: 26px; height: 26px; border-radius: 50%; border: 2.5px solid #c6cace; border-top-color: #0b57d0; animation: pvSpin .8s linear infinite; }
+    body.dark #pvSpinner { border-color: #3c4043; border-top-color: #8ab4f8; }
+    @media (max-width: 640px) { #pvHost, #pvPageCount { display: none; } }
+  `;
+  const I = {
+    rail: '<svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><line x1="9.5" y1="4.5" x2="9.5" y2="19.5"/></svg>',
+    up: '<svg viewBox="0 0 24 24"><polyline points="14.5 6.5 9 12 14.5 17.5"/></svg>',
+    down: '<svg viewBox="0 0 24 24"><polyline points="9.5 6.5 15 12 9.5 17.5"/></svg>',
+    zin: '<svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><line x1="15.5" y1="15.5" x2="20" y2="20"/><line x1="10.5" y1="7.8" x2="10.5" y2="13.2"/><line x1="7.8" y1="10.5" x2="13.2" y2="10.5"/></svg>',
+    zout: '<svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><line x1="15.5" y1="15.5" x2="20" y2="20"/><line x1="7.8" y1="10.5" x2="13.2" y2="10.5"/></svg>',
+    rot: '<svg viewBox="0 0 24 24"><path d="M4.5 9.5a8 8 0 1 1 2 5.5"/><polyline points="4.5 4.5 4.5 9.5 9.5 9.5"/></svg>',
+    sun: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><line x1="12" y1="2.8" x2="12" y2="5.2"/><line x1="12" y1="18.8" x2="12" y2="21.2"/><line x1="2.8" y1="12" x2="5.2" y2="12"/><line x1="18.8" y1="12" x2="21.2" y2="12"/><line x1="5.4" y1="5.4" x2="7.1" y2="7.1"/><line x1="16.9" y1="16.9" x2="18.6" y2="18.6"/><line x1="5.4" y1="18.6" x2="7.1" y2="16.9"/><line x1="16.9" y1="7.1" x2="18.6" y2="5.4"/></svg>',
+    moon: '<svg viewBox="0 0 24 24"><path d="M20 13.5A8.2 8.2 0 0 1 10.5 4a8.2 8.2 0 1 0 9.5 9.5z"/></svg>',
+    dl: '<svg viewBox="0 0 24 24"><path d="M12 4v10"/><polyline points="7.5 10.5 12 15 16.5 10.5"/><path d="M4.5 16.5v2A1.5 1.5 0 0 0 6 20h12a1.5 1.5 0 0 0 1.5-1.5v-2"/></svg>',
+    warn: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="7.5" x2="12" y2="13"/><circle cx="12" cy="16.4" r="0.9" fill="currentColor" stroke="none"/></svg>'
+  };
+  const script = `
+    var API = window.internalAPI;
+    var src = '';
+    try { src = new URLSearchParams(location.search).get('src') || ''; } catch (e) { src = ''; }
+    var pdfjsLib = null;
+    var pdfDoc = null;
+    var wraps = [];
+    var bases = [];        // per-page unrotated { w, h } at scale 1 (PDF units → CSS px)
+    var scaleMode = 'auto';
+    var rotation = 0;
+    var ACTUAL = 96 / 72;  // "Actual size": 96 CSS dpi over PDF's 72
+    var renderCount = 0;
+    var curPage = 1;
+    var scrollBox = document.getElementById('pvScroll');
+    var pagesBox = document.getElementById('pvPages');
+
+    // ---- document name + tab title ----
+    function baseName(u) {
+      var s = String(u || '').split('?')[0].split('#')[0];
+      var i = s.lastIndexOf('/');
+      var name = (i !== -1 ? s.slice(i + 1) : s) || 'Document';
+      try { name = decodeURIComponent(name); } catch (e) { /* keep raw */ }
+      return name || 'Document';
+    }
+    var docName = baseName(src);
+    try { document.title = /\\.(pdf|PDF)$/.test(docName) ? docName : docName + ' (PDF)'; } catch (e) { /* cosmetic */ }
+    document.getElementById('pvName').textContent = docName;
+    var hostEl = document.getElementById('pvHost');
+    try { hostEl.textContent = src ? new URL(src).hostname : ''; } catch (e) { hostEl.textContent = /^file:/i.test(src) ? 'Local file' : ''; }
+    if (!hostEl.textContent) hostEl.style.display = 'none';
+
+    // ---- theme (Settings → Appearance "PDF viewer theme") ----
+    function applyTheme(dark) {
+      document.body.classList.toggle('dark', !!dark);
+      document.getElementById('pvTheme').classList.toggle('on', !!dark);
+      document.getElementById('pvThemeSun').style.display = dark ? 'none' : 'block';
+      document.getElementById('pvThemeMoon').style.display = dark ? 'block' : 'none';
+      document.getElementById('pvTheme').title = dark ? 'Switch to light' : 'Switch to dark';
+    }
+    function syncTheme() {
+      if (!API || !API.getSettings) return;
+      API.getSettings().then(function (s) { applyTheme(s && s.pdfViewerTheme === 'dark'); }).catch(function () {});
+    }
+    document.getElementById('pvTheme').addEventListener('click', function () {
+      var next = document.body.classList.contains('dark') ? 'light' : 'dark';
+      applyTheme(next === 'dark');
+      if (API && API.setSettings) API.setSettings({ pdfViewerTheme: next }).then(syncTheme).catch(function () {});
+    });
+    syncTheme();
+    if (API && API.onStoreChanged) API.onStoreChanged(function (kind) { if (kind === 'settings') syncTheme(); });
+
+    // ---- cover states ----
+    var coverLoad = document.getElementById('pvLoad');
+    var coverErr = document.getElementById('pvError');
+    function showCover(which) {
+      coverLoad.hidden = which !== 'load';
+      coverErr.hidden = which !== 'error';
+    }
+    function showError(msg) {
+      document.getElementById('pvErrorSub').textContent = msg || 'The document could not be opened.';
+      showCover('error');
+    }
+
+    // ---- geometry ----
+    function fitWidth() { return Math.max(120, scrollBox.clientWidth - 28); }
+    function fitPage() { return { w: Math.max(120, scrollBox.clientWidth - 28), h: Math.max(160, scrollBox.clientHeight - 30) }; }
+    function scaleOf(base) {
+      if (scaleMode === 'auto') return fitWidth() / base.w;
+      if (scaleMode === 'fit') { var box = fitPage(); return Math.min(box.w / base.w, box.h / base.h); }
+      return scaleMode * ACTUAL;
+    }
+    function rotatedSize(base, scale) {
+      var w = base.w * scale, h = base.h * scale;
+      return (rotation % 180 !== 0) ? { w: h, h: w } : { w: w, h: h };
+    }
+
+    // ---- render queue (small concurrency cap, newest scale wins) ----
+    var inFlight = 0;
+    var renderQueue = [];
+    function pumpQueue() {
+      while (inFlight < 3 && renderQueue.length) {
+        var job = renderQueue.shift();
+        if (!wraps[job.i - 1] || wraps[job.i - 1]._k >= job.k) { continue; }
+        inFlight++;
+        renderPageNow(job.i, job.k).catch(function () { /* page-level failure is non-fatal */ })
+          .then(function () { inFlight--; pumpQueue(); });
+      }
+    }
+    // Page numbers are 1-based (they match data-page / PDF.js), wraps and
+    // bases are 0-indexed — the mapping happens exactly here and nowhere else.
+    function requestRender(pageNo) {
+      var k = renderCount;
+      var w = wraps[pageNo - 1];
+      if (!w || w._k === k) return;
+      var dup = false;
+      for (var q = 0; q < renderQueue.length; q++) {
+        if (renderQueue[q].i === pageNo) { renderQueue[q].k = k; dup = true; break; }
+      }
+      if (!dup) renderQueue.push({ i: pageNo, k: k });
+      pumpQueue();
+    }
+    async function renderPageNow(pageNo, k) {
+      var wrap = wraps[pageNo - 1];
+      if (!wrap || wrap._k === k) return;
+      var page = await pdfDoc.getPage(pageNo);
+      if (wrap._k === k) return; // already rendered while awaiting the page object
+      if (wrap._rendering) { try { wrap._rendering.cancel(); } catch (e) { /* already finished */ } wrap._rendering = null; }
+      var base = bases[pageNo - 1];
+      var scale = scaleOf(base);
+      var viewport = page.getViewport({ scale: scale, rotation: rotation });
+      var dpr = Math.min(3, window.devicePixelRatio || 1);
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
+      canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
+      canvas.style.width = Math.floor(viewport.width) + 'px';
+      canvas.style.height = Math.floor(viewport.height) + 'px';
+      var ctx = canvas.getContext('2d');
+      wrap._k = k;
+      wrap._rendering = page.render({ canvasContext: ctx, viewport: viewport });
+      await wrap._rendering.promise;
+      if (wrap._k !== k) return; // a newer zoom landed mid-render
+      while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
+      wrap.appendChild(canvas);
+      wrap.style.width = Math.floor(viewport.width) + 'px';
+      wrap.style.height = Math.floor(viewport.height) + 'px';
+    }
+
+    // ---- lazy visibility ----
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) {
+        if (!en.isIntersecting) return;
+        var pageNo = Number(en.target.getAttribute('data-page'));
+        requestRender(pageNo);
+        for (var n = pageNo - 1; n <= pageNo + 1; n++) {
+          if (n >= 1 && n <= wraps.length && !wraps[n - 1]._k) requestRender(n);
+        }
+      });
+    }, { root: scrollBox, rootMargin: '900px 0px' });
+    var thumbIo = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) {
+        if (!en.isIntersecting) return;
+        renderThumb(Number(en.target.getAttribute('data-page')));
+      });
+    }, { root: document.getElementById('pvThumbs'), rootMargin: '600px 0px' });
+
+    async function renderThumb(i) {
+      var cell = document.querySelector('.pv-thumb[data-page="' + i + '"]');
+      if (!cell || cell._done) return;
+      cell._done = true;
+      var page = await pdfDoc.getPage(i);
+      var base = bases[i - 1];
+      var scale = 132 / base.w;
+      var viewport = page.getViewport({ scale: scale });
+      var canvas = document.createElement('canvas');
+      canvas.className = 'pv-thumb-cv';
+      var dpr = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
+      canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
+      canvas.style.height = Math.floor(viewport.height) + 'px';
+      await page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise;
+      cell.insertBefore(canvas, cell.firstChild);
+    }
+
+    // ---- page navigator + current-page tracking ----
+    function goToPage(n) {
+      n = Math.max(1, Math.min(wraps.length, Math.floor(n) || 1));
+      var w = wraps[n - 1];
+      if (w) scrollBox.scrollTop = w.offsetTop - 14;
+      setPageInput(n);
+    }
+    function setPageInput(n) {
+      var inp = document.getElementById('pvPageNum');
+      if (document.activeElement !== inp) inp.value = String(n);
+    }
+    document.getElementById('pvPrev').addEventListener('click', function () { goToPage(curPage - 1); });
+    document.getElementById('pvNext').addEventListener('click', function () { goToPage(curPage + 1); });
+    document.getElementById('pvPageNum').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); goToPage(Number(this.value)); this.blur(); }
+    });
+    var trackTimer = null;
+    scrollBox.addEventListener('scroll', function () {
+      if (trackTimer) return;
+      trackTimer = setTimeout(function () {
+        trackTimer = null;
+        var mid = scrollBox.scrollTop + scrollBox.clientHeight / 2;
+        var found = curPage;
+        for (var i = 0; i < wraps.length; i++) {
+          if (wraps[i].offsetTop <= mid) found = i + 1; else break;
+        }
+        if (found !== curPage) {
+          curPage = found;
+          setPageInput(found);
+          var cells = document.querySelectorAll('.pv-thumb');
+          cells.forEach(function (c) { c.classList.toggle('cur', Number(c.getAttribute('data-page')) === found); });
+          var cur = document.querySelector('.pv-thumb.cur');
+          if (cur) cur.scrollIntoView({ block: 'nearest' });
+        }
+      }, 120);
+    }, { passive: true });
+
+    // ---- zoom ----
+    function relayout() {
+      renderCount++;
+      for (var i = 0; i < wraps.length; i++) {
+        var base = bases[i];
+        var size = rotatedSize(base, scaleOf(base));
+        var wrap = wraps[i];
+        wrap.style.width = Math.floor(size.w) + 'px';
+        wrap.style.height = Math.floor(size.h) + 'px';
+        wrap._k = 0;
+        while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
+        var ph = document.createElement('div');
+        ph.className = 'pv-loading';
+        wrap.appendChild(ph);
+      }
+      syncZoomLabel();
+      requestRender(curPage);
+      for (var j = Math.max(1, curPage - 1); j <= Math.min(wraps.length, curPage + 2); j++) requestRender(j);
+    }
+    function syncZoomLabel() {
+      var pct = document.getElementById('pvZoomPct');
+      if (scaleMode === 'auto' || scaleMode === 'fit') { pct.textContent = ''; }
+      else { pct.textContent = Math.round(scaleMode * 100) + '%'; }
+    }
+    document.getElementById('pvZin').addEventListener('click', function () { stepZoom(1); });
+    document.getElementById('pvZout').addEventListener('click', function () { stepZoom(-1); });
+    function stepZoom(dir) {
+      var steps = [0.25, 0.34, 0.5, 0.67, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+      var cur = (scaleMode === 'auto' || scaleMode === 'fit')
+        ? (bases[0] ? scaleOf(bases[0]) / ACTUAL : 1)
+        : scaleMode;
+      var idx = 0;
+      for (var i = 0; i < steps.length; i++) { if (steps[i] <= cur + 0.001) idx = i; }
+      idx = Math.max(0, Math.min(steps.length - 1, idx + dir));
+      scaleMode = steps[idx];
+      document.getElementById('pvZoom').value = String(steps[idx]);
+      relayout();
+    }
+    document.getElementById('pvZoom').addEventListener('change', function () {
+      var v = this.value;
+      scaleMode = (v === 'auto' || v === 'fit') ? v : Number(v);
+      relayout();
+    });
+    document.getElementById('pvRot').addEventListener('click', function () {
+      rotation = (rotation + 90) % 360;
+      relayout();
+    });
+    var rzTimer = null;
+    window.addEventListener('resize', function () {
+      if (scaleMode !== 'auto' && scaleMode !== 'fit') return;
+      if (rzTimer) clearTimeout(rzTimer);
+      rzTimer = setTimeout(relayout, 180);
+    });
+
+    // ---- thumbnails rail ----
+    document.getElementById('pvRail').addEventListener('click', function () {
+      var rail = document.getElementById('pvThumbs');
+      rail.classList.toggle('hide');
+      this.classList.toggle('on', !rail.classList.contains('hide'));
+      if (scaleMode === 'auto' || scaleMode === 'fit') setTimeout(relayout, 170);
+    });
+    document.getElementById('pvThumbs').addEventListener('click', function (e) {
+      var cell = e.target.closest('.pv-thumb');
+      if (cell) goToPage(Number(cell.getAttribute('data-page')));
+    });
+
+    // ---- download: the SAME will-download path as any other file ----
+    document.getElementById('pvDl').addEventListener('click', function () {
+      if (API && API.pdfDownload && src) API.pdfDownload(src);
+    });
+
+    async function start() {
+      if (!src) { showError('No document was given to this viewer.'); return; }
+      showCover('load');
+      var res;
+      try {
+        res = await API.pdfFetchSource(src);
+      } catch (e) { showError('The document could not be downloaded.'); return; }
+      if (!res || !res.ok) { showError((res && res.error) || 'The document could not be downloaded.'); return; }
+      var task;
+      try {
+        // CMaps + standard fonts come straight from the engine bundle in
+        // memory (DaybreakBinaryDataFactory) instead of per-file vendor
+        // fetches: the worker asks over pdf.js's FetchBinaryData channel
+        // and gets raw bytes from the base64 payloads — same tables, no URLs.
+        task = pdfjsLib.getDocument({
+          data: res.bytes,
+          useWorkerFetch: false,
+          cMapPacked: true,
+          BinaryDataFactory: ENGINE.BinaryDataFactory
+        });
+      } catch (e) { showError('This file is not a valid PDF document.'); return; }
+      task.onProgress = function (p) {
+        if (p && p.total) {
+          document.getElementById('pvLoadPct').textContent = 'Loading — ' + Math.round((p.loaded / p.total) * 100) + '%';
+        }
+      };
+      try {
+        pdfDoc = await task.promise;
+      } catch (e) {
+        showError('This file is not a valid PDF document, or it is password-protected.');
+        return;
+      }
+      document.getElementById('pvPageCount').textContent = 'of ' + pdfDoc.numPages;
+      // Build the page list. Base sizes arrive from each page's viewport —
+      // the first three eagerly (they shape the layout), the rest as their
+      // wrappers near the viewport.
+      pagesBox.textContent = '';
+      wraps = [];
+      bases = [];
+      for (var i = 1; i <= pdfDoc.numPages; i++) {
+        var wrap = document.createElement('div');
+        wrap.className = 'pv-page';
+        wrap.setAttribute('data-page', i);
+        var base0 = bases[0];
+        if (base0) { wrap.style.width = Math.floor(base0.w) + 'px'; wrap.style.height = Math.floor(base0.h) + 'px'; }
+        var ph = document.createElement('div');
+        ph.className = 'pv-loading';
+        wrap.appendChild(ph);
+        pagesBox.appendChild(wrap);
+        wraps.push(wrap);
+        var th = document.createElement('div');
+        th.className = 'pv-thumb';
+        th.setAttribute('data-page', i);
+        var lbl = document.createElement('div');
+        lbl.className = 'pv-thumb-label';
+        lbl.textContent = i;
+        th.appendChild(lbl);
+        document.getElementById('pvThumbs').appendChild(th);
+      }
+      var seeds = [1, 2, 3];
+      for (var s = 0; s < seeds.length; s++) {
+        try {
+          var page = await pdfDoc.getPage(seeds[s]);
+          var vp = page.getViewport({ scale: 1 });
+          bases[seeds[s] - 1] = { w: vp.width, h: vp.height };
+        } catch (e) { bases[seeds[s] - 1] = { w: 612, h: 792 }; }
+      }
+      for (var i2 = 0; i2 < bases.length; i2++) {
+        if (!bases[i2]) bases[i2] = { w: bases[0].w, h: bases[0].h };
+      }
+      relayout();
+      wraps.forEach(function (w) { io.observe(w); });
+      document.querySelectorAll('.pv-thumb').forEach(function (c) { thumbIo.observe(c); });
+      showCover('none');
+    }
+    showCover('load');
+    var ENGINE = window.DaybreakPdfEngine;
+    (ENGINE && ENGINE.load ? ENGINE.load() : Promise.reject(new Error('engine bundle missing'))).then(function (lib) {
+      pdfjsLib = lib;
+      // The parsing/render worker lives in the SAME bundle: a module Worker
+      // built from an in-memory blob URL, attached as workerPort. If a
+      // Worker cannot be constructed here, fall back to the blob URL form
+      // (pdf.js handles it), and behind that pdf.js's own fake-worker path
+      // still runs the same embedded bytes on-thread.
+      try { pdfjsLib.GlobalWorkerOptions.workerPort = ENGINE.createWorker(); }
+      catch (e) { try { pdfjsLib.GlobalWorkerOptions.workerSrc = ENGINE.workerUrl(); } catch (e2) { /* fake worker */ } }
+      start();
+    }).catch(function () {
+      showError('The PDF engine failed to load.');
+    });
+  `;
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>PDF viewer</title>
+<style>${css}</style>
+</head>
+<body>
+<div id="pvRoot">
+  <!-- the ONE-file engine: API module + worker + cmaps + fonts, see main.js VENDOR_DIST -->
+  <script src="daybreak://vendor/pdf-engine.js"></script>
+  <div id="pvToolbar">
+    <button class="pv-btn" id="pvRail" title="Thumbnails" aria-label="Toggle the thumbnail rail">${I.rail}</button>
+    <div id="pvTitle">
+      <span id="pvName"></span>
+      <span id="pvHost"></span>
+    </div>
+    <div class="pv-spring"></div>
+    <div id="pvPageBox">
+      <button class="pv-btn" id="pvPrev" title="Previous page" aria-label="Previous page">${I.up}</button>
+      <input id="pvPageNum" type="text" inputmode="numeric" value="1" aria-label="Page number">
+      <span id="pvPageCount">of —</span>
+      <button class="pv-btn" id="pvNext" title="Next page" aria-label="Next page">${I.down}</button>
+    </div>
+    <div class="pv-sep"></div>
+    <button class="pv-btn" id="pvZout" title="Zoom out" aria-label="Zoom out">${I.zout}</button>
+    <select id="pvZoom" aria-label="Zoom">
+      <option value="auto" selected>Automatic</option>
+      <option value="fit">Page fit</option>
+      <option value="1">Actual size</option>
+      <option value="0.5">50%</option>
+      <option value="0.75">75%</option>
+      <option value="1.25">125%</option>
+      <option value="1.5">150%</option>
+      <option value="2">200%</option>
+      <option value="3">300%</option>
+      <option value="4">400%</option>
+    </select>
+    <button class="pv-btn" id="pvZin" title="Zoom in" aria-label="Zoom in">${I.zin}</button>
+    <span id="pvZoomPct"></span>
+    <div class="pv-sep"></div>
+    <button class="pv-btn" id="pvRot" title="Rotate clockwise" aria-label="Rotate clockwise">${I.rot}</button>
+    <button class="pv-btn" id="pvTheme" title="Switch to dark" aria-label="Switch viewer theme">
+      <span id="pvThemeSun" style="display:block">${I.sun}</span>
+      <span id="pvThemeMoon" style="display:none">${I.moon}</span>
+    </button>
+    <button class="pv-btn" id="pvDl" title="Download" aria-label="Download">${I.dl}</button>
+  </div>
+  <div id="pvMain" style="position:relative">
+    <aside id="pvThumbs" class="hide" aria-label="Page thumbnails"></aside>
+    <div id="pvScroll"><div id="pvPages"></div></div>
+    <div class="pv-cover" id="pvLoad">
+      <div id="pvSpinner"></div>
+      <div id="pvLoadPct">Loading&hellip;</div>
+    </div>
+    <div class="pv-cover" id="pvError" hidden>
+      ${I.warn}
+      <div class="pv-cover-title">The document could not be opened</div>
+      <div class="pv-cover-sub" id="pvErrorSub"></div>
+      <button class="pv-cover-btn" onclick="location.reload()">Reload</button>
+    </div>
+  </div>
+</div>
+<script type="module">
+${script}
+</script>
+</body>
+</html>`;
+}
+
+// ---------------- view-source (daybreak://view-source, 1.6.0) ----------------
+//
+// The page-source view, rebuilt to the real mainstream view-source look and
+// feel: a FULL-WINDOW monospace source dump (no panel chrome, no sidebar —
+// the old one rendered inside the shared panel shell, which left it a narrow
+// card next to a nav rail), a line-number gutter down the whole document,
+// Chromium's exact syntax-highlight colors (tag purple, attribute name
+// brown, attribute value blue, comments green, doctype gray), links on
+// href/src attribute values that open in a new tab, and the same line-wrap
+// checkbox bar. The DOM mirrors the mainstream structure 1:1 —
+// .line-gutter-backdrop, the .line-wrap-control form, .source-container and
+// a table of .line-number/.line-content rows — including its stylesheet
+// values, so the result reads exactly like the real thing in both themes.
+//
+// The highlighting itself is a small HTML tokenizer that mirrors the
+// mainstream view-source parser's token classes: DOCTYPE → .html-doctype,
+// comments → .html-comment, tags → .html-tag with .html-attribute-name /
+// .html-attribute-value nested spans, href/src values → real anchors, and
+// plain text unstyled. A tag spanning several lines re-opens its highlight
+// on every continuation row, exactly like the native parser.
+
+// Escape for interpolation into the generated HTML.
+function vsEscape(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// Tokenize one HTML source string into a flat segment list:
+//   { text, cls }  — cls '' means unstyled, else one of the html-* classes.
+// Segments carry the EXACT raw source characters (view-source never
+// re-serializes — it shows what was sent), in document order.
+function viewSourceSegments(html) {
+  const segs = [];
+  const push = (text, cls) => { if (text) segs.push({ text, cls: cls || '' }); };
+  const n = html.length;
+  let i = 0;
+  const isNameStart = (c) => /[a-zA-Z]/.test(c);
+
+  // Emit one tag token (the text between '<' and its '>'), with attribute
+  // sub-highlighting. Everything plain inside the tag is purple (.html-tag);
+  // attribute names are brown, values blue, href/src values become anchors.
+  const emitTag = (start, end) => {
+    const raw = html.slice(start, end);
+    push('<', 'html-tag');
+    let p = start + 1;
+    const closing = html[p] === '/';
+    if (closing) { push('/', 'html-tag'); p++; }
+    let m = /^[a-zA-Z][^\s/>]*/.exec(html.slice(p, end));
+    if (!m) { // malformed — the whole thing stays one purple span
+      push(html.slice(p, end), 'html-tag');
+      return;
+    }
+    push(m[0], 'html-tag');
+    p += m[0].length;
+    const tagLower = m[0].toLowerCase();
+    while (p < end) {
+      // whitespace and stray '/' between attributes stay purple
+      const ws = /^[\s/]+/.exec(html.slice(p, end));
+      if (ws) { push(ws[0], 'html-tag'); p += ws[0].length; continue; }
+      if (p >= end) break;
+      // attribute name
+      let am = /^[^\s=/>]+/.exec(html.slice(p, end));
+      if (!am) { push(html[p], 'html-tag'); p++; continue; }
+      const name = am[0];
+      push(name, 'html-attribute-name');
+      p += name.length;
+      let eq = /^[\s]*=[\s]*/.exec(html.slice(p, end));
+      if (!eq) continue; // valueless attribute
+      push(eq[0], 'html-tag');
+      p += eq[0].length;
+      if (p >= end || html[p] === '>') continue;
+      let vStart = p;
+      let vEnd = -1;
+      let quote = '';
+      if (html[p] === '"' || html[p] === "'") {
+        quote = html[p];
+        vStart = p;
+        p++;
+        while (p < end) {
+          if (html[p] === quote) { vEnd = p + 1; break; }
+          p++;
+        }
+        if (vEnd === -1) vEnd = end;
+      } else {
+        const vm = /^[^\s>]*/.exec(html.slice(p, end));
+        vEnd = p + vm[0].length;
+      }
+      const vRaw = html.slice(vStart, vEnd);
+      const nameLower = name.toLowerCase();
+      const isLink = (nameLower === 'href' || nameLower === 'src');
+      if (isLink) {
+        // The anchor shows the raw range (quotes included, like the real
+        // view source); its target is the value with quotes stripped, and
+        // a javascript: target is disarmed exactly the same way.
+        let href = quote ? vRaw.slice(1, -1) : vRaw;
+        if (/^\s*javascript:/i.test(href)) href = 'about:blank';
+        segs.push({
+          text: vRaw,
+          anchor: true,
+          href,
+          linkClass: (tagLower === 'a' && nameLower === 'href') ? 'html-external-link' : 'html-resource-link'
+        });
+      } else {
+        push(vRaw, 'html-attribute-value');
+      }
+      p = vEnd;
+    }
+    void closing;
+  };
+
+  while (i < n) {
+    const c = html[i];
+    if (c !== '<') {
+      const lt = html.indexOf('<', i);
+      const stop = lt === -1 ? n : lt;
+      push(html.slice(i, stop), '');
+      i = stop;
+      continue;
+    }
+    if (html.startsWith('<!--', i)) {
+      const close = html.indexOf('-->', i + 4);
+      const end = close === -1 ? n : close + 3;
+      push(html.slice(i, end), 'html-comment');
+      i = end;
+      continue;
+    }
+    if (/^<!doctype/i.test(html.slice(i, i + 9))) {
+      const close = html.indexOf('>', i);
+      const end = close === -1 ? n : close + 1;
+      push(html.slice(i, end), 'html-doctype');
+      i = end;
+      continue;
+    }
+    if (html.startsWith('<!', i) || html.startsWith('<?', i)) {
+      // A bogus comment ("<!…>") or a processing instruction ("<?…>") —
+      // both end at the first '>'.
+      const close = html.indexOf('>', i);
+      const end = close === -1 ? n : close + 1;
+      push(html.slice(i, end), html.startsWith('<?', i) ? 'html-processing-instruction' : 'html-comment');
+      i = end;
+      continue;
+    }
+    if (isNameStart(html[i + 1]) || (html[i + 1] === '/' && isNameStart(html[i + 2]))) {
+      // Find the tag's real '>' — quotes guard it: a '>' inside a quoted
+      // attribute value does not close the tag.
+      let p = i + 1;
+      let end = -1;
+      let quote = '';
+      while (p < n) {
+        const ch = html[p];
+        if (quote) {
+          if (ch === quote) quote = '';
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '>') {
+          end = p;
+          break;
+        }
+        p++;
+      }
+      if (end === -1) {
+        push(html.slice(i), 'html-tag');
+        i = n;
+        break;
+      }
+      emitTag(i, end + 1);
+      i = end + 1;
+      continue;
+    }
+    // A lone '<' that starts nothing ("a < b") — plain text.
+    push('<', '');
+    i++;
+  }
+  return segs;
+}
+
+// Split the flat segment list into per-line rows, preserving exact source
+// line breaks. A row is a list of { text, cls } again — or the empty array
+// for a blank line.
+function viewSourceRows(segs) {
+  const rows = [[]];
+  for (const seg of segs) {
+    const parts = String(seg.text).split(/\r\n|\r|\n/);
+    for (let j = 0; j < parts.length; j++) {
+      if (j > 0) rows.push([]);
+      if (parts[j] !== '') {
+        rows[rows.length - 1].push({ text: parts[j], cls: seg.cls || '', anchor: seg.anchor, href: seg.href, linkClass: seg.linkClass });
+      }
+    }
+  }
+  return rows;
+}
+
+function viewSourcePage(url, html) {
+  const has = typeof html === 'string' && html.length > 0;
+  let rows = [];
+  if (has) rows = viewSourceRows(viewSourceSegments(html));
+  // One row per source line — the full mainstream structure: value-carrying
+  // .line-number cells + .line-content cells, links on href/src values.
+  const rowsHtml = rows.map((row, idx) => {
+    let content = '';
+    if (!row.length) content = '<br>';
+    else {
+      content = row.map((seg) => {
+        const t = vsEscape(seg.text);
+        if (seg.anchor) {
+          return '<a class="html-attribute-value ' + seg.linkClass + '" target="_blank" rel="noreferrer noopener" href="' + vsEscape(seg.href) + '">' + t + '</a>';
+        }
+        return seg.cls ? '<span class="' + seg.cls + '">' + t + '</span>' : t;
+      }).join('');
+    }
+    return '<tr><td class="line-number" value="' + (idx + 1) + '"></td><td class="line-content">' + content + '</td></tr>';
+  }).join('');
+
+  // Not-captured cases get the mainstream end-of-file styling (red, bold).
+  // main.js hands '' over both when a page refused script execution and when
+  // the source was above the in-memory cap (VIEW_SOURCE_MAX_CHARS), so one
+  // combined message covers both.
+  const notice = has ? '' :
+    '<tr><td class="line-number" value="1"></td><td class="line-content"><span class="html-end-of-file">' +
+    'The source of this page is not available &mdash; the page may have refused access, or its source is too large to capture.' +
+    '</span></td></tr>';
+
+  // Chromium's view-source stylesheet, verbatim values — including the
+  // light-dark() pairs. color-scheme comes from the app theme (body.dark
+  // below), so the page follows Daybreak's light/dark like every other
+  // internal page instead of the OS.
+  const css = `
+    body { margin: 0; background: light-dark(#ffffff, #202124); color: light-dark(#000000, #e8eaed); color-scheme: light; }
+    body.dark { color-scheme: dark; }
+    .source-container { display: contents; }
+    table {
+      width: max-content; min-width: 100vw; border-spacing: 0;
+      white-space: pre; margin: 0; font-size: initial; font-family: monospace; tab-size: 4;
+    }
+    .line-wrap { width: 100%; white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere; }
+    .line-wrap-control {
+      width: 100%; font-size: initial; font-family: monospace; user-select: none;
+      background-color: light-dark(rgb(240, 240, 240), rgb(60, 60, 60));
+      border-bottom: 1px solid rgb(187, 187, 187);
+      display: flex; justify-content: flex-start; align-items: center;
+      padding: 6px 10px; position: sticky; top: 0; z-index: 2;
+    }
+    td { padding: 0; vertical-align: baseline; }
+    .line-gutter-backdrop, .line-number {
+      box-sizing: border-box; padding: 0 4px; width: 31px;
+      background-color: light-dark(rgb(240, 240, 240), rgb(60, 60, 60));
+      border-right: 1px solid rgb(187, 187, 187); user-select: none;
+    }
+    .line-gutter-backdrop { position: absolute; z-index: -1; left: 0; top: 0; height: 100%; }
+    .line-number {
+      text-align: right; color: light-dark(rgb(148, 132, 132), rgb(128, 128, 128));
+      word-break: normal; white-space: nowrap; font-size: 9px; font-family: Helvetica; user-select: none;
+    }
+    .line-number::before { content: attr(value); }
+    .line-content { padding: 0 5px; min-width: 0; }
+    .html-tag { color: light-dark(rgb(136, 18, 128), rgb(93, 176, 215)); }
+    .html-attribute-name { color: light-dark(rgb(153, 69, 0), rgb(155, 187, 220)); }
+    .html-attribute-value { color: light-dark(rgb(26, 26, 166), rgb(242, 151, 102)); }
+    .html-external-link, .html-resource-link { color: light-dark(#0000ee, rgb(159, 180, 214)); }
+    .html-external-link { text-decoration: none; }
+    .html-external-link:hover { text-decoration: underline; }
+    .html-comment { color: rgb(35, 110, 37); }
+    .html-processing-instruction { color: light-dark(rgb(0, 96, 96), rgb(100, 200, 200)); }
+    .html-doctype { color: rgb(192, 192, 192); }
+    .html-end-of-file { color: rgb(255, 0, 0); font-weight: bold; }
+  `;
+  const script = `
+    // Line wrap: the same checkbox the real view source has. The choice
+    // persists in this page's own localStorage.
+    var table = document.getElementById('vsTable');
+    var box = document.getElementById('vsWrap');
+    try {
+      if (localStorage.getItem('vsLineWrap') === '1') { table.classList.add('line-wrap'); box.checked = true; }
+    } catch (e) { /* storage unavailable — default off */ }
+    box.addEventListener('change', function () {
+      table.classList.toggle('line-wrap', box.checked);
+      try { localStorage.setItem('vsLineWrap', box.checked ? '1' : '0'); } catch (e) { /* cosmetic */ }
+    });
+    // Theme from the app (normal windows follow the global setting, private
+    // windows go dark unless toggled) — same rule as every internal page.
+    (function () {
+      if (!window.internalAPI || !window.internalAPI.getSettings) return;
+      function apply(s) {
+        var envP = window.internalAPI.getEnv ? window.internalAPI.getEnv().catch(function () { return null; }) : Promise.resolve(null);
+        envP.then(function (env) {
+          var dark = (env && env.priv) ? !env.privLight : !!(s && s.theme === 'dark');
+          document.body.classList.toggle('dark', dark);
+        }).catch(function () {});
+      }
+      window.internalAPI.getSettings().then(apply).catch(function () {});
+      if (window.internalAPI.onStoreChanged) window.internalAPI.onStoreChanged(function (kind) {
+        if (kind === 'settings') window.internalAPI.getSettings().then(apply).catch(function () {});
+      });
+    })();
+  `;
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>view-source:${vsEscape(url || '')}</title>
+<style>${css}</style>
+</head>
+<body>
+<div class="line-gutter-backdrop"></div>
+<form><label class="line-wrap-control"><input type="checkbox" id="vsWrap" aria-label="Line wrap"> Line wrap</label></form>
+<div class="source-container">
+  <table id="vsTable">
+    <tbody>
+${rowsHtml}${notice}
+    </tbody>
+  </table>
+</div>
+<script>${SCRIPT_COMMON}
+${script}</script>
+</body>
+</html>`;
+}
 
 // Chromium network error code → stable name, shown as the code line on the
 // page ("net::ERR_NAME_NOT_RESOLVED"). Electron's errorDescription string
@@ -15265,4 +16340,4 @@ function splitDividerPage(theme) {
 </html>`;
 }
 
-module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, adblockPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, appsPage, performancePage, notesPage, calendarPage, weatherPage, timePage, tasksPage, lockPage, currencyPage, translatePage, savedPagesPage, splitDividerPage, errorPage, APPS };
+module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, adblockPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, pdfViewerPage, appsPage, performancePage, notesPage, calendarPage, weatherPage, timePage, tasksPage, lockPage, currencyPage, translatePage, savedPagesPage, splitDividerPage, errorPage, APPS };

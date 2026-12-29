@@ -709,7 +709,7 @@ let settings = Object.assign(
   // holds the user's own uploaded image as a data URL (the page downscales
   // it before saving, so settings.json stays small); when set it wins over
   // the named presets.
-  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 0, frozenTabCap: 0, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [], downloadAccelerator: true, downloadConnections: 16, downloadSplitThreshold: 1, downloadRetries: 8, downloadSpeedCap: 0, downloadRampUp: false, downloadMaxParallel: 0, downloadGlobalCapKBps: 0, appLockEnabled: false, pwVaultLock: false, homeBackground: 'white', homeBackgroundCustom: '', lockBackground: 'auto', lockBackgroundCustom: '' },
+  { theme: 'light', homepage: 'daybreak://newtab', searchEngine: 'google', showBookmarksBar: true, adBlockEnabled: true, memorySaverEnabled: true, freezeDelayMin: 3, discardRamMB: 0, frozenTabCap: 0, neverDiscardSites: '', savePasswords: true, autoFillPasswords: true, hiddenTiles: [], tileOrder: [], downloadFolder: '', siteDownloadFolders: {}, adBlockAllowSites: [], adBlockBlockSites: [], downloadAccelerator: true, downloadConnections: 16, downloadSplitThreshold: 1, downloadRetries: 8, downloadSpeedCap: 0, downloadRampUp: false, downloadMaxParallel: 0, downloadGlobalCapKBps: 0, appLockEnabled: false, pwVaultLock: false, homeBackground: 'white', homeBackgroundCustom: '', lockBackground: 'auto', lockBackgroundCustom: '', pdfViewerTheme: 'light' },
   loadJSON('settings.json', {})
 );
 
@@ -2497,6 +2497,105 @@ function setAdBlockerActive() {
   getPrivateSes().webRequest.onBeforeRequest(active ? networkBeforeRequest : null);
 }
 
+// ---------------- the PDF viewer redirect (1.6.0) ----------------
+//
+// PDFs never reach Chromium's built-in viewer plugin — the one the whole
+// point of this feature replaces — because the viewer tab IS the destination:
+// any MAIN-FRAME response whose content type is application/pdf (an inline
+// PDF, exactly the case Chromium renders with its plugin) is redirected at
+// the network layer to daybreak://pdf?src=…, which loads Daybreak's own
+// reader. The reader then pulls the bytes back through pdf:fetchSource (net
+// .fetch for the web, the filesystem for file://).
+//
+// What deliberately stays OUT of the redirect — the download engine's red
+// line: a response with Content-Disposition: attachment, or anything the
+// page asks to download (save link as, downloadURL) NEVER becomes a
+// main-frame document load; it keeps firing will-download and lands in the
+// download queue untouched. Sub-frame PDFs (<embed>/<iframe>) keep the
+// platform plugin — only top-level documents get the reader, the same
+// scope mainstream browsers give their own viewer page.
+//
+// The check is content-type only (no .pdf-extension sniffing): a real PDF
+// stream served as application/pdf is exactly what Chromium's plugin would
+// have claimed, while a .pdf-suffixed URL serving HTML or octet-stream
+// keeps doing what it did before — rendering as a page or downloading.
+function pdfHeadersReceived(details, callback) {
+  if (details.resourceType !== 'mainFrame') { callback({}); return; }
+  const u = details.url || '';
+  // Our own pages, devtools, blob/data — the reader can never be the answer.
+  if (!u.startsWith('http') && !u.startsWith('file:')) { callback({}); return; }
+  if (u.startsWith('daybreak://')) { callback({}); return; }
+  const headers = details.responseHeaders || {};
+  let ctype = '';
+  let disposition = '';
+  for (const key of Object.keys(headers)) {
+    const k = key.toLowerCase();
+    if (k === 'content-type' && headers[key].length) ctype = String(headers[key][0]).toLowerCase();
+    else if (k === 'content-disposition' && headers[key].length) disposition = String(headers[key][0]).toLowerCase();
+  }
+  const mime = ctype.split(';')[0].trim();
+  if (mime !== 'application/pdf') { callback({}); return; }
+  // An attachment never redirects: it is a download, whatever its type.
+  if (disposition.includes('attachment')) { callback({}); return; }
+  try {
+    const redirectURL = 'daybreak://pdf?src=' + encodeURIComponent(u);
+    callback({ redirectURL });
+  } catch (e) { callback({}); }
+}
+// Attached from whenReady (below): the session API itself is only usable
+// once the app is ready, and both sessions — normal and private — must
+// redirect identically.
+let pdfHeadersAttached = false;
+function attachPdfHeadersReceived() {
+  if (pdfHeadersAttached) return;
+  pdfHeadersAttached = true;
+  session.defaultSession.webRequest.onHeadersReceived(pdfHeadersReceived);
+  getPrivateSes().webRequest.onHeadersReceived(pdfHeadersReceived);
+}
+
+// The viewer page's byte source. Answers with an ArrayBuffer so the page
+// hands it straight to PDF.js; http(s) goes through net.fetch (session-less,
+// no cookies — a PDF document does not need them and a private window's jar
+// stays untouched), file:// reads the disk directly after resolving the
+// file URL. Everything else is refused: the redirect above only produces
+// http(s)/file sources anyway, this is the second gate on the same rule.
+ipcMain.handle('pdf:fetchSource', async (_e, payload) => {
+  const url = String((payload && payload.url) || '');
+  if (/^file:/i.test(url)) {
+    try {
+      const p = fileURLToPath(url);
+      if (!p) return { ok: false, error: 'Bad file URL' };
+      const buf = await fs.promises.readFile(p);
+      return { ok: true, url, bytes: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) };
+    } catch (err) {
+      return { ok: false, error: err && err.code === 'ENOENT' ? 'The file no longer exists on disk.' : 'The file could not be read.' };
+    }
+  }
+  if (!/^https?:\/\//i.test(url)) return { ok: false, error: 'Unsupported URL' };
+  try {
+    const res = await net.fetch(url, { redirect: 'follow' });
+    if (!res.ok && res.status !== 0) return { ok: false, error: 'HTTP ' + res.status };
+    const buf = await res.arrayBuffer();
+    return { ok: true, url, bytes: buf };
+  } catch (err) {
+    return { ok: false, error: 'The document could not be downloaded.' };
+  }
+});
+
+// The viewer's Download button: hands the DOCUMENT's URL to the tab's own
+// downloadURL — which is the will-download path, so the file goes through
+// the exact same queue / Turbo / verification machinery as any other
+// download. Nothing here bypasses or re-routes the engine.
+ipcMain.handle('pdf:download', (e, payload) => {
+  const url = String((payload && payload.url) || '');
+  if (!/^https?:\/\//i.test(url) && !/^file:/i.test(url)) return { ok: false };
+  const st = stateFromSender(e.sender);
+  const tab = st && st.activeId ? st.tabs.get(st.activeId) : null;
+  if (!tab || !tab.view || tab.view.webContents.isDestroyed()) return { ok: false };
+  try { tab.view.webContents.downloadURL(url); } catch (err) { return { ok: false }; }
+  return { ok: true };
+});
+
 // ---------------- per-site no-picture mode ----------------
 
 // One origin (www stripped, the same key shape as the permission rules and
@@ -2872,6 +2971,27 @@ function attachTabListeners(st, id, tab) {
       return;
     }
     tab.pendingError = null;
+    // The two reader tabs keep the DOCUMENT'S address in the toolbar and the
+    // tab strip, not their own plumbing URL — exactly what Chrome does:
+    //   - view-source shows "view-source:" + the source page's URL;
+    //   - the PDF viewer shows the PDF's own URL (the ?src= parameter),
+    //     so bookmarking, history, the URL bar and the site-info bubble all
+    //     talk about the document the user actually opened. Reload still
+    //     works either way: the reader page itself reloads (and re-fetches
+    //     its bytes), and a loadURL of the original document re-lands on the
+    //     reader through the application/pdf redirect.
+    if (/^daybreak:\/\/view-source\/?$/i.test(navUrl)) {
+      tab.url = 'view-source:' + (lastViewSource.url || '');
+      tab.statsDirty = true;
+      pushState(st);
+      return;
+    }
+    if (/^daybreak:\/\/pdf\?/i.test(navUrl)) {
+      try {
+        const src = new URL(navUrl).searchParams.get('src') || '';
+        if (src) { tab.url = src; tab.statsDirty = true; pushState(st); return; }
+      } catch (err) { /* fall through to the raw URL */ }
+    }
     tab.url = navUrl;
     // A real committed navigation is a legitimate "Go back" target for any
     // LATER error page (the error-page branch above returns early, so error
@@ -7608,27 +7728,39 @@ function serveInternalPage(key, build) {
 // still works WITHOUT an npm step. The libraries the bundle was built from
 // (katex, marked, github-markdown-css) stay in package.json devDependencies
 // for provenance — nothing here reads node_modules.
+//
+// The PDF viewer's engine (1.6.0) follows the same one-file discipline, and
+// goes further: EVERYTHING the reader needs ships inside a single generated
+// script, vendor/pdf-engine.js — the PDF.js API module, the parsing/render
+// worker, all 168 CMap tables and all 14 standard font files (with their
+// Foxit / Liberation license texts) packed as base64 payloads. The page
+// feeds PDF.js the embedded tables from memory through its BinaryDataFactory
+// hook (useWorkerFetch: false), so there are no per-file asset routes to
+// whitelist any more and the route below stays a strict two-entry allowlist.
 const VENDOR_ROOT = path.join(__dirname, 'vendor');
 const VENDOR_DIST = {
-  'notes_render.js': { file: () => path.join(VENDOR_ROOT, 'notes_render.js'), mime: 'text/javascript; charset=utf-8' }
+  'notes_render.js': { file: () => path.join(VENDOR_ROOT, 'notes_render.js'), mime: 'text/javascript; charset=utf-8' },
+  'pdf-engine.js': { file: () => path.join(VENDOR_ROOT, 'pdf-engine.js'), mime: 'text/javascript; charset=utf-8' }
 };
 const vendorCache = new Map();
 function serveVendorAsset(request) {
   let rel = '';
   try { rel = decodeURIComponent(new URL(request.url).pathname.replace(/^\/+/, '')); } catch (e) { return new Response('Not found', { status: 404 }); }
-  const asset = VENDOR_DIST[rel];
-  if (!asset) return new Response('Not found', { status: 404 });
-  let buf = vendorCache.get(rel);
+  const dist = VENDOR_DIST[rel];
+  if (!dist) return new Response('Not found', { status: 404 });
+  const key = dist.file();
+  let buf = vendorCache.get(key);
   if (buf === undefined) {
-    try { buf = fs.readFileSync(asset.file()); } catch (e) { buf = null; }
-    vendorCache.set(rel, buf);
+    try { buf = fs.readFileSync(key); } catch (e) { buf = null; }
+    vendorCache.set(key, buf);
   }
   if (!buf) return new Response('Not found', { status: 404 });
   return new Response(buf, {
     headers: {
-      'content-type': asset.mime,
-      // The parser bundle and the stylesheet are immutable for the app's
-      // lifetime — cache hard so a second Notes tab costs nothing on the wire.
+      'content-type': dist.mime,
+      // Both bundles and their payloads are immutable for the app's
+      // lifetime — cache hard so a second PDF / Notes tab costs nothing on
+      // the wire.
       'cache-control': 'max-age=31536000, immutable'
     }
   });
@@ -7696,6 +7828,12 @@ function handleDaybreakRequest(request) {
     // on disk via the site-info popup's "Save page" action. Its HTML is
     // pure; the list arrives over IPC after load.
     case 'saved': return serveInternalPage('saved', pages.savedPagesPage);
+    // The PDF viewer (1.6.0): Daybreak's own reader for PDF documents —
+    // the built-in Chromium plugin is bypassed entirely (see the
+    // application/pdf redirect below). Its HTML is pure — the document URL
+    // rides the query string and the bytes arrive over IPC after load —
+    // so it is cached like every other internal page.
+    case 'pdf': return serveInternalPage('pdf', pages.pdfViewerPage);
     // The app-lock cover (1.6.0): the full-window screen shown while the
     // browser is locked. Served per request (it is deliberately stateless —
     // every attach reloads it fresh) and kept out of the warm cache on
@@ -7775,7 +7913,8 @@ app.whenReady().then(async () => {
       ['tasks', pages.tasksPage],
       ['currency', pages.currencyPage],
       ['translate', pages.translatePage],
-      ['saved', pages.savedPagesPage]
+      ['saved', pages.savedPagesPage],
+      ['pdf', pages.pdfViewerPage]
     ]) serveInternalPage(key, build);
   }, 0);
 
@@ -7787,6 +7926,8 @@ app.whenReady().then(async () => {
   setAdBlockerActive();
   installPermissionHandlers(session.defaultSession, false);
   installPermissionHandlers(getPrivateSes(), true);
+  // The PDF viewer redirect (see pdfHeadersReceived above) — both sessions.
+  attachPdfHeadersReceived();
   setupDownloadsFor(session.defaultSession, false);
   setupDownloadsFor(getPrivateSes(), true);
   // Spellcheck dictionaries: without an explicit list Chromium fetches
@@ -10204,7 +10345,13 @@ ipcMain.handle('perm:getRules', () => ({
   labels: PERMISSION_KINDS,
   defaults: Object.assign({}, permissionRules.defaults),
   sites: Object.entries(permissionRules.sites).flatMap(([origin, kinds]) =>
-    Object.entries(kinds).map(([kind, setting]) => ({ origin, kind, setting })))
+    Object.entries(kinds).map(([kind, setting]) => ({ origin, kind, setting }))),
+  // The other two per-site stores the Site settings page manages, in the
+  // same flat { origin, value } shape: the forced website theme (dark/light)
+  // and the no-picture mode. A rule's removal is a write of the default
+  // through the existing handlers, so nothing new is needed to delete.
+  themes: Object.entries(siteThemes).map(([origin, value]) => ({ origin, value })),
+  images: Object.entries(siteImageBlocks).map(([origin, value]) => ({ origin, value: value ? 'block' : 'default' }))
 }));
 ipcMain.handle('perm:setDefault', (_e, payload) => {
   const kind = payload && PERMISSION_KINDS[payload.kind] ? payload.kind : null;
@@ -12489,6 +12636,10 @@ ipcMain.handle('settings:set', (_e, partial) => {
     settings.lockBackgroundCustom = '';
     if (settings.lockBackground === 'custom') settings.lockBackground = 'auto';
   }
+  // PDF viewer theme (1.6.0): the reader chrome around the document —
+  // 'light' (white default) or 'dark'. The document pages themselves keep
+  // their own colors in both modes; only the surroundings change.
+  if (!['light', 'dark'].includes(settings.pdfViewerTheme)) settings.pdfViewerTheme = 'light';
   saveSettings();
   refreshAdBlockSets();
   if (settings.adBlockEnabled !== adBlockWas) setAdBlockerActive();

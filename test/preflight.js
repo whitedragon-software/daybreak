@@ -34,7 +34,7 @@ function read(file) {
 
 // ---- P1. syntax of every delivered JS file ------------------------------
 section('P1  syntax (node --check on every delivered JS file)');
-for (const f of ['main.js', 'pages.js', 'preload.js', 'tab-preload.js', 'test/preflight.js', 'test/download-queue-test.js', 'test/download-verify-test.js']) {
+for (const f of ['main.js', 'pages.js', 'preload.js', 'tab-preload.js', 'vendor/pdf-engine.js', 'test/preflight.js', 'test/download-queue-test.js', 'test/download-verify-test.js']) {
   try {
     cp.execFileSync(process.execPath, ['--check', path.join(ROOT, f)], { stdio: 'pipe' });
     ok(f + ' parses');
@@ -89,6 +89,7 @@ if (pages) {
     ['currency', () => pages.currencyPage()],
     ['translate', () => pages.translatePage()],
     ['saved', () => pages.savedPagesPage()],
+    ['pdfViewer', () => pages.pdfViewerPage()],
     ['lock', () => pages.lockPage()]
   ];
   for (const [name, fn] of gens) {
@@ -162,7 +163,7 @@ const internalBridge = bridgeMethods(tabPreloadSrc);
 const overlayBridge = bridgeMethods(preloadSrc);
 const pageScripts = [];
 if (pages) {
-  for (const fn of ['newTabPage', 'bookmarksPage', 'historyPage', 'settingsPage', 'downloadsPage', 'adblockPage', 'passwordsPage', 'clipboardPage', 'aboutPage', 'appsPage', 'performancePage', 'notesPage', 'calendarPage', 'weatherPage', 'timePage', 'tasksPage', 'currencyPage', 'translatePage', 'savedPagesPage', 'lockPage']) {
+  for (const fn of ['newTabPage', 'bookmarksPage', 'historyPage', 'settingsPage', 'downloadsPage', 'adblockPage', 'passwordsPage', 'clipboardPage', 'aboutPage', 'appsPage', 'performancePage', 'notesPage', 'calendarPage', 'weatherPage', 'timePage', 'tasksPage', 'currencyPage', 'translatePage', 'savedPagesPage', 'pdfViewerPage', 'lockPage']) {
     try { pageScripts.push([fn, pages[fn]()]); } catch (e) { /* covered in P3 */ }
   }
 }
@@ -235,8 +236,20 @@ for (const fn of ['dlSiteKey', 'dlHostOf', 'dlSiteRuleValue']) {
 check(/dlSiteKey\(k\) !== host\) continue/.test(mainSrc), 'site folders: downloadFolderFor matches the exact host only');
 check(/folder: res\.filePaths\[0\], enabled: true/.test(mainSrc), 'site folders: rule carries { folder, enabled } and starts ON');
 // Site-info popup downloads section
-check(indexSrc.includes('siteInfoDlMode') && indexSrc.includes('siteInfoDlChoose'), 'overlay: site-info popup Downloads section present');
-check(indexSrc.includes("dlRule"), 'overlay: siteState dlRule consumed by the popup');
+// The site-info popup was rebuilt to the mainstream shape (1.6.0): the
+// permissions are a CHIP GRID (one chip per kind, click expands one
+// dropdown), and the theme/pictures/downloads/offline rows moved OUT of the
+// bubble into the Settings page's Site settings section — the footer's
+// Site settings button lands there. So the overlay must carry the new chip
+// machinery, and the old in-popup section ids must be GONE (a stale
+// duplicate would mean the old UI still renders somewhere).
+check(indexSrc.includes('si-chip') && indexSrc.includes('data-chip') && indexSrc.includes('siPermSlot'),
+  'overlay: site-info popup renders the permissions chip grid');
+check(!indexSrc.includes('"siteInfoDlMode"') && !indexSrc.includes('"siteInfoDlChoose"') && !indexSrc.includes('"siteInfoSave"'),
+  'overlay: the old popup theme/pictures/downloads/offline sections are gone');
+check(pages && pages.settingsPage().includes('siteThemeRules') && pages.settingsPage().includes('siteImageRules'),
+  'settings: per-site theme + pictures rules render in Site settings');
+check(indexSrc.includes('menuSaveOffline'), 'overlay: three-dot menu carries Save page for offline use');
 check(/setSiteDownloadFolderEnabled/.test(mainSrc) || mainChannels.has('downloads:setSiteFolderEnabled'), 'main: setSiteFolderEnabled handler registered');
 check(mainChannels.has('downloads:setSiteFolderEnabled'), 'main: downloads:setSiteFolderEnabled registered');
 // Downloads page + tray carry the new states
@@ -622,6 +635,53 @@ const CONVENTIONAL = new Set(['2FA.html', 'README.md', 'CHANGELOG.md', 'CHECKLIS
   }
 })(ROOT);
 check(uppercased.length === 0, 'no capitals in project filenames (the conventional doc names and 2FA.html excepted)', uppercased.join(', '));
+
+// ---- This round: PDF viewer + full-window view-source + site-info chips ----
+section('This round  PDF viewer + view-source + site-info + site settings');
+// PDF viewer: redirect, byte source, download path, vendored engine, page
+check(/function pdfHeadersReceived\(/.test(mainSrc) && /function attachPdfHeadersReceived\(/.test(mainSrc), 'pdf viewer: application/pdf main-frame redirect present and attached once');
+check(/attachPdfHeadersReceived\(\);/.test(mainSrc), 'pdf viewer: redirect attached from whenReady (no pre-ready session touch)');
+check(/disposition\.includes\('attachment'\)/.test(mainSrc), 'pdf viewer: attachment disposition never redirects (downloads untouched)');
+check(mainChannels.has('pdf:fetchSource') && mainChannels.has('pdf:download'), 'pdf viewer: fetchSource + download handlers registered');
+check(/downloadURL\(url\)/.test(mainSrc), 'pdf viewer: download goes through the tab downloadURL (the will-download engine path)');
+check(/'pdf-engine\.js'/.test(mainSrc) && !/cmaps\//.test(mainSrc) && !/standard_fonts\//.test(mainSrc), 'pdf viewer: vendor route is the strict two-bundle allowlist (notes_render.js + pdf-engine.js)');
+check(!fs.existsSync(path.join(ROOT, 'vendor', 'pdfjs')), 'pdf viewer: the old multi-file vendor/pdfjs folder (module, worker, 168 cmaps, 14 fonts) is gone');
+// The ONE-file engine — structural test: the bundle must require cleanly,
+// expose the API and carry every payload family + all license texts.
+let eng = null;
+// The bundle is a classic script: requiring it executes the IIFE and sets
+// globalThis.DaybreakPdfEngine (module.exports stays empty by design).
+try { require(path.join(ROOT, 'vendor', 'pdf-engine.js')); eng = globalThis.DaybreakPdfEngine || null; } catch (e) { /* surfaced below */ }
+check(eng && typeof eng.load === 'function' && typeof eng.createWorker === 'function' && typeof eng.workerUrl === 'function' && typeof eng.BinaryDataFactory === 'function', 'pdf engine bundle: requires cleanly and exposes load/createWorker/workerUrl/BinaryDataFactory');
+if (eng) {
+  check(eng.counts && eng.counts.cmaps === 168 && eng.counts.fonts === 14, 'pdf engine bundle: carries all 168 CMap tables + 14 standard fonts in memory', JSON.stringify(eng.counts || {}));
+  const bt = eng.bytes || {};
+  check(bt.lib > 500000 && bt.worker > 1200000 && bt.cmaps > 1100000 && bt.fonts > 770000, 'pdf engine bundle: payload sizes sanity (lib, worker, cmaps, fonts)', JSON.stringify(bt));
+  check(typeof eng.license === 'string' && eng.license.includes('Apache License') && eng.fontLicenses && typeof eng.fontLicenses.foxit === 'string' && typeof eng.fontLicenses.liberation === 'string', 'pdf engine bundle: Apache-2.0 + Foxit + Liberation license texts embedded verbatim');
+}
+check(/case 'pdf': return serveInternalPage\('pdf', pages\.pdfViewerPage\)/.test(mainSrc), 'pdf viewer: daybreak://pdf route served and cached');
+const pvHtml = pages ? pages.pdfViewerPage() : '';
+check(pvHtml.includes('daybreak://vendor/pdf-engine.js') && pvHtml.includes('DaybreakPdfEngine'), 'pdf viewer page: loads the ONE-file engine and drives it through DaybreakPdfEngine');
+check(pvHtml.includes('workerPort') && pvHtml.includes('BinaryDataFactory') && pvHtml.includes('useWorkerFetch: false'), 'pdf viewer page: module worker via workerPort + in-memory BinaryDataFactory (cmaps/fonts, no URLs)');
+check(!pvHtml.includes('pdf.min.mjs') && !pvHtml.includes('vendor/cmaps') && !pvHtml.includes('vendor/standard_fonts'), 'pdf viewer page: no per-file vendor URLs remain');
+check(pvHtml.includes('pvZoom') && pvHtml.includes('pvThumbs') && pvHtml.includes('pvTheme'), 'pdf viewer page: toolbar carries zoom, thumbnails and the theme toggle');
+check(pvHtml.includes('pdfFetchSource') && pvHtml.includes('pdfDownload'), 'pdf viewer page: bridge calls wired (fetch + download)');
+check(tabPreloadSrc.includes('pdfFetchSource') && tabPreloadSrc.includes('pdfDownload'), 'tab-preload: pdfFetchSource + pdfDownload bridged');
+check(/pdfViewerTheme/.test(mainSrc) && mainSrc.includes("pdfViewerTheme: 'light'"), 'pdf viewer: theme setting default light + validated');
+check(pages && pages.settingsPage().includes('pdfViewerTheme'), 'settings: PDF viewer theme row present');
+// View-source: full-window, mainstream structure and classes
+const vsHtml = pages.viewSourcePage('https://demo.sth.com/x', '<!doctype html>\n<html><body><h1 class="big" href="https://a.sth">hi</h1><!-- c --></body></html>');
+check(!vsHtml.includes('pn-nav') && !vsHtml.includes('panelShell'), 'view-source: no panel chrome — the source takes the whole window');
+check(vsHtml.includes('line-gutter-backdrop') && vsHtml.includes('line-content') && vsHtml.includes('line-number'), 'view-source: mainstream gutter + line structure present');
+check(vsHtml.includes('html-tag') && vsHtml.includes('html-attribute-name') && vsHtml.includes('html-attribute-value') && vsHtml.includes('html-comment') && vsHtml.includes('html-doctype'), 'view-source: mainstream syntax classes emitted');
+check(vsHtml.includes('html-external-link') || vsHtml.includes('html-resource-link'), 'view-source: href/src values render as links');
+check(vsHtml.includes('line-wrap-control'), 'view-source: line-wrap control present');
+check(/value="1"/.test(vsHtml), 'view-source: line numbers carried by the value attribute');
+check(/view-source:https:\/\/demo\.sth\.com\/x/.test(vsHtml), 'view-source: tab title carries the mainstream view-source: prefix');
+// Address bar keeps the document URL on reader tabs
+check(/lastViewSource\.url \|\| ''/.test(mainSrc) && /\.searchParams\.get\('src'\)/.test(mainSrc), 'pdf/view-source tabs: toolbar shows the document URL (did-navigate rewrite)');
+// tab-preload: settings-page site rule setters bridged
+check(tabPreloadSrc.includes('setSiteTheme') && tabPreloadSrc.includes('setSiteImages'), 'tab-preload: setSiteTheme + setSiteImages bridged for Site settings');
 
 // ---- summary -------------------------------------------------------------
 console.log('\n--------------------------------------------');
