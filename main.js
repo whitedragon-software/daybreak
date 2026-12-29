@@ -1,4 +1,4 @@
-const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Menu, clipboard, dialog, safeStorage, screen, nativeImage, net, Notification, nativeTheme, powerMonitor } = require('electron');
+const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Menu, clipboard, dialog, safeStorage, screen, nativeImage, net, Notification, nativeTheme, powerMonitor, webContents } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL, fileURLToPath } = require('url');
@@ -2497,17 +2497,30 @@ function setAdBlockerActive() {
   getPrivateSes().webRequest.onBeforeRequest(active ? networkBeforeRequest : null);
 }
 
-// ---------------- the PDF viewer redirect (1.6.0) ----------------
+// ---------------- the PDF viewer takeover (1.6.0) ----------------
 //
-// PDFs never reach Chromium's built-in viewer plugin — the one the whole
-// point of this feature replaces — because the viewer tab IS the destination:
-// any MAIN-FRAME response whose content type is application/pdf (an inline
-// PDF, exactly the case Chromium renders with its plugin) is redirected at
-// the network layer to daybreak://pdf?src=…, which loads Daybreak's own
+// PDFs never reach Chromium's built-in viewer plugin — the one this feature
+// replaces — because the viewer tab IS the destination: when a MAIN-FRAME
+// response turns out to be an inline PDF (Content-Type application/pdf, no
+// attachment disposition — exactly the input Chromium's plugin claims), the
+// tab is swapped onto daybreak://pdf?src=…, which loads Daybreak's own
 // reader. The reader then pulls the bytes back through pdf:fetchSource (net
 // .fetch for the web, the filesystem for file://).
 //
-// What deliberately stays OUT of the redirect — the download engine's red
+// Why a swap and not a redirect: Electron's webRequest listeners CANNOT
+// redirect. The onHeadersReceived callback only understands cancel /
+// responseHeaders / statusCode — a { redirectURL } key is a browser-extension
+// feature Electron never implemented, and the first cut of this hook passed
+// exactly that key: a silent no-op. The request sailed through untouched and
+// the built-in plugin rendered every PDF, which is how "the default one" kept
+// winning. The fix keeps the headers untouched (the response still streams)
+// and, the moment its headers arrive, navigates the SAME tab onto the
+// reader. loadURL aborts the in-flight PDF document load at the network
+// level — PDFium never gets far enough to paint a single frame, so the
+// built-in viewer never appears; from the user's side the tab simply opens
+// in Daybreak's reader.
+//
+// What deliberately stays OUT of the takeover — the download engine's red
 // line: a response with Content-Disposition: attachment, or anything the
 // page asks to download (save link as, downloadURL) NEVER becomes a
 // main-frame document load; it keeps firing will-download and lands in the
@@ -2515,36 +2528,90 @@ function setAdBlockerActive() {
 // platform plugin — only top-level documents get the reader, the same
 // scope mainstream browsers give their own viewer page.
 //
-// The check is content-type only (no .pdf-extension sniffing): a real PDF
-// stream served as application/pdf is exactly what Chromium's plugin would
-// have claimed, while a .pdf-suffixed URL serving HTML or octet-stream
+// The web check is content-type only (no .pdf-extension sniffing): a real
+// PDF stream served as application/pdf is exactly what Chromium's plugin
+// would have claimed, while a .pdf-suffixed URL serving HTML or octet-stream
 // keeps doing what it did before — rendering as a page or downloading.
+// file:// documents are the one exception: they carry no meaningful response
+// headers, so there the extension is the same signal Chromium's own mime
+// sniffer uses for local files (and the will-navigate hook in
+// attachTabListeners catches those before the load even starts).
 function pdfHeadersReceived(details, callback) {
-  if (details.resourceType !== 'mainFrame') { callback({}); return; }
+  callback({}); // headers always pass through untouched — the takeover is the swap below
+  if (details.resourceType !== 'mainFrame') return;
   const u = details.url || '';
-  // Our own pages, devtools, blob/data — the reader can never be the answer.
-  if (!u.startsWith('http') && !u.startsWith('file:')) { callback({}); return; }
-  if (u.startsWith('daybreak://')) { callback({}); return; }
-  const headers = details.responseHeaders || {};
-  let ctype = '';
+  if (!/^https?:\/\//i.test(u) && !/^file:/i.test(u)) return;
+  const isFile = /^file:/i.test(u);
+  let mime = '';
   let disposition = '';
+  const headers = details.responseHeaders || {};
   for (const key of Object.keys(headers)) {
     const k = key.toLowerCase();
-    if (k === 'content-type' && headers[key].length) ctype = String(headers[key][0]).toLowerCase();
+    if (k === 'content-type' && headers[key].length) mime = String(headers[key][0]).toLowerCase();
     else if (k === 'content-disposition' && headers[key].length) disposition = String(headers[key][0]).toLowerCase();
   }
-  const mime = ctype.split(';')[0].trim();
-  if (mime !== 'application/pdf') { callback({}); return; }
-  // An attachment never redirects: it is a download, whatever its type.
-  if (disposition.includes('attachment')) { callback({}); return; }
-  try {
-    const redirectURL = 'daybreak://pdf?src=' + encodeURIComponent(u);
-    callback({ redirectURL });
-  } catch (e) { callback({}); }
+  mime = mime.split(';')[0].trim();
+  if (isFile) {
+    // Local files have no real response headers — Chromium derives their
+    // type from the extension, so that is the signal used here too.
+    let p = '';
+    try { p = decodeURIComponent(new URL(u).pathname); } catch (err) { p = u.split('?')[0]; }
+    if (!/\.pdf$/i.test(p)) return;
+  } else {
+    if (mime !== 'application/pdf' && mime !== 'application/x-pdf') return;
+    // An attachment never becomes a reader tab: it is a download, whatever
+    // its type (will-download → the download queue — the red line).
+    if (disposition.includes('attachment')) return;
+  }
+  const wc = pdfSwapTarget(details.webContentsId);
+  if (wc) schedulePdfTakeover(wc, u);
+}
+
+// Is this webContents a surface the takeover may steer? Only real tab views
+// (and the parked spare views tabs are built from) load web documents; the
+// toolbar overlay, the app-lock cover and the split divider never do, and
+// the guard keeps a stray PDF response from ever navigating one of them.
+function pdfSwapTarget(id) {
+  if (!id) return null;
+  let wc = null;
+  try { wc = webContents.fromId(id); } catch (err) { return null; }
+  if (!wc || wc.isDestroyed()) return null;
+  for (const st of windows) {
+    for (const [, tab] of st.tabs) {
+      if (tab.view && !tab.view.webContents.isDestroyed() && tab.view.webContents === wc) return wc;
+    }
+    if (st.spareViews) {
+      for (const spare of st.spareViews) {
+        if (spare && spare.webContents && !spare.webContents.isDestroyed() && spare.webContents === wc) return wc;
+      }
+    }
+  }
+  return null;
+}
+
+// One takeover per navigation: a redirect chain can deliver several
+// application/pdf responses for the same main-frame request (every hop
+// fires onHeadersReceived), and the final hop is the one that matters — the
+// per-webContents key + timestamp window collapses the duplicates and the
+// LAST swap wins, which is the final URL (pdf:fetchSource follows redirects
+// anyway, so even an intermediate URL fetches the same document).
+function schedulePdfTakeover(wc, url) {
+  if (!wc || wc.isDestroyed()) return;
+  if (wc._pdfTakeoverUrl === url && Date.now() - (wc._pdfTakeoverAt || 0) < 2000) return;
+  wc._pdfTakeoverUrl = url;
+  wc._pdfTakeoverAt = Date.now();
+  // Deferred on purpose: the webRequest callback must finish before the tab
+  // navigates, and loadURL while inside the network callback would race the
+  // response it is still delivering. The rejection swallow is loadcontrol —
+  // a superseded navigation (ERR_ABORTED) is exactly the success case here.
+  setImmediate(() => {
+    if (!wc || wc.isDestroyed()) return;
+    wc.loadURL('daybreak://pdf?src=' + encodeURIComponent(url)).catch(() => { /* superseded */ });
+  });
 }
 // Attached from whenReady (below): the session API itself is only usable
 // once the app is ready, and both sessions — normal and private — must
-// redirect identically.
+// take over PDFs identically.
 let pdfHeadersAttached = false;
 function attachPdfHeadersReceived() {
   if (pdfHeadersAttached) return;
@@ -2896,6 +2963,24 @@ function attachTabListeners(st, id, tab) {
   // tab's requests).
   wc.once('destroyed', () => { adTabSite.delete(wc.id); });
 
+  // Local PDF documents (1.6.0): a file:// main-frame navigation that ends
+  // in .pdf — a link click on a page, a drag-and-drop onto the window —
+  // opens the same reader the network takeover uses. will-navigate fires
+  // BEFORE the load starts and is cancellable, so the built-in plugin never
+  // engages for local files at all (Electron's webRequest listeners do not
+  // reliably see file:// traffic, which is why this hook exists alongside
+  // the onHeadersReceived swap). It never fires for loadURL from the main
+  // process — which is also why the http(s) takeover's own loadURL cannot
+  // recurse into here.
+  wc.on('will-navigate', (e, navUrl) => {
+    if (!navUrl || !/^file:/i.test(navUrl)) return;
+    let p = '';
+    try { p = decodeURIComponent(new URL(navUrl).pathname); } catch (err) { p = String(navUrl).split('?')[0]; }
+    if (!/\.pdf$/i.test(p)) return;
+    e.preventDefault();
+    if (!wc.isDestroyed()) wc.loadURL('daybreak://pdf?src=' + encodeURIComponent(navUrl)).catch(() => { /* superseded */ });
+  });
+
   // The tab spinner tracks MAIN-FRAME document loads only. Chromium fires
   // loading events for sub-frame load cycles too, so iframe-heavy pages
   // (exactly what you get with the ad blocker off) must not be able to
@@ -2979,7 +3064,7 @@ function attachTabListeners(st, id, tab) {
     //     talk about the document the user actually opened. Reload still
     //     works either way: the reader page itself reloads (and re-fetches
     //     its bytes), and a loadURL of the original document re-lands on the
-    //     reader through the application/pdf redirect.
+    //     reader through the application/pdf takeover (pdfHeadersReceived).
     if (/^daybreak:\/\/view-source\/?$/i.test(navUrl)) {
       tab.url = 'view-source:' + (lastViewSource.url || '');
       tab.statsDirty = true;
@@ -7830,7 +7915,7 @@ function handleDaybreakRequest(request) {
     case 'saved': return serveInternalPage('saved', pages.savedPagesPage);
     // The PDF viewer (1.6.0): Daybreak's own reader for PDF documents —
     // the built-in Chromium plugin is bypassed entirely (see the
-    // application/pdf redirect below). Its HTML is pure — the document URL
+    // application/pdf takeover below). Its HTML is pure — the document URL
     // rides the query string and the bytes arrive over IPC after load —
     // so it is cached like every other internal page.
     case 'pdf': return serveInternalPage('pdf', pages.pdfViewerPage);

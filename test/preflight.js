@@ -34,7 +34,7 @@ function read(file) {
 
 // ---- P1. syntax of every delivered JS file ------------------------------
 section('P1  syntax (node --check on every delivered JS file)');
-for (const f of ['main.js', 'pages.js', 'preload.js', 'tab-preload.js', 'vendor/pdf-engine.js', 'test/preflight.js', 'test/download-queue-test.js', 'test/download-verify-test.js']) {
+for (const f of ['main.js', 'pages.js', 'preload.js', 'tab-preload.js', 'vendor/pdf-engine.js', 'test/preflight.js', 'test/download-queue-test.js', 'test/download-verify-test.js', 'test/pdf-takeover-test.js']) {
   try {
     cp.execFileSync(process.execPath, ['--check', path.join(ROOT, f)], { stdio: 'pipe' });
     ok(f + ' parses');
@@ -618,7 +618,7 @@ check(!/Chrome/i.test(docsHtml), 'no "Chrome" in docs.html (standing rule)');
 
 // ---- layout: test/ folder + lowercase filenames --------------------------
 section('Layout  test/ holds the automated checks, lowercase filenames');
-for (const f of ['test/preflight.js', 'test/download-queue-test.js', 'test/download-verify-test.js']) {
+for (const f of ['test/preflight.js', 'test/download-queue-test.js', 'test/download-verify-test.js', 'test/pdf-takeover-test.js']) {
   check(fs.existsSync(path.join(ROOT, f)), f + ' exists');
 }
 check(!fs.existsSync(path.join(ROOT, 'tests')), 'the old tests/ directory is gone');

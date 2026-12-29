@@ -14989,15 +14989,16 @@ ${script}</script>
 
 // ---------------- PDF viewer (daybreak://pdf, 1.6.0) ----------------
 //
-// Daybreak's own PDF reader. The built-in Chromium viewer is bypassed at
-// the network layer (see main.js's application/pdf redirect): a main-frame
-// PDF lands here, on daybreak://pdf?src=…, and renders through Daybreak's
-// PDF engine — ONE generated file, daybreak://vendor/pdf-engine.js, that
-// carries Mozilla's PDF.js (API module + parsing/render worker) plus every
-// CMap table and standard font file inside it as base64 payloads (see
-// VENDOR_DIST in main.js). The page hands PDF.js the embedded tables from
-// memory through its BinaryDataFactory hook, so there are no per-file
-// vendor URLs any more — the whole engine is one script load.
+// Daybreak's own PDF reader. The built-in Chromium viewer is bypassed by
+// the main-process takeover (see main.js's pdfHeadersReceived): an inline
+// main-frame PDF swaps the tab onto daybreak://pdf?src=…, which renders the
+// document through Daybreak's PDF engine — ONE generated file,
+// daybreak://vendor/pdf-engine.js, that carries Mozilla's PDF.js (API module
+// + parsing/render worker) plus every CMap table and standard font file
+// inside it as base64 payloads (see VENDOR_DIST in main.js). The page hands
+// PDF.js the embedded tables from memory through its BinaryDataFactory hook,
+// so there are no per-file vendor URLs any more — the whole engine is one
+// script load.
 //
 // The document's URL rides the query string; the bytes arrive over
 // pdf:fetchSource (net.fetch for the web, the filesystem for file://). The
