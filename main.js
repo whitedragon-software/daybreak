@@ -2620,13 +2620,41 @@ function attachPdfHeadersReceived() {
   getPrivateSes().webRequest.onHeadersReceived(pdfHeadersReceived);
 }
 
+// Local PDF documents ride the reader wherever a tab gets its URL from:
+// tab creation (the downloads page's open actions, bookmark and history
+// rows, window.open), the address bar (nav:go), and Memory Saver's revive
+// load. Main-process loadURL calls never fire will-navigate, and the
+// webRequest listeners do not reliably see file:// traffic — so WITHOUT
+// this mapping a local PDF loaded from any of those paths opened in the
+// platform plugin, which is pixel-identical to the default browser's own
+// viewer and read exactly like "it opened in the default browser, not
+// Daybreak". The mapping turns the document path into the same
+// daybreak://pdf?src=… URL the network takeover uses; the tab then behaves
+// like any other reader tab (document URL in the strip, document name in
+// history).
+function pdfTabUrlFor(url) {
+  const u = String(url || '');
+  if (!/^file:/i.test(u)) return null;
+  let p = '';
+  try { p = decodeURIComponent(new URL(u).pathname); } catch (err) { p = u.split('?')[0]; }
+  if (!/\.pdf$/i.test(p)) return null;
+  return 'daybreak://pdf?src=' + encodeURIComponent(u);
+}
+
 // The viewer page's byte source. Answers with an ArrayBuffer so the page
-// hands it straight to PDF.js; http(s) goes through net.fetch (session-less,
-// no cookies — a PDF document does not need them and a private window's jar
-// stays untouched), file:// reads the disk directly after resolving the
-// file URL. Everything else is refused: the redirect above only produces
-// http(s)/file sources anyway, this is the second gate on the same rule.
-ipcMain.handle('pdf:fetchSource', async (_e, payload) => {
+// hands it straight to PDF.js. file:// reads the disk directly after
+// resolving the file URL. http(s) is fetched through THE SESSION THE
+// VIEWER TAB LIVES IN — its cookie jar rides along (useSessionCookies),
+// with the tab's own User-Agent and the document URL as Referer. The old
+// sessionless fetch is exactly why "The document could not be downloaded."
+// appeared on ordinary sites: any PDF URL behind a sign-in, a bot check or
+// hotlink protection answered 401/403 or a login page to an anonymous,
+// Electron-branded request that carried no cookies at all. Now the request
+// looks and authenticates like the tab's own navigation. The body is also
+// sniffed for the %PDF magic before it reaches PDF.js, so a site that
+// answers with an HTML sign-in page produces an honest message instead of
+// a parse failure.
+ipcMain.handle('pdf:fetchSource', async (e, payload) => {
   const url = String((payload && payload.url) || '');
   if (/^file:/i.test(url)) {
     try {
@@ -2640,14 +2668,47 @@ ipcMain.handle('pdf:fetchSource', async (_e, payload) => {
   }
   if (!/^https?:\/\//i.test(url)) return { ok: false, error: 'Unsupported URL' };
   try {
-    const res = await net.fetch(url, { redirect: 'follow' });
-    if (!res.ok && res.status !== 0) return { ok: false, error: 'HTTP ' + res.status };
+    const ses = (e && e.sender && e.sender.session) || session.defaultSession;
+    const ua = (e && e.sender && typeof e.sender.getUserAgent === 'function') ? e.sender.getUserAgent() : undefined;
+    const res = await net.fetch(url, {
+      session: ses,
+      useSessionCookies: true,
+      redirect: 'follow',
+      headers: Object.assign({
+        // The document URL as its own Referer satisfies same-site hotlink
+        // checks; Accept mirrors what a navigation sends so content
+        // negotiation answers with the PDF, not a viewer shell page.
+        Referer: url,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9'
+      }, ua ? { 'User-Agent': ua } : {})
+    });
+    if (!res.ok && res.status !== 0) {
+      if (res.status === 401 || res.status === 403) return { ok: false, error: 'The site refused the download (HTTP ' + res.status + ') — a sign-in may be required.' };
+      return { ok: false, error: 'HTTP ' + res.status };
+    }
     const buf = await res.arrayBuffer();
+    if (!pdfMagicBytes(buf)) return { ok: false, error: 'The site answered with a web page instead of the document — it may require a sign-in.' };
     return { ok: true, url, bytes: buf };
   } catch (err) {
     return { ok: false, error: 'The document could not be downloaded.' };
   }
 });
+
+// Is this an actual PDF byte stream? The header magic may sit a little way
+// into the stream (some servers prepend junk), so scan the first kilobyte.
+function pdfMagicBytes(buf) {
+  try {
+    const head = new Uint8Array(buf instanceof ArrayBuffer ? buf.slice(0, 1024) : buf.buffer.slice(buf.byteOffset, buf.byteOffset + Math.min(1024, buf.byteLength)));
+    for (let i = 0; i + 3 < head.length; i++) {
+      if (head[i] === 0x25 && head[i + 1] === 0x50 && head[i + 2] === 0x44 && head[i + 3] === 0x46) return true; // "%PDF"
+      // Refuse non-document bodies fast: an HTML answer never starts with
+      // anything PDFish, and a full 1 KB scan of HTML is wasted time.
+      if (i === 0 && (head[0] === 0x3c)) return false; // "<" — an HTML page
+    }
+  } catch (err) { /* inspect failed — let PDF.js report it */ }
+  return false;
+}
 
 // The viewer's Download button: hands the DOCUMENT's URL to the tab's own
 // downloadURL — which is the will-download path, so the file goes through
@@ -3071,18 +3132,26 @@ function attachTabListeners(st, id, tab) {
       pushState(st);
       return;
     }
+    // The reader tab keeps the DOCUMENT'S address for every part of this
+    // handler: the toolbar, the tab strip, history, the prompts — the ?src=
+    // parameter IS the document the user opened, so it (not the plumbing
+    // URL) is what the rest of the handler talks about. This is also what
+    // makes PDF documents land in history at all: the early return the old
+    // code used skipped the recording entirely, so a PDF (web or local)
+    // never appeared in the history page.
+    let docUrl = navUrl;
     if (/^daybreak:\/\/pdf\?/i.test(navUrl)) {
       try {
         const src = new URL(navUrl).searchParams.get('src') || '';
-        if (src) { tab.url = src; tab.statsDirty = true; pushState(st); return; }
+        if (src) docUrl = src;
       } catch (err) { /* fall through to the raw URL */ }
     }
-    tab.url = navUrl;
+    tab.url = docUrl;
     // A real committed navigation is a legitimate "Go back" target for any
     // LATER error page (the error-page branch above returns early, so error
     // pages themselves never become lastGoodUrl).
-    tab.lastGoodUrl = navUrl;
-    trackTabAdSite(wc, navUrl);
+    tab.lastGoodUrl = docUrl;
+    trackTabAdSite(wc, docUrl);
     tab.favicon = null;
     tab.statsDirty = true; // canGoBack/canGoForward change on every navigation
     // A new document invalidates every lifecycle fact about the old one:
@@ -3105,8 +3174,14 @@ function attachTabListeners(st, id, tab) {
     applyTabPolicies(tab);
     // Private-window tabs never touch history: no entry is recorded, and
     // lastHistoryId stays null so a later title update can't backfill one.
-    if (!st.priv && /^https?:\/\//i.test(navUrl)) {
-      const entry = { id: randomUUID(), url: navUrl, title: '', timestamp: Date.now() };
+    // Local documents ARE history in a normal window: a file:// page (an
+    // HTML file, a saved copy, a local PDF opened in the reader — recorded
+    // through docUrl, the document path the reader tab carries) is exactly
+    // as much "a place the user visited" as a web page, and mainstream
+    // browsers record file URLs too. The old https-only gate is why opening
+    // local files left nothing in the history page.
+    if (!st.priv && (/^https?:\/\//i.test(docUrl) || /^file:/i.test(docUrl))) {
+      const entry = { id: randomUUID(), url: docUrl, title: '', timestamp: Date.now() };
       history.push(entry);
       if (history.length > HISTORY_MAX) history = history.slice(history.length - HISTORY_MAX);
       tab.lastHistoryId = entry.id;
@@ -3118,13 +3193,13 @@ function attachTabListeners(st, id, tab) {
     // submitted on — navigating to a DIFFERENT site retires it, while the
     // same-site hop of a normal login POST keeps the bar up so it can
     // still be answered.
-    if (st.pwPrompt && st.pwPrompt.tabId === id && hostnameOf(navUrl) !== st.pwPrompt.host) {
+    if (st.pwPrompt && st.pwPrompt.tabId === id && hostnameOf(docUrl) !== st.pwPrompt.host) {
       st.pwPrompt = null;
       syncPwPrompt(st);
     }
     // Same contract for permission prompts: leaving the origin the request
     // was raised on denies them (same-origin hops keep waiting).
-    retirePermissionPrompts(st, id, navUrl);
+    retirePermissionPrompts(st, id, docUrl);
     pushState(st);
   });
 
@@ -3467,7 +3542,12 @@ function createTab(st, url, opts) {
   st.win.contentView.addChildView(view, 0);
 
   attachTabListeners(st, id, tab);
-  const target = normalizeUrl(initialUrl);
+  const normUrl = normalizeUrl(initialUrl);
+  // A local PDF document opens in Daybreak's own reader (see pdfTabUrlFor):
+  // createTab is where every "open in a new tab" path lands — the downloads
+  // page's open actions, bookmark and history rows, window.open, duplicate
+  // tab — so this one mapping covers them all.
+  const target = pdfTabUrlFor(normUrl) || normUrl;
   // Park-hit instant open: a spare parked on the internal homepage already
   // committed the EXACT page this tab wants — parsed from the memory cache,
   // painted, hydrated, and kept current by the store broadcasts (its boot
@@ -4180,7 +4260,12 @@ function reviveTab(st, id) {
   // history with nothing in flight, exactly like createTab's navigate path.
   try { tab.view.webContents.stop(); } catch (e) { /* nothing loading */ }
   try { tab.view.webContents.navigationHistory.clear(); } catch (e) { /* fresh enough */ }
-  tab.view.webContents.loadURL(normalizeUrl(tab.url))
+  const revUrl = normalizeUrl(tab.url);
+  // A discarded PDF-reader tab comes back as the reader: tab.url names the
+  // DOCUMENT (the did-navigate rewrite), so the revive load re-lands on the
+  // reader through the same mapping createTab uses — never back into the
+  // platform plugin.
+  tab.view.webContents.loadURL(pdfTabUrlFor(revUrl) || revUrl)
     .then(() => restorePageState(st, id))
     .catch(() => { /* error page or aborted load — nothing to restore into */ });
 }
@@ -8456,7 +8541,10 @@ ipcMain.handle('nav:go', (_e, { id, url }) => {
     // saved state belongs to the page the tab WAS on, not this one.
     hit.tab.needsRestore = false;
     hit.tab.pageState = null;
-    hit.tab.view.webContents.loadURL(resolveInput(url));
+    const goUrl = resolveInput(url);
+    // A typed or dropped local PDF path opens in the reader, not the
+    // platform plugin — the same mapping every other tab path uses.
+    hit.tab.view.webContents.loadURL(pdfTabUrlFor(goUrl) || goUrl);
   }
 });
 
@@ -10906,15 +10994,27 @@ function pruneTilePrefsFor(url) {
 // ---------------- IPC: downloads ----------------
 
 ipcMain.handle('downloads:list', () => downloads);
-ipcMain.handle('downloads:open', (_e, id) => {
+ipcMain.handle('downloads:open', (e, id) => {
   const d = downloads.find((x) => x.id === id);
-  if (d && d.savePath) shell.openPath(d.savePath);
+  if (!d || !d.savePath) return;
+  // A downloaded PDF opens in Daybreak's own reader, never in whatever app
+  // the OS would pick — the OS default is often a browser, whose plugin is
+  // exactly the viewer this feature replaces. Everything else keeps the OS
+  // handler. A missing file falls through to the shell (which reports the
+  // error the same way it always did).
+  const viewerUrl = pdfTabUrlFor(pathToFileURL(d.savePath).href);
+  if (viewerUrl && fs.existsSync(d.savePath)) {
+    const st = stateFromSender(e.sender);
+    if (st && winAlive(st)) { createTab(st, viewerUrl); return; }
+  }
+  shell.openPath(d.savePath);
 });
 // Open the finished file INSIDE Daybreak: a new tab of the sender's own
 // window loads the file:// URL, so what a tab can view (HTML pages, images,
-// PDFs via the built-in viewer, plain text) opens in the browser instead of
-// in whatever external app the OS would pick. The entry must be completed
-// and its file must still exist on disk.
+// plain text, and PDFs through Daybreak's own reader — createTab maps local
+// PDF documents onto the reader) opens in the browser instead of in
+// whatever external app the OS would pick. The entry must be completed and
+// its file must still exist on disk.
 ipcMain.handle('downloads:openInDaybreak', (e, id) => {
   const d = downloads.find((x) => x.id === id);
   if (!d || d.state !== 'completed' || !d.savePath) return { ok: false };

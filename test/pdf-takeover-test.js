@@ -106,5 +106,56 @@ const got = decide({ resourceType: 'mainFrame', url: 'https://example.com/a b.pd
 if (got === 'daybreak://pdf?src=' + encodeURIComponent('https://example.com/a b.pdf?q=1')) { pass++; console.log('PASS swap URL carries the encoded document URL'); }
 else { fail++; console.log('FAIL swap URL was: ' + got); }
 
+// ---- pdfTabUrlFor: every tab-entry path maps local PDFs onto the reader ----
+const fnStart = src.indexOf('function pdfTabUrlFor(url) {');
+const fnEnd = src.indexOf('// The viewer page\'s byte source', fnStart);
+if (fnStart === -1 || fnEnd === -1) { fail++; console.log('FAIL pdfTabUrlFor not found in main.js'); }
+else {
+  const mapFn = new Function(src.slice(fnStart, fnEnd) + '\nreturn pdfTabUrlFor;')();
+  const cases = [
+    ['file:///home/user/manual.pdf', 'daybreak://pdf?src=' + encodeURIComponent('file:///home/user/manual.pdf')],
+    ['file:///C:/Users/me/Downloads/REPORT.PDF', 'daybreak://pdf?src=' + encodeURIComponent('file:///C:/Users/me/Downloads/REPORT.PDF')],
+    ['file:///C:/Users/me/Downloads/my%20report.pdf', 'daybreak://pdf?src=' + encodeURIComponent('file:///C:/Users/me/Downloads/my%20report.pdf')],
+  ];
+  for (const [input, want] of cases) {
+    const mapped = mapFn(input);
+    if (mapped === want) { pass++; console.log('PASS pdfTabUrlFor maps ' + input.slice(0, 46)); }
+    else { fail++; console.log('FAIL pdfTabUrlFor(' + input + ') -> ' + mapped); }
+  }
+  const noMap = [['file:///home/user/page.html'], ['https://example.com/x.pdf'], ['daybreak://pdf?src=file:///a.pdf'], [''], [null]];
+  for (const [input] of noMap) {
+    if (mapFn(input) === null) { pass++; console.log('PASS pdfTabUrlFor passes through ' + JSON.stringify(input).slice(0, 40)); }
+    else { fail++; console.log('FAIL pdfTabUrlFor should not map ' + JSON.stringify(input)); }
+  }
+}
+
+// every tab-entry path uses the mapping
+for (const [label, needle] of [
+  ['createTab maps local PDFs', 'const target = pdfTabUrlFor(normUrl) || normUrl;'],
+  ['nav:go maps local PDFs', 'hit.tab.view.webContents.loadURL(pdfTabUrlFor(goUrl) || goUrl);'],
+  ['reviveTab maps local PDFs', 'tab.view.webContents.loadURL(pdfTabUrlFor(revUrl) || revUrl)'],
+  ['downloads:open routes PDFs into the viewer', 'const viewerUrl = pdfTabUrlFor(pathToFileURL(d.savePath).href);'],
+]) {
+  if (src.includes(needle)) { pass++; console.log('PASS ' + label); }
+  else { fail++; console.log('FAIL ' + label + ' — pattern missing: ' + needle.slice(0, 60)); }
+}
+
+// the reader fetch rides the tab's own session (cookies, UA, referer)
+for (const [label, needle] of [
+  ['fetchSource uses the viewer tab\'s session', 'session: ses'],
+  ['fetchSource sends the session cookies', 'useSessionCookies: true'],
+  ['fetchSource sends a Referer (hotlink protection)', 'Referer: url'],
+  ['fetchSource sniffs the %PDF magic', 'function pdfMagicBytes(buf)'],
+]) {
+  if (src.includes(needle)) { pass++; console.log('PASS ' + label); }
+  else { fail++; console.log('FAIL ' + label + ' — pattern missing'); }
+}
+
+// local documents land in history (file:// + PDF documents via docUrl)
+if (/if \(!st\.priv && \(\/\^https\?:\\\/\\\/\/i\.test\(docUrl\) \|\| \/\^file:\/i\.test\(docUrl\)\)\)/.test(src)) { pass++; console.log('PASS history records file:// documents and PDF reader documents'); }
+else { fail++; console.log('FAIL history gate does not include file:// documents'); }
+if (/let docUrl = navUrl;/.test(src) && /if \(src\) docUrl = src;/.test(src)) { pass++; console.log('PASS did-navigate resolves the PDF document URL (docUrl) instead of returning early'); }
+else { fail++; console.log('FAIL did-navigate still early-returns on the PDF viewer URL'); }
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);
