@@ -666,6 +666,16 @@ check(pvHtml.includes('workerPort') && pvHtml.includes('BinaryDataFactory') && p
 check(!pvHtml.includes('pdf.min.mjs') && !pvHtml.includes('vendor/cmaps') && !pvHtml.includes('vendor/standard_fonts'), 'pdf viewer page: no per-file vendor URLs remain');
 check(pvHtml.includes('pvZoom') && pvHtml.includes('pvThumbs') && pvHtml.includes('pvTheme'), 'pdf viewer page: toolbar carries zoom, thumbnails and the theme toggle');
 check(pvHtml.includes('pdfFetchSource') && pvHtml.includes('pdfDownload'), 'pdf viewer page: bridge calls wired (fetch + download)');
+// Frame-scope takeover (embedded PDFs) + the gated pdfsrc byte route
+check(/function pdfRequestScope\(/.test(mainSrc) && /'subFrame' \|\| details\.resourceType === 'object'/.test(mainSrc), 'pdf viewer: frame scope claims subFrame/object PDFs, not just mainFrame');
+check(/function schedulePdfFrameSwap\(/.test(mainSrc) && /PDF_FRAME_SWAP_SCRIPT/.test(mainSrc) && /querySelectorAll\('iframe, embed, object'\)/.test(mainSrc), 'pdf viewer: frame swaps re-point the hosting iframe/embed/object at the reader');
+check(/callback\(\{ cancel: true \}\);/.test(mainSrc) && /pdfSrcAllow\(pdfUrl\)/.test(mainSrc), 'pdf viewer: a frame PDF is canceled before the plugin paints and its bytes allowed on the route');
+check(/case 'pdfsrc': return servePdfSource\(request, ses\)/.test(mainSrc), 'pdf viewer: daybreak://pdfsrc byte route registered');
+check(/pdfSrcAllowanceValid\(src\)/.test(mainSrc) && /function pdfSrcAllow\(/.test(mainSrc) && /pdfSrcAllow\(url\)/.test(mainSrc) && /pdfSrcAllow\(navUrl\)/.test(mainSrc) && /pdfSrcAllow\(src\)/.test(mainSrc), 'pdf viewer: pdfsrc answers only for documents a reader surface just opened (allowance gate on all four open paths)');
+check(/function pdfSourceOriginAllowed\(/.test(mainSrc), 'pdf viewer: pdfsrc origin guard present (explicit non-daybreak origins denied)');
+check(/handleDaybreakRequest\(req, session\.defaultSession\)/.test(mainSrc) && /handleDaybreakRequest\(req, getPrivateSes\(\)\)/.test(mainSrc), 'pdf viewer: protocol handler is session-scoped on both sessions');
+check(pvHtml.includes("fetch('daybreak://pdfsrc?src='"), 'pdf viewer page: frame-hosted fallback fetch through pdfsrc present');
+check(pvHtml.includes("pvDl').style.display = 'none'"), 'pdf viewer page: bridge-only buttons hidden when no bridge exists');
 check(tabPreloadSrc.includes('pdfFetchSource') && tabPreloadSrc.includes('pdfDownload'), 'tab-preload: pdfFetchSource + pdfDownload bridged');
 check(/pdfViewerTheme/.test(mainSrc) && mainSrc.includes("pdfViewerTheme: 'light'"), 'pdf viewer: theme setting default light + validated');
 check(pages && pages.settingsPage().includes('pdfViewerTheme'), 'settings: PDF viewer theme row present');

@@ -2524,9 +2524,19 @@ function setAdBlockerActive() {
 // line: a response with Content-Disposition: attachment, or anything the
 // page asks to download (save link as, downloadURL) NEVER becomes a
 // main-frame document load; it keeps firing will-download and lands in the
-// download queue untouched. Sub-frame PDFs (<embed>/<iframe>) keep the
-// platform plugin — only top-level documents get the reader, the same
-// scope mainstream browsers give their own viewer page.
+// download queue untouched.
+//
+// Sub-frame PDFs ARE taken over too (1.6.0, second cut): sites that embed a
+// document — the "pdf-pages" wrapper style page with an <iframe src="doc.pdf">,
+// a spec sheet in an <embed> — never produce a main-frame PDF navigation at
+// all, so a main-frame-only scope handed every one of those straight to the
+// platform plugin and read exactly like "the default one still wins". Now the
+// frame's PDF request is canceled before the plugin paints anything and the
+// hosting element (iframe / embed / object) is re-pointed at the reader URL,
+// so Daybreak's reader renders inside the frame, in the place the plugin
+// would have sat. Frame-hosted reader pages have no preload bridge (preloads
+// never run in sub-frames), so they pull the bytes through the
+// daybreak://pdfsrc byte route below instead of pdf:fetchSource.
 //
 // The web check is content-type only (no .pdf-extension sniffing): a real
 // PDF stream served as application/pdf is exactly what Chromium's plugin
@@ -2537,10 +2547,34 @@ function setAdBlockerActive() {
 // sniffer uses for local files (and the will-navigate hook in
 // attachTabListeners catches those before the load even starts).
 function pdfHeadersReceived(details, callback) {
+  const scope = pdfRequestScope(details);
+  if (scope === 'frame') {
+    // The platform plugin never gets this document: the frame's request is
+    // canceled and the hosting element is re-pointed at the reader (below).
+    // A non-tab surface (devtools, the overlay) is nobody's reader — its
+    // PDF frames pass through untouched, exactly as before.
+    const wc = pdfSwapTarget(details.webContents || details.webContentsId);
+    if (!wc) { callback({}); return; }
+    callback({ cancel: true });
+    schedulePdfFrameSwap(wc, details);
+    return;
+  }
   callback({}); // headers always pass through untouched — the takeover is the swap below
-  if (details.resourceType !== 'mainFrame') return;
+  if (scope !== 'main') return;
+  const wc = pdfSwapTarget(details.webContentsId);
+  if (wc) schedulePdfTakeover(wc, details.url);
+}
+
+// Is this response an inline PDF document the reader should claim? Returns
+// 'main' (a tab-level document), 'frame' (an <iframe>/<embed>/<object> load)
+// or null. The checks mirror exactly what the platform plugin would claim: an
+// application/pdf body with no attachment disposition — content-type only for
+// the web (a .pdf-suffixed URL serving HTML keeps rendering as a page), and
+// the extension for file:// documents, which carry no meaningful response
+// headers (the same signal Chromium's own mime sniffer uses there).
+function pdfRequestScope(details) {
   const u = details.url || '';
-  if (!/^https?:\/\//i.test(u) && !/^file:/i.test(u)) return;
+  if (!/^https?:\/\//i.test(u) && !/^file:/i.test(u)) return null;
   const isFile = /^file:/i.test(u);
   let mime = '';
   let disposition = '';
@@ -2552,29 +2586,33 @@ function pdfHeadersReceived(details, callback) {
   }
   mime = mime.split(';')[0].trim();
   if (isFile) {
-    // Local files have no real response headers — Chromium derives their
-    // type from the extension, so that is the signal used here too.
     let p = '';
     try { p = decodeURIComponent(new URL(u).pathname); } catch (err) { p = u.split('?')[0]; }
-    if (!/\.pdf$/i.test(p)) return;
+    if (!/\.pdf$/i.test(p)) return null;
   } else {
-    if (mime !== 'application/pdf' && mime !== 'application/x-pdf') return;
-    // An attachment never becomes a reader tab: it is a download, whatever
-    // its type (will-download → the download queue — the red line).
-    if (disposition.includes('attachment')) return;
+    if (mime !== 'application/pdf' && mime !== 'application/x-pdf') return null;
+    // An attachment never becomes a reader: it is a download, whatever its
+    // type (will-download → the download queue — the red line).
+    if (disposition.includes('attachment')) return null;
   }
-  const wc = pdfSwapTarget(details.webContentsId);
-  if (wc) schedulePdfTakeover(wc, u);
+  if (details.resourceType === 'mainFrame') return 'main';
+  if (details.resourceType === 'subFrame' || details.resourceType === 'object') return 'frame';
+  return null;
 }
 
 // Is this webContents a surface the takeover may steer? Only real tab views
 // (and the parked spare views tabs are built from) load web documents; the
 // toolbar overlay, the app-lock cover and the split divider never do, and
 // the guard keeps a stray PDF response from ever navigating one of them.
-function pdfSwapTarget(id) {
-  if (!id) return null;
+// Accepts a webContents id (the main-frame path reads it off the request
+// details) or a webContents instance (frame requests carry it directly).
+function pdfSwapTarget(idOrWc) {
   let wc = null;
-  try { wc = webContents.fromId(id); } catch (err) { return null; }
+  if (typeof idOrWc === 'number') {
+    try { wc = webContents.fromId(idOrWc); } catch (err) { return null; }
+  } else {
+    wc = idOrWc || null;
+  }
   if (!wc || wc.isDestroyed()) return null;
   for (const st of windows) {
     for (const [, tab] of st.tabs) {
@@ -2600,6 +2638,10 @@ function schedulePdfTakeover(wc, url) {
   if (wc._pdfTakeoverUrl === url && Date.now() - (wc._pdfTakeoverAt || 0) < 2000) return;
   wc._pdfTakeoverUrl = url;
   wc._pdfTakeoverAt = Date.now();
+  // The reader page may pull the document through the daybreak://pdfsrc
+  // byte route (its fallback when the preload bridge is unavailable) —
+  // record the allowance at the moment the surface is steered there.
+  pdfSrcAllow(url);
   // Deferred on purpose: the webRequest callback must finish before the tab
   // navigates, and loadURL while inside the network callback would race the
   // response it is still delivering. The rejection swallow is loadcontrol —
@@ -2609,6 +2651,89 @@ function schedulePdfTakeover(wc, url) {
     wc.loadURL('daybreak://pdf?src=' + encodeURIComponent(url)).catch(() => { /* superseded */ });
   });
 }
+// Runs in the frame that HOSTS the PDF element — an <iframe>'s parent
+// document, or the top document itself for an <embed>/<object> (those report
+// the frame they live in, which has no parent). Three match passes, broadest
+// last: the exact resolved URL, then the URL path, then just the file name —
+// a redirect between the element's src attribute and the final PDF response
+// (token links, CDN hops) breaks the first two but not the name. The winning
+// element is re-pointed at the reader URL and the frame navigates there; the
+// reader page then renders exactly where the plugin would have sat.
+const PDF_FRAME_SWAP_SCRIPT = `(function () {
+  var pdfUrl = __PDF_URL__;
+  var viewUrl = __VIEW_URL__;
+  var target = '';
+  try { target = new URL(pdfUrl).pathname; } catch (e) { target = pdfUrl.split('?')[0]; }
+  var fname = '';
+  try { fname = decodeURIComponent((target.split('/').pop() || '').toLowerCase()); } catch (e) { fname = (target.split('/').pop() || '').toLowerCase(); }
+  var els = document.querySelectorAll('iframe, embed, object');
+  for (var pass = 0; pass < 3; pass++) {
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      var attr = el.tagName === 'OBJECT' ? (el.data || '') : (el.getAttribute('src') || '');
+      if (!attr) continue;
+      var full = '';
+      try { full = new URL(attr, location.href).href; } catch (e) { full = attr; }
+      var path = '';
+      try { path = new URL(full).pathname; } catch (e) { path = full.split('?')[0]; }
+      var hit = (pass === 0 && full === pdfUrl)
+        || (pass === 1 && path === target)
+        || (pass === 2 && fname && (path.split('/').pop() || '').toLowerCase() === fname);
+      if (hit) {
+        if (el.tagName === 'OBJECT') { el.data = viewUrl; } else { el.src = viewUrl; }
+        return 'swapped';
+      }
+    }
+  }
+  return 'no-match';
+})();`;
+
+// One swap per frame+URL: a redirect chain can deliver several application/pdf
+// responses for the same frame request (every hop fires onHeadersReceived),
+// and re-running the element search would only re-navigate the frame it
+// already swapped. Entries age out of the small dedup map lazily.
+const pdfFrameSwapAt = new Map();
+function schedulePdfFrameSwap(wc, details) {
+  if (!wc || wc.isDestroyed()) return;
+  const frame = details.frame;
+  const pdfUrl = details.url || '';
+  let frameKey = '';
+  try { frameKey = String(frame && frame.frameTreeNodeId); } catch (err) { frameKey = pdfUrl; }
+  const key = wc.id + ':' + frameKey + ':' + pdfUrl;
+  const now = Date.now();
+  if (pdfFrameSwapAt.size > 64) {
+    for (const [k, t] of pdfFrameSwapAt) { if (now - t > 10000) pdfFrameSwapAt.delete(k); }
+  }
+  if (now - (pdfFrameSwapAt.get(key) || 0) < 2000) return;
+  pdfFrameSwapAt.set(key, now);
+  // The frame-hosted reader always pulls its bytes through pdfsrc (no
+  // bridge in sub-frames) — the swapped document is allowed from now on.
+  pdfSrcAllow(pdfUrl);
+  setImmediate(() => {
+    try {
+      if (!frame || (typeof frame.isDestroyed === 'function' && frame.isDestroyed())) return;
+      const host = frame.parent || frame;
+      if (!host || (typeof host.isDestroyed === 'function' && host.isDestroyed())) return;
+      const script = PDF_FRAME_SWAP_SCRIPT
+        .replace(/__PDF_URL__/g, JSON.stringify(pdfUrl))
+        .replace(/__VIEW_URL__/g, JSON.stringify('daybreak://pdf?src=' + encodeURIComponent(pdfUrl)));
+      // The element usually exists already (its request is what we just
+      // intercepted), but a site may create it by script a beat later —
+      // retry on a widening ladder before giving the frame up to the
+      // canceled (blank) document state.
+      const waits = [0, 300, 800, 1500];
+      (async () => {
+        for (let i = 0; i < waits.length; i++) {
+          if (i) await new Promise((r) => setTimeout(r, waits[i]));
+          if (typeof host.isDestroyed === 'function' && host.isDestroyed()) return;
+          const res = await host.executeJavaScript(script, true).catch(() => 'exec-failed');
+          if (res === 'swapped') return;
+        }
+      })();
+    } catch (err) { /* never propagate into the network callback */ }
+  });
+}
+
 // Attached from whenReady (below): the session API itself is only usable
 // once the app is ready, and both sessions — normal and private — must
 // take over PDFs identically.
@@ -2723,6 +2848,104 @@ ipcMain.handle('pdf:download', (e, payload) => {
   try { tab.view.webContents.downloadURL(url); } catch (err) { return { ok: false }; }
   return { ok: true };
 });
+
+// The reader's byte route (daybreak://pdfsrc?src=…). Frame-hosted reader
+// pages have NO preload bridge — Electron runs preload scripts in main
+// frames only — so a reader page living inside a swapped <iframe> cannot
+// call pdf:fetchSource. This protocol route is its byte source instead:
+// same transports as the IPC handler (the filesystem for file://, net.fetch
+// with the SESSION's cookie jar and navigation-shaped headers for the web —
+// the handler below is registered once per session and closure-captures it),
+// and the same honest error messages for the error cover.
+//
+// The gate: Electron's fetch strips the Origin header for requests to a
+// custom scheme entirely (a web page's fetch and the reader page's fetch
+// BOTH arrive with no Origin and no Sec-Fetch headers, so origin checking
+// alone cannot tell them apart — measured, not assumed). What CAN tell them
+// apart is what the route is ALLOWED to serve: only documents a Daybreak
+// reader surface just opened (a take-over, a frame swap, a reader tab commit
+// — every path records the document below). A site cannot open a reader
+// surface for an arbitrary file:// (that requires an actual application/pdf
+// response at that URL in this session), so probing /etc/passwd through this
+// route always lands on the deny below, while the document the reader was
+// just given keeps loading — including the reader's own Reload button, whose
+// re-fetch lands inside the TTL.
+const PDF_SRC_TTL = 10 * 60 * 1000;
+const pdfSrcAllowances = new Map();
+function pdfSrcAllow(url) {
+  const u = String(url || '');
+  if (!u) return;
+  if (pdfSrcAllowances.size > 48) {
+    const now = Date.now();
+    for (const [k, t] of pdfSrcAllowances) { if (now - t > PDF_SRC_TTL) pdfSrcAllowances.delete(k); }
+  }
+  pdfSrcAllowances.set(u, Date.now());
+}
+function pdfSrcAllowanceValid(url) {
+  const t = pdfSrcAllowances.get(String(url || ''));
+  return typeof t === 'number' && (Date.now() - t) < PDF_SRC_TTL;
+}
+// Defense in depth on top of the allowance gate: an explicit Origin header
+// must name one of our own pages. (An ABSENT Origin is the normal shape for
+// a fetch to a custom scheme — allowed through to the gate above.)
+function pdfSourceOriginAllowed(origin) {
+  const o = String(origin || '');
+  return o === '' || /^daybreak:\/\//i.test(o);
+}
+async function servePdfSource(request, ses) {
+  let origin = '';
+  try {
+    const h = request.headers || {};
+    for (const k of Object.keys(h)) {
+      if (k.toLowerCase() === 'origin') { origin = String(h[k] || ''); break; }
+    }
+  } catch (err) { origin = ''; }
+  if (!pdfSourceOriginAllowed(origin)) return new Response('Forbidden', { status: 403 });
+  const cors = { 'access-control-allow-origin': origin };
+  const denied = (msg) => new Response(JSON.stringify({ error: msg }), {
+    status: 502, headers: Object.assign({ 'content-type': 'application/json' }, cors)
+  });
+  let src = '';
+  try { src = new URL(request.url).searchParams.get('src') || ''; } catch (err) { src = ''; }
+  // The allowance gate decides BEFORE anything is read from disk or network:
+  // only a document a reader surface just opened may flow through here.
+  if (!pdfSrcAllowanceValid(src)) return denied('This document was not opened in a Daybreak reader.');
+  if (/^file:/i.test(src)) {
+    try {
+      const p = fileURLToPath(src);
+      if (!p) return denied('Bad file URL');
+      const buf = await fs.promises.readFile(p);
+      return new Response(buf, { headers: Object.assign({ 'content-type': 'application/pdf' }, cors) });
+    } catch (err) {
+      return denied(err && err.code === 'ENOENT' ? 'The file no longer exists on disk.' : 'The file could not be read.');
+    }
+  }
+  if (!/^https?:\/\//i.test(src)) return denied('Unsupported URL');
+  try {
+    const res = await net.fetch(src, {
+      session: ses || session.defaultSession,
+      useSessionCookies: true,
+      redirect: 'follow',
+      headers: {
+        // The document URL as its own Referer satisfies same-site hotlink
+        // checks; Accept mirrors what a navigation sends so content
+        // negotiation answers with the PDF, not a viewer shell page.
+        Referer: src,
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.9'
+      }
+    });
+    if (!res.ok && res.status !== 0) {
+      if (res.status === 401 || res.status === 403) return denied('The site refused the download (HTTP ' + res.status + ') — a sign-in may be required.');
+      return denied('HTTP ' + res.status);
+    }
+    const buf = await res.arrayBuffer();
+    if (!pdfMagicBytes(buf)) return denied('The site answered with a web page instead of the document — it may require a sign-in.');
+    return new Response(buf, { headers: Object.assign({ 'content-type': 'application/pdf' }, cors) });
+  } catch (err) {
+    return denied('The document could not be downloaded.');
+  }
+}
 
 // ---------------- per-site no-picture mode ----------------
 
@@ -3039,6 +3262,9 @@ function attachTabListeners(st, id, tab) {
     try { p = decodeURIComponent(new URL(navUrl).pathname); } catch (err) { p = String(navUrl).split('?')[0]; }
     if (!/\.pdf$/i.test(p)) return;
     e.preventDefault();
+    // The reader tab's bytes may ride the pdfsrc fallback — allow the
+    // document from the moment the navigation is intercepted.
+    pdfSrcAllow(navUrl);
     if (!wc.isDestroyed()) wc.loadURL('daybreak://pdf?src=' + encodeURIComponent(navUrl)).catch(() => { /* superseded */ });
   });
 
@@ -3143,7 +3369,7 @@ function attachTabListeners(st, id, tab) {
     if (/^daybreak:\/\/pdf\?/i.test(navUrl)) {
       try {
         const src = new URL(navUrl).searchParams.get('src') || '';
-        if (src) docUrl = src;
+        if (src) { docUrl = src; pdfSrcAllow(src); }
       } catch (err) { /* fall through to the raw URL */ }
     }
     tab.url = docUrl;
@@ -7936,7 +8162,7 @@ function serveVendorAsset(request) {
   });
 }
 
-function handleDaybreakRequest(request) {
+function handleDaybreakRequest(request, ses) {
   const host = new URL(request.url).hostname.toLowerCase();
   switch (host) {
     case 'newtab':
@@ -8004,6 +8230,11 @@ function handleDaybreakRequest(request) {
     // rides the query string and the bytes arrive over IPC after load —
     // so it is cached like every other internal page.
     case 'pdf': return serveInternalPage('pdf', pages.pdfViewerPage);
+    // The reader's byte route (1.6.0): frame-hosted reader pages (inside a
+    // swapped <iframe>) have no preload bridge and pull the document through
+    // here instead of pdf:fetchSource. Session-scoped on purpose — the
+    // private session's cookie jar rides along for signed-in documents.
+    case 'pdfsrc': return servePdfSource(request, ses);
     // The app-lock cover (1.6.0): the full-window screen shown while the
     // browser is locked. Served per request (it is deliberately stateless —
     // every attach reloads it fresh) and kept out of the warm cache on
@@ -8048,8 +8279,11 @@ function handleDaybreakRequest(request) {
 }
 
 app.whenReady().then(async () => {
-  protocol.handle('daybreak', handleDaybreakRequest);
-  getPrivateSes().protocol.handle('daybreak', handleDaybreakRequest);
+  // Each registration closure-captures its own session, so the daybreak://
+  // handlers (the pdfsrc byte route in particular) always fetch through the
+  // session the request actually came from — cookie jars stay separate.
+  protocol.handle('daybreak', (req) => handleDaybreakRequest(req, session.defaultSession));
+  getPrivateSes().protocol.handle('daybreak', (req) => handleDaybreakRequest(req, getPrivateSes()));
 
   // Warm the internal-page string cache for EVERY internal page up front,
   // not just the one the first tab opens. The pages are pure generated

@@ -15418,14 +15418,36 @@ function pdfViewerPage() {
     document.getElementById('pvDl').addEventListener('click', function () {
       if (API && API.pdfDownload && src) API.pdfDownload(src);
     });
+    // Frame-hosted pages have no bridge (preloads never run in sub-frames):
+    // the Download button hands the document to the tab's downloadURL, which
+    // only exists through the bridge, and the theme pref lives in settings
+    // storage the same way — hide both instead of leaving dead buttons.
+    if (!API || !API.pdfDownload) document.getElementById('pvDl').style.display = 'none';
+    if (!API || !API.setSettings) document.getElementById('pvTheme').style.display = 'none';
 
+    // The document's bytes, two transports. A top-level reader tab has the
+    // preload bridge (internalAPI) and uses it. A reader page hosted inside
+    // a swapped <iframe> has none — so it falls back to the scheme's own
+    // byte route (daybreak://pdfsrc), which carries the session's cookie jar
+    // on the protocol-handler side. Both return { ok, bytes } or throw an
+    // honest message for the error cover.
+    async function fetchDoc() {
+      if (API && API.pdfFetchSource) return API.pdfFetchSource(src);
+      var r = await fetch('daybreak://pdfsrc?src=' + encodeURIComponent(src));
+      if (!r.ok) {
+        var msg = '';
+        try { msg = (JSON.parse(await r.text()) || {}).error || ''; } catch (e) { msg = ''; }
+        throw new Error(msg || 'HTTP ' + r.status);
+      }
+      return { ok: true, bytes: await r.arrayBuffer() };
+    }
     async function start() {
       if (!src) { showError('No document was given to this viewer.'); return; }
       showCover('load');
       var res;
       try {
-        res = await API.pdfFetchSource(src);
-      } catch (e) { showError('The document could not be downloaded.'); return; }
+        res = await fetchDoc();
+      } catch (e) { showError((e && e.message) || 'The document could not be downloaded.'); return; }
       if (!res || !res.ok) { showError((res && res.error) || 'The document could not be downloaded.'); return; }
       var task;
       try {
