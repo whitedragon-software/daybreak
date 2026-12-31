@@ -15242,6 +15242,14 @@ function pdfViewerPage() {
       var w = base.w * scale, h = base.h * scale;
       return (rotation % 180 !== 0) ? { w: h, h: w } : { w: w, h: h };
     }
+    // A page's base size, with a guaranteed answer for EVERY page number:
+    // the layout loops walk all pages, so a hole in the bases array must
+    // never surface as an undefined object to read .w from — the crash
+    // behind "The document could not be prepared: Cannot read properties
+    // of undefined (reading 'w')".
+    function baseAt(pageNo) {
+      return bases[pageNo - 1] || bases[0] || { w: 612, h: 792 };
+    }
 
     // ---- render queue (small concurrency cap, newest scale wins) ----
     var inFlight = 0;
@@ -15274,7 +15282,16 @@ function pdfViewerPage() {
       var page = await pdfDoc.getPage(pageNo);
       if (wrap._k === k) return; // already rendered while awaiting the page object
       if (wrap._rendering) { try { wrap._rendering.cancel(); } catch (e) { /* already finished */ } wrap._rendering = null; }
-      var base = bases[pageNo - 1];
+      var base = baseAt(pageNo);
+      // A page past the eager seeds renders against its own measured size:
+      // the placeholder fill only approximates, the page object already has
+      // the truth, and the measured base self-heals into the array so every
+      // later layout pass uses the real dimensions.
+      if (!bases[pageNo - 1]) {
+        var bv = page.getViewport({ scale: 1 });
+        base = { w: bv.width, h: bv.height };
+        bases[pageNo - 1] = base;
+      }
       var scale = scaleOf(base);
       var viewport = page.getViewport({ scale: scale, rotation: rotation });
       var dpr = Math.min(3, window.devicePixelRatio || 1);
@@ -15317,7 +15334,12 @@ function pdfViewerPage() {
       if (!cell || cell._done) return;
       cell._done = true;
       var page = await pdfDoc.getPage(i);
-      var base = bases[i - 1];
+      var base = baseAt(i);
+      if (!bases[i - 1]) {
+        var bv = page.getViewport({ scale: 1 });
+        base = { w: bv.width, h: bv.height };
+        bases[i - 1] = base;
+      }
       var scale = 132 / base.w;
       var viewport = page.getViewport({ scale: scale });
       var canvas = document.createElement('canvas');
@@ -15371,7 +15393,7 @@ function pdfViewerPage() {
     function relayout() {
       renderCount++;
       for (var i = 0; i < wraps.length; i++) {
-        var base = bases[i];
+        var base = baseAt(i + 1);
         var size = rotatedSize(base, scaleOf(base));
         var wrap = wraps[i];
         wrap.style.width = Math.floor(size.w) + 'px';
@@ -15547,16 +15569,25 @@ function pdfViewerPage() {
         th.appendChild(lbl);
         document.getElementById('pvThumbs').appendChild(th);
       }
+      // Base sizes for pages 1-3 arrive eagerly (they shape the first
+      // layout). The placeholder fill below MUST run to pdfDoc.numPages —
+      // the layout loops (relayout, thumbnails, page renders) walk EVERY
+      // page, and a base hole at page 4+ made relayout read .w off an
+      // undefined entry: "The document could not be prepared: Cannot read
+      // properties of undefined (reading 'w')" on every document longer
+      // than three pages, local and remote alike.
       var seeds = [1, 2, 3];
       for (var s = 0; s < seeds.length; s++) {
+        if (seeds[s] > pdfDoc.numPages) continue;
         try {
           var page = await pdfDoc.getPage(seeds[s]);
           var vp = page.getViewport({ scale: 1 });
           bases[seeds[s] - 1] = { w: vp.width, h: vp.height };
         } catch (e) { bases[seeds[s] - 1] = { w: 612, h: 792 }; }
       }
-      for (var i2 = 0; i2 < bases.length; i2++) {
-        if (!bases[i2]) bases[i2] = { w: bases[0].w, h: bases[0].h };
+      var fill = bases[0] || { w: 612, h: 792 };
+      for (var i2 = 0; i2 < pdfDoc.numPages; i2++) {
+        if (!bases[i2]) bases[i2] = { w: fill.w, h: fill.h };
       }
       relayout();
       wraps.forEach(function (w) { io.observe(w); });

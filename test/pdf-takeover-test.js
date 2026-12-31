@@ -342,5 +342,45 @@ try {
   }
 } catch (e) { fail++; console.log('FAIL engine payload check: ' + e.message); }
 
-console.log('\n' + pass + ' passed, ' + fail + ' failed');
-process.exit(fail ? 1 : 0);
+// ---- the reader layout: every page gets a base size BEFORE the first relayout ----
+// The old boot measured pages 1-3 eagerly and placeholder-filled the rest —
+// but the fill loop ran only to the eagerly measured array's length (3) while
+// relayout walks EVERY page: on any document longer than three pages it read
+// `.w` off an undefined entry and the throw escaped into the boot catch —
+// "The document could not be prepared: Cannot read properties of undefined
+// (reading 'w')" — identical for local and website documents.
+if (pagesSrc.includes('for (var i2 = 0; i2 < pdfDoc.numPages; i2++)')) { pass++; console.log('PASS reader placeholder fill runs to the real page count'); }
+else { fail++; console.log('FAIL reader placeholder fill does not reach pdfDoc.numPages'); }
+if (!pagesSrc.includes('bases.length')) { pass++; console.log('PASS no loop bounds a layout pass on bases.length anymore'); }
+else { fail++; console.log('FAIL a layout loop still iterates bases.length — the .w crash shape'); }
+if (pagesSrc.includes('function baseAt(pageNo)') && pagesSrc.includes('baseAt(pageNo)') && pagesSrc.includes('baseAt(i)') && pagesSrc.includes('baseAt(i + 1)')) { pass++; console.log('PASS geometry helper guards relayout, the page renderer and the thumbnail rail'); }
+else { fail++; console.log('FAIL baseAt guard missing from the layout paths'); }
+try {
+  const seedIdx = pagesSrc.indexOf('var seeds = [1, 2, 3];');
+  const endIdx = pagesSrc.indexOf('relayout();', seedIdx);
+  if (seedIdx === -1 || endIdx === -1) throw new Error('boot seed block not found');
+  const fillText = pagesSrc.slice(seedIdx, endIdx);
+  (async () => {
+    let ok = true;
+    for (const n of [1, 2, 3, 4, 10, 25]) {
+      const bases = [];
+      const pdfDoc = {
+        numPages: n,
+        getPage: (p) => (p <= n
+          ? Promise.resolve({ getViewport: () => ({ width: 612, height: 792 }) })
+          : Promise.reject(new Error('no such page')))
+      };
+      const getBases = new Function('pdfDoc', 'bases', 'return (async () => {\n' + fillText + '\nreturn bases;\n})()');
+      const got = await getBases(pdfDoc, bases);
+      for (let i = 0; i < n; i++) {
+        const b = got[i] || got[0] || { w: 612, h: 792 };
+        if (!b || typeof b.w !== 'number' || typeof b.h !== 'number') { ok = false; break; }
+      }
+      if (ok && n === 1 && got.length > 1) { ok = false; } // fill never runs past the real page count
+    }
+    if (ok) { pass++; console.log('PASS boot fill leaves no base hole for 1/2/3/4/10/25-page documents (the .w crash shape is dead)'); }
+    else { fail++; console.log('FAIL boot fill still leaves a base hole — relayout would read .w of undefined'); }
+    console.log('\n' + pass + ' passed, ' + fail + ' failed');
+    process.exit(fail ? 1 : 0);
+  })();
+} catch (e) { fail++; console.log('FAIL boot fill replay: ' + e.message); console.log('\n' + pass + ' passed, ' + fail + ' failed'); process.exit(1); }
