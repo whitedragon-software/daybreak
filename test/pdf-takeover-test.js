@@ -153,15 +153,15 @@ else {
     return e;
   }
   const PDF = 'https://pmt.example.com/download/Chemistry/doc.pdf';
-  const VIEW = 'daybreak://pdf?src=' + encodeURIComponent(PDF);
+  const VIEW = 'about:blank'; // the element re-point: about:blank commits (custom schemes are refused in sub-frames)
   function runSwap(els) {
-    const body = swapScript.replace(/__PDF_URL__/g, JSON.stringify(PDF)).replace(/__VIEW_URL__/g, JSON.stringify(VIEW)).replace(/;\s*$/, '');
+    const body = swapScript.replace(/__PDF_URL__/g, JSON.stringify(PDF)).replace(/__VIEW_URL__/g, JSON.stringify('daybreak://pdf?src=' + encodeURIComponent(PDF))).replace(/;\s*$/, '');
     return new Function('document', 'location', 'return (' + body + ');')(fakeDoc(els), { href: 'https://pmt.example.com/pdf-pages/?pdf=x' });
   }
   // pass 0: exact resolved url (the common <iframe src="doc.pdf">)
   const e0 = el('IFRAME', 'https://pmt.example.com/download/Chemistry/doc.pdf');
   if (runSwap([e0]) === 'swapped' && e0._swappedTo === VIEW) { pass++; console.log('PASS swap pass 0: exact element url'); }
-  else { fail++; console.log('FAIL swap pass 0 failed'); }
+  else { fail++; console.log('FAIL swap pass 0 failed -> ' + e0._swappedTo); }
   // pass 1: same path, different query (token links)
   const e1 = el('IFRAME', '/download/Chemistry/doc.pdf?token=abc');
   if (runSwap([e1]) === 'swapped' && e1._swappedTo === VIEW) { pass++; console.log('PASS swap pass 1: same path, different query'); }
@@ -179,6 +179,15 @@ else {
   if (runSwap([e4]) === 'no-match') { pass++; console.log('PASS swap reports no-match on unrelated elements'); }
   else { fail++; console.log('FAIL swap misidentified an unrelated element'); }
 }
+
+// the frame-hosted reader fallback: the reader page is written INTO the
+// canceled frame (custom-scheme sub-frame navigations never commit)
+if (src.includes('function schedulePdfFrameReaderFallback(frame, pdfUrl) {')) { pass++; console.log('PASS frame-hosted reader fallback exists'); }
+else { fail++; console.log('FAIL frame-hosted reader fallback missing'); }
+if (src.includes("el.src = 'about:blank'") || src.includes("el.data = 'about:blank'")) { pass++; console.log('PASS swap re-points the hosting element to about:blank (commits)'); }
+else { fail++; console.log('FAIL swap still re-points to a custom-scheme URL that never commits'); }
+if (src.includes('document.open(); document.write(') && src.includes('window.__dbReload')) { pass++; console.log('PASS fallback writes the reader into the frame with a working Reload'); }
+else { fail++; console.log('FAIL fallback injection incomplete'); }
 
 // ---- the frame-hosted reader's byte route (no preload bridge in sub-frames) ----
 if (src.includes("case 'pdfsrc': return servePdfSource(request, ses);")) { pass++; console.log('PASS daybreak://pdfsrc route registered in the protocol handler'); }
@@ -215,6 +224,7 @@ for (const [label, needle] of [
   ['main-frame takeover records the allowance', '  pdfSrcAllow(url);'],
   ['frame swap records the allowance', '  pdfSrcAllow(pdfUrl);'],
   ['will-navigate local pdf records the allowance', '    pdfSrcAllow(navUrl);'],
+  ['pdfTabUrlFor records the allowance (every tab-entry path)', '  pdfSrcAllow(u);'],
   ['reader tab commit records the allowance', 'if (src) { docUrl = src; pdfSrcAllow(src); }'],
 ]) {
   if (src.includes(needle)) { pass++; console.log('PASS ' + label); }
@@ -232,7 +242,7 @@ const fnStart = src.indexOf('function pdfTabUrlFor(url) {');
 const fnEnd = src.indexOf('// The viewer page\'s byte source', fnStart);
 if (fnStart === -1 || fnEnd === -1) { fail++; console.log('FAIL pdfTabUrlFor not found in main.js'); }
 else {
-  const mapFn = new Function(src.slice(fnStart, fnEnd) + '\nreturn pdfTabUrlFor;')();
+  const mapFn = new Function('pdfSrcAllow', src.slice(fnStart, fnEnd) + '\nreturn pdfTabUrlFor;')(() => {});
   const cases = [
     ['file:///home/user/manual.pdf', 'daybreak://pdf?src=' + encodeURIComponent('file:///home/user/manual.pdf')],
     ['file:///C:/Users/me/Downloads/REPORT.PDF', 'daybreak://pdf?src=' + encodeURIComponent('file:///C:/Users/me/Downloads/REPORT.PDF')],
@@ -277,8 +287,60 @@ for (const [label, needle] of [
 // local documents land in history (file:// + PDF documents via docUrl)
 if (/if \(!st\.priv && \(\/\^https\?:\\\/\\\/\/i\.test\(docUrl\) \|\| \/\^file:\/i\.test\(docUrl\)\)\)/.test(src)) { pass++; console.log('PASS history records file:// documents and PDF reader documents'); }
 else { fail++; console.log('FAIL history gate does not include file:// documents'); }
-if (/let docUrl = navUrl;/.test(src) && /if \(src\) \{ docUrl = src; pdfSrcAllow\(src\); \}/.test(src)) { pass++; console.log('PASS did-navigate resolves the PDF document URL (docUrl) instead of returning early'); }
-else { fail++; console.log('FAIL did-navigate still early-returns on the PDF viewer URL'); }
+if (/let docUrl = navUrl;/.test(src) && /pdfReaderSrcFromNav\(navUrl\)/.test(src)) { pass++; console.log('PASS did-navigate resolves the PDF document URL through pdfReaderSrcFromNav'); }
+else { fail++; console.log('FAIL did-navigate does not use pdfReaderSrcFromNav'); }
+
+// ---- pdfReaderSrcFromNav: the standard-scheme slash normalization ----
+// daybreak:// is standard:true, so `daybreak://pdf?src=…` commits as
+// `daybreak://pdf/?src=…`. The old `^daybreak://pdf\?` regex missed the
+// normalized shape (no docUrl rewrite, no allowance on commit — the exact
+// mechanism behind "This document was not opened in a Daybreak reader." on
+// bridge-less reader surfaces). The helper must be shape-proof.
+const navStart = src.indexOf('function pdfReaderSrcFromNav(navUrl) {');
+const navEnd = src.indexOf("// The viewer page's byte source", navStart);
+if (navStart === -1 || navEnd === -1) { fail++; console.log('FAIL pdfReaderSrcFromNav not found in main.js'); }
+else {
+  const navFn = new Function(src.slice(navStart, navEnd) + '\nreturn pdfReaderSrcFromNav;')();
+  const navCases = [
+    ['plain query form', 'daybreak://pdf?src=' + encodeURIComponent('file:///home/u/doc.pdf'), 'file:///home/u/doc.pdf'],
+    ['NORMALIZED form (host/path slash)', 'daybreak://pdf/?src=' + encodeURIComponent('file:///home/u/doc.pdf'), 'file:///home/u/doc.pdf'],
+    ['web document', 'daybreak://pdf/?src=' + encodeURIComponent('https://example.com/a.pdf'), 'https://example.com/a.pdf'],
+    ['trailing slash path', 'daybreak://pdf/?src=' + encodeURIComponent('file:///C:/r/t.pdf'), 'file:///C:/r/t.pdf'],
+    ['other internal host', 'daybreak://settings/', ''],
+    ['garbage', 'not a url', ''],
+    ['empty', '', ''],
+  ];
+  for (const [label, input, want] of navCases) {
+    const got = navFn(input);
+    if (got === want) { pass++; console.log('PASS pdfReaderSrcFromNav: ' + label); }
+    else { fail++; console.log('FAIL pdfReaderSrcFromNav(' + input.slice(0, 60) + ') -> ' + JSON.stringify(got) + ' want ' + JSON.stringify(want)); }
+  }
+}
+
+// ---- the reader boot: same-origin engine payloads, no blob in the critical path ----
+if (pagesSrc.includes("import('daybreak://vendor/pdf-engine.js?part=lib')")) { pass++; console.log('PASS reader imports the engine API module through the same-origin part route'); }
+else { fail++; console.log('FAIL reader still boots the engine only through blob URLs'); }
+if (pagesSrc.includes("new Worker('daybreak://vendor/pdf-engine.js?part=worker', { type: 'module' })")) { pass++; console.log('PASS reader constructs the module Worker from the same-origin part route'); }
+else { fail++; console.log('FAIL reader worker ladder lacks the same-origin rung'); }
+if (pagesSrc.includes('ENGINE.createWorker()') && pagesSrc.includes('ENGINE.load()')) { pass++; console.log('PASS reader keeps the blob ladder as fallback'); }
+else { fail++; console.log('FAIL reader lost the blob fallback rungs'); }
+if (pagesSrc.includes('watchdogTimer = setInterval') && pagesSrc.includes("The document engine did not respond in time")) { pass++; console.log('PASS reader watchdog turns an unsettled document into an honest error'); }
+else { fail++; console.log('FAIL reader watchdog missing — eternal Loading is still possible'); }
+if (pagesSrc.includes('pvErrSave') && pagesSrc.includes('Save a copy')) { pass++; console.log('PASS error cover offers Save a copy (download pipeline)'); }
+else { fail++; console.log('FAIL error cover has no Save a copy affordance'); }
+if (src.includes("part = (u.searchParams.get('part') || '').toLowerCase()") && src.includes('enginePartPayload(part)')) { pass++; console.log('PASS vendor route serves the same-origin engine payloads (?part=lib|worker)'); }
+else { fail++; console.log('FAIL vendor route lacks the ?part= payload serving'); }
+
+// the embedded payloads decode to the declared sizes (the ?part= route)
+try {
+  const engineSrc = fs.readFileSync(path.join(__dirname, '..', 'vendor', 'pdf-engine.js'), 'utf8');
+  for (const part of ['lib', 'worker']) {
+    const m = engineSrc.match(new RegExp('[{,]\\s*["\\\']?' + part + '["\\\']?\\s*:\\s*"([A-Za-z0-9+/=]{1000,})"'));
+    const buf = m && m[1] ? Buffer.from(m[1], 'base64') : null;
+    if (buf && buf.length > 100000) { pass++; console.log('PASS engine payload "' + part + '" decodes (' + buf.length + ' bytes)'); }
+    else { fail++; console.log('FAIL engine payload "' + part + '" missing or too small'); }
+  }
+} catch (e) { fail++; console.log('FAIL engine payload check: ' + e.message); }
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

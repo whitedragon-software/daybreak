@@ -2657,8 +2657,13 @@ function schedulePdfTakeover(wc, url) {
 // last: the exact resolved URL, then the URL path, then just the file name —
 // a redirect between the element's src attribute and the final PDF response
 // (token links, CDN hops) breaks the first two but not the name. The winning
-// element is re-pointed at the reader URL and the frame navigates there; the
-// reader page then renders exactly where the plugin would have sat.
+// element is re-pointed at about:blank — Chromium REFUSES sub-frame
+// navigations to non-web-safe schemes from web documents (the daybreak://pdf
+// re-point this used to do never committed; the frame stayed document-less,
+// contentDocument null, no child frame in the tree) — and about:blank DOES
+// commit, giving the frame a real document that inherits the host's origin.
+// The reader is then written into that document by
+// schedulePdfFrameReaderFallback below.
 const PDF_FRAME_SWAP_SCRIPT = `(function () {
   var pdfUrl = __PDF_URL__;
   var viewUrl = __VIEW_URL__;
@@ -2680,7 +2685,7 @@ const PDF_FRAME_SWAP_SCRIPT = `(function () {
         || (pass === 1 && path === target)
         || (pass === 2 && fname && (path.split('/').pop() || '').toLowerCase() === fname);
       if (hit) {
-        if (el.tagName === 'OBJECT') { el.data = viewUrl; } else { el.src = viewUrl; }
+        if (el.tagName === 'OBJECT') { el.data = 'about:blank'; } else { el.src = 'about:blank'; }
         return 'swapped';
       }
     }
@@ -2727,11 +2732,54 @@ function schedulePdfFrameSwap(wc, details) {
           if (i) await new Promise((r) => setTimeout(r, waits[i]));
           if (typeof host.isDestroyed === 'function' && host.isDestroyed()) return;
           const res = await host.executeJavaScript(script, true).catch(() => 'exec-failed');
-          if (res === 'swapped') return;
+          if (res === 'swapped') {
+            // The element now points at the reader URL — but Chromium refuses
+            // SUB-FRAME navigations to non-web-safe schemes from web
+            // documents (measured: the re-pointed <iframe src="daybreak://pdf…">
+            // never commits, no child frame ever registers). When the reader
+            // page did not actually land after a beat, the canceled frame is
+            // still there — inject the SAME reader page into it instead.
+            schedulePdfFrameReaderFallback(frame, pdfUrl);
+            return;
+          }
         }
       })();
     } catch (err) { /* never propagate into the network callback */ }
   });
+}
+
+// The frame-hosted reader fallback: write pdfViewerPage() straight into the
+// canceled frame's document (about:blank inherits the HOST's origin, so the
+// written page runs with it — no bridge, no internalAPI, exactly the
+// transport picture the pdfsrc byte route was built for: an Origin-less
+// fetch to a custom scheme, gated by the document allowance this swap
+// already recorded). The src rides INSIDE the written page (about:blank has
+// no query string to read), and the error cover's Reload re-runs the write
+// itself — document.open() wipes the document but not window-level
+// functions, so __dbReload survives every rewrite.
+function schedulePdfFrameReaderFallback(frame, pdfUrl) {
+  setTimeout(() => {
+    try {
+      if (!frame || (typeof frame.isDestroyed === 'function' && frame.isDestroyed())) return;
+      // The reader page committed after all (a daybreak:// host, say) —
+      // its page lives there and the fallback must not double-write it.
+      if (/^daybreak:\/\/pdf/i.test(String(frame.url || ''))) return;
+      const html = pages.pdfViewerPage()
+        .replace(
+          "try { src = new URLSearchParams(location.search).get('src') || ''; } catch (e) { src = ''; }",
+          'var src = ' + JSON.stringify(pdfUrl) + ';'
+        )
+        .replace(
+          'onclick="location.reload()"',
+          'onclick="window.__dbReload ? window.__dbReload() : location.reload()"'
+        );
+      const bootstrap =
+        'window.__dbWriteReader = function () { document.open(); document.write(' + JSON.stringify(html) + '); document.close(); };\n' +
+        'window.__dbReload = function () { try { window.__dbWriteReader(); } catch (e) {} };\n' +
+        'window.__dbWriteReader();';
+      frame.executeJavaScript(bootstrap, true).catch(() => { /* the frame may be gone */ });
+    } catch (err) { /* never propagate */ }
+  }, 900);
 }
 
 // Attached from whenReady (below): the session API itself is only usable
@@ -2763,7 +2811,36 @@ function pdfTabUrlFor(url) {
   let p = '';
   try { p = decodeURIComponent(new URL(u).pathname); } catch (err) { p = u.split('?')[0]; }
   if (!/\.pdf$/i.test(p)) return null;
+  // The reader page may pull its bytes through the pdfsrc byte route — the
+  // fallback transport whenever the preload bridge is unavailable (a
+  // frame-hosted reader, most visibly). That route only serves documents a
+  // reader surface JUST opened, so the mapping records the allowance here:
+  // every tab-entry path — the address bar, downloads "Open", bookmarks and
+  // history rows, Memory Saver's revive — funnels through this one function,
+  // which makes this the one choke point where the document must be allowed.
+  pdfSrcAllow(u);
   return 'daybreak://pdf?src=' + encodeURIComponent(u);
+}
+
+// The document URL behind a committed reader navigation. The daybreak://
+// scheme is registered `standard: true`, so Electron normalizes every load
+// into host/path form BEFORE the navigation commits: a tab pointed at
+// `daybreak://pdf?src=…` reports `daybreak://pdf/?src=…` in did-navigate —
+// with a path slash the plain-string regexes never expected. That one shape
+// mismatch silently broke three things at once: the tab strip kept the
+// plumbing URL instead of the document's address, history never received
+// the document entry, and — the one that bit hardest — the reader's pdfsrc
+// byte-route allowance was never recorded on the commit, so any reader
+// surface without the preload bridge was denied its OWN document with
+// "This document was not opened in a Daybreak reader." Parsing through
+// URL() is shape-proof: host 'pdf', query read the same with or without
+// the slash.
+function pdfReaderSrcFromNav(navUrl) {
+  try {
+    const u = new URL(String(navUrl || ''));
+    if (u.hostname !== 'pdf') return '';
+    return u.searchParams.get('src') || '';
+  } catch (err) { return ''; }
 }
 
 // The viewer page's byte source. Answers with an ArrayBuffer so the page
@@ -3366,11 +3443,9 @@ function attachTabListeners(st, id, tab) {
     // code used skipped the recording entirely, so a PDF (web or local)
     // never appeared in the history page.
     let docUrl = navUrl;
-    if (/^daybreak:\/\/pdf\?/i.test(navUrl)) {
-      try {
-        const src = new URL(navUrl).searchParams.get('src') || '';
-        if (src) { docUrl = src; pdfSrcAllow(src); }
-      } catch (err) { /* fall through to the raw URL */ }
+    if (/^daybreak:\/\/pdf/i.test(navUrl)) {
+      const src = pdfReaderSrcFromNav(navUrl);
+      if (src) { docUrl = src; pdfSrcAllow(src); }
     }
     tab.url = docUrl;
     // A real committed navigation is a legitimate "Go back" target for any
@@ -8139,9 +8214,54 @@ const VENDOR_DIST = {
   'pdf-engine.js': { file: () => path.join(VENDOR_ROOT, 'pdf-engine.js'), mime: 'text/javascript; charset=utf-8' }
 };
 const vendorCache = new Map();
+// The reader boot's SAME-ORIGIN payloads (?part=lib / ?part=worker). The
+// one-file engine keeps its bytes in base64 payloads inside
+// vendor/pdf-engine.js; the reader page previously imported the API module
+// and built its module Worker from in-memory blob: URLs. Blob construction
+// on a sandboxed custom-scheme page is the most platform-fragile step of
+// the whole reader — a blob module Worker that dies mid-handshake leaves
+// the document promise pending forever, which reads to the user as an
+// eternal "Loading — 100%". Serving the SAME bytes through the scheme's own
+// origin gives import() and the Worker constructor origin-clean URLs: one
+// file on disk, no blob in the critical path, and the page's blob ladder
+// stays as the fallback. The payloads are decoded from the bundle's source
+// once, then cached.
+const enginePartCache = { lib: null, worker: null };
+function enginePartPayload(name) {
+  if (enginePartCache[name]) return enginePartCache[name];
+  try {
+    const src = fs.readFileSync(path.join(VENDOR_ROOT, 'pdf-engine.js'), 'utf8');
+    // Payload entries are plain base64 (no escapes), so a length-guarded
+    // charset match cannot hit anything but the real payload entry. The
+    // bundle quotes its payload keys ("lib": "…"), which the pattern
+    // tolerates.
+    const m = src.match(new RegExp('[{,]\\s*["\\\']?' + name + '["\\\']?\\s*:\\s*"([A-Za-z0-9+/=]{1000,})"'));
+    if (m && m[1]) enginePartCache[name] = Buffer.from(m[1], 'base64');
+  } catch (err) { /* the bundle is missing; the route answers 404 and the page falls back to its blob ladder */ }
+  return enginePartCache[name];
+}
 function serveVendorAsset(request) {
   let rel = '';
-  try { rel = decodeURIComponent(new URL(request.url).pathname.replace(/^\/+/, '')); } catch (e) { return new Response('Not found', { status: 404 }); }
+  let part = '';
+  try {
+    const u = new URL(request.url);
+    rel = decodeURIComponent(u.pathname.replace(/^\/+/, ''));
+    part = (u.searchParams.get('part') || '').toLowerCase();
+  } catch (e) { return new Response('Not found', { status: 404 }); }
+  if (part) {
+    if (rel !== 'pdf-engine.js') return new Response('Not found', { status: 404 });
+    if (part !== 'lib' && part !== 'worker') return new Response('Not found', { status: 404 });
+    const payload = enginePartPayload(part);
+    if (!payload) return new Response('Not found', { status: 404 });
+    return new Response(payload, {
+      headers: {
+        'content-type': 'text/javascript; charset=utf-8',
+        // Same lifetime as the bundle itself: the bytes never change while
+        // the app runs, so both the page and the worker cache hard.
+        'cache-control': 'max-age=31536000, immutable'
+      }
+    });
+  }
   const dist = VENDOR_DIST[rel];
   if (!dist) return new Response('Not found', { status: 404 });
   const key = dist.file();

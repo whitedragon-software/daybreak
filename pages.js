@@ -15130,6 +15130,14 @@ function pdfViewerPage() {
       transition: filter .12s ease;
     }
     .pv-cover-btn:hover { filter: brightness(1.08); }
+    .pv-cover-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+    .pv-cover-btn.ghost {
+      background: transparent; color: #0b57d0;
+      box-shadow: inset 0 0 0 1.5px rgba(11, 87, 208, .55);
+    }
+    .pv-cover-btn.ghost:hover { filter: none; background: rgba(11, 87, 208, .09); }
+    body.dark .pv-cover-btn.ghost { color: #8ab4f8; box-shadow: inset 0 0 0 1.5px rgba(138, 180, 248, .55); }
+    body.dark .pv-cover-btn.ghost:hover { background: rgba(138, 180, 248, .12); }
     #pvLoadPct { font-size: 12.5px; color: #5f6368; }
     body.dark #pvLoadPct { color: #9aa0a6; }
     #pvSpinner { width: 26px; height: 26px; border-radius: 50%; border: 2.5px solid #c6cace; border-top-color: #0b57d0; animation: pvSpin .8s linear infinite; }
@@ -15202,11 +15210,22 @@ function pdfViewerPage() {
     // ---- cover states ----
     var coverLoad = document.getElementById('pvLoad');
     var coverErr = document.getElementById('pvError');
+    // Watchdog bookkeeping: a reader that never settles (a module Worker
+    // dying mid-handshake is the classic case) used to spin "Loading — 100%"
+    // forever. docSettled flips on ANY terminal state and showError stops
+    // the watchdog — every error cover is a settled state by definition.
+    var docSettled = false;
+    var watchdogTimer = null;
+    function stopWatchdog() {
+      docSettled = true;
+      if (watchdogTimer) { clearInterval(watchdogTimer); watchdogTimer = null; }
+    }
     function showCover(which) {
       coverLoad.hidden = which !== 'load';
       coverErr.hidden = which !== 'error';
     }
     function showError(msg) {
+      stopWatchdog();
       document.getElementById('pvErrorSub').textContent = msg || 'The document could not be opened.';
       showCover('error');
     }
@@ -15418,6 +15437,17 @@ function pdfViewerPage() {
     document.getElementById('pvDl').addEventListener('click', function () {
       if (API && API.pdfDownload && src) API.pdfDownload(src);
     });
+    // The error cover's "Save a copy": the same pipeline as the toolbar
+    // Download (the tab's downloadURL → the will-download queue). Frame-
+    // hosted pages have no bridge and hide the button the same way the
+    // toolbar one hides itself.
+    var pvErrSave = document.getElementById('pvErrSave');
+    if (pvErrSave) {
+      if (API && API.pdfDownload && src) {
+        pvErrSave.hidden = false;
+        pvErrSave.addEventListener('click', function () { API.pdfDownload(src); });
+      }
+    }
     // Frame-hosted pages have no bridge (preloads never run in sub-frames):
     // the Download button hands the document to the tab's downloadURL, which
     // only exists through the bridge, and the theme pref lives in settings
@@ -15462,17 +15492,34 @@ function pdfViewerPage() {
           BinaryDataFactory: ENGINE.BinaryDataFactory
         });
       } catch (e) { showError('This file is not a valid PDF document.'); return; }
+      var lastProgressAt = Date.now();
       task.onProgress = function (p) {
         if (p && p.total) {
+          lastProgressAt = Date.now();
           document.getElementById('pvLoadPct').textContent = 'Loading — ' + Math.round((p.loaded / p.total) * 100) + '%';
         }
       };
+      // The watchdog. A module Worker that dies mid-handshake leaves the
+      // document promise pending FOREVER — the exact mechanism behind the
+      // eternal "Loading — 100%" cover. 45 seconds without a settled promise
+      // AND without a fresh progress event turns the cover into an honest
+      // error instead: Reload re-runs the whole boot (the engine ladder then
+      // picks its next transport), Save a copy pushes the document through
+      // the tab's normal download pipeline.
+      watchdogTimer = setInterval(function () {
+        if (docSettled) { stopWatchdog(); return; }
+        if (Date.now() - lastProgressAt < 45000) return;
+        stopWatchdog();
+        try { task.destroy(); } catch (e) { /* already gone */ }
+        showError('The document engine did not respond in time. Use Reload to try again' + (API && API.pdfDownload ? ', or Save a copy to keep the file.' : '.'));
+      }, 1000);
       try {
         pdfDoc = await task.promise;
       } catch (e) {
         showError('This file is not a valid PDF document, or it is password-protected.');
         return;
       }
+      stopWatchdog();
       document.getElementById('pvPageCount').textContent = 'of ' + pdfDoc.numPages;
       // Build the page list. Base sizes arrive from each page's viewport —
       // the first three eagerly (they shape the layout), the rest as their
@@ -15518,18 +15565,50 @@ function pdfViewerPage() {
     }
     showCover('load');
     var ENGINE = window.DaybreakPdfEngine;
-    (ENGINE && ENGINE.load ? ENGINE.load() : Promise.reject(new Error('engine bundle missing'))).then(function (lib) {
+    // ---- boot ladder ----
+    // Rung 1: the API module through its SAME-ORIGIN route
+    // (daybreak://vendor/pdf-engine.js?part=lib — main.js serves the bundle's
+    // own payload for it). An origin-clean module import avoids the blob:
+    // quirks sandboxed custom-scheme pages show on some platforms — the most
+    // platform-fragile step of the whole reader.
+    // Rung 2: the worker — same-origin module URL first (only when the
+    // same-origin import actually worked, which proves the route serves),
+    // the bundle's in-memory blob second, pdf.js's own fake-worker path
+    // behind that.
+    // Rung 3: the watchdog in start() — if the document promise never
+    // settles (a worker that died mid-handshake), the cover turns into an
+    // honest error instead of an eternal "Loading — 100%".
+    var sameOriginEngine = false;
+    function loadLib() {
+      if (!ENGINE) return Promise.reject(new Error('engine bundle missing'));
+      try {
+        return import('daybreak://vendor/pdf-engine.js?part=lib').then(function (lib) {
+          sameOriginEngine = true;
+          return lib;
+        }, function () { return ENGINE.load(); });
+      } catch (e) { return ENGINE.load(); }
+    }
+    function attachWorker(lib) {
+      var w = null;
+      if (sameOriginEngine) {
+        try { w = new Worker('daybreak://vendor/pdf-engine.js?part=worker', { type: 'module' }); }
+        catch (e1) { w = null; }
+      }
+      if (!w) { try { w = ENGINE.createWorker(); } catch (e2) { w = null; } }
+      if (w) {
+        lib.GlobalWorkerOptions.workerPort = w;
+      } else {
+        try { lib.GlobalWorkerOptions.workerSrc = ENGINE.workerUrl(); } catch (e3) { /* fake worker */ }
+      }
+    }
+    loadLib().then(function (lib) {
       pdfjsLib = lib;
-      // The parsing/render worker lives in the SAME bundle: a module Worker
-      // built from an in-memory blob URL, attached as workerPort. If a
-      // Worker cannot be constructed here, fall back to the blob URL form
-      // (pdf.js handles it), and behind that pdf.js's own fake-worker path
-      // still runs the same embedded bytes on-thread.
-      try { pdfjsLib.GlobalWorkerOptions.workerPort = ENGINE.createWorker(); }
-      catch (e) { try { pdfjsLib.GlobalWorkerOptions.workerSrc = ENGINE.workerUrl(); } catch (e2) { /* fake worker */ } }
-      start();
-    }).catch(function () {
-      showError('The PDF engine failed to load.');
+      attachWorker(lib);
+      return start();
+    }).catch(function (e) {
+      showError(pdfjsLib
+        ? 'The document could not be prepared: ' + ((e && e.message) || 'unknown error')
+        : 'The PDF engine failed to load.');
     });
   `;
   return `<!doctype html>
@@ -15591,7 +15670,10 @@ function pdfViewerPage() {
       ${I.warn}
       <div class="pv-cover-title">The document could not be opened</div>
       <div class="pv-cover-sub" id="pvErrorSub"></div>
-      <button class="pv-cover-btn" onclick="location.reload()">Reload</button>
+      <div class="pv-cover-actions">
+        <button class="pv-cover-btn" onclick="location.reload()">Reload</button>
+        <button class="pv-cover-btn ghost" id="pvErrSave" hidden>Save a copy</button>
+      </div>
     </div>
   </div>
 </div>
