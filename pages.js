@@ -14530,37 +14530,49 @@ function screenshotPage() {
       -webkit-font-smoothing: antialiased; }
     body.dark { background: #131417; color: #e8eaed; }
     #spRoot { min-height: 100vh; display: flex; flex-direction: column; }
+    /* The header breathes on two rows: the title row (with the hide-while-
+       capturing option parked at its right), then the capture actions row.
+       The first cut packed title + five capture buttons + the checkbox into
+       ONE 33px row — on any normal window width it either truncated the
+       labels or wrapped mid-button, which read as crowded. */
     #spHead {
-      position: sticky; top: 0; z-index: 6; display: flex; align-items: center; gap: 10px;
-      padding: 10px 18px; background: #ffffff; border-bottom: 1px solid #dadce0;
+      position: sticky; top: 0; z-index: 6; display: flex; flex-direction: column;
+      gap: 11px; padding: 13px 22px 15px; background: #ffffff; border-bottom: 1px solid #dadce0;
     }
     body.dark #spHead { background: #1b1c1f; border-bottom-color: #303134; }
-    #spTitle { font-size: 15.5px; font-weight: 650; letter-spacing: .1px; display: flex; align-items: center; gap: 9px; }
-    #spTitle svg { width: 19px; height: 19px; stroke: #0b57d0; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    #spHeadTop { display: flex; align-items: center; gap: 14px; }
+    #spTitle { font-size: 17px; font-weight: 650; letter-spacing: .1px; display: flex; align-items: center; gap: 10px; }
+    #spTitle svg { width: 21px; height: 21px; stroke: #0b57d0; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
     body.dark #spTitle svg { stroke: #8ab4f8; }
     .sp-spring { flex: 1 1 auto; }
     .sp-cap {
-      display: inline-flex; align-items: center; gap: 7px; height: 33px; padding: 0 14px;
-      border: none; border-radius: 17px; background: #0b57d0; color: #fff; font: inherit;
-      font-size: 12.5px; font-weight: 550; cursor: pointer; transition: filter .12s ease, transform .08s ease;
+      display: inline-flex; align-items: center; gap: 8px; height: 37px; padding: 0 17px;
+      border: none; border-radius: 19px; background: #0b57d0; color: #fff; font: inherit;
+      font-size: 13px; font-weight: 550; cursor: pointer; transition: filter .12s ease, transform .08s ease;
     }
     .sp-cap:hover { filter: brightness(1.08); } .sp-cap:active { transform: scale(.985); }
     .sp-cap.alt { background: transparent; color: #0b57d0; box-shadow: inset 0 0 0 1.5px rgba(11, 87, 208, .5); }
     body.dark .sp-cap.alt { color: #8ab4f8; box-shadow: inset 0 0 0 1.5px rgba(138, 180, 248, .5); }
-    .sp-cap svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .sp-cap svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
     .sp-cap:disabled { opacity: .55; cursor: default; }
+    #spHeadActions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
     .sp-hideopt {
-      display: inline-flex; align-items: center; gap: 6px; height: 33px; padding: 0 10px;
-      font-size: 12.5px; color: #5f6368; cursor: pointer; user-select: none; flex-shrink: 0;
+      display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px;
+      margin-left: auto; font-size: 12.5px; color: #5f6368; cursor: pointer; user-select: none; flex-shrink: 0;
+      background: rgba(60, 64, 67, .07); border-radius: 17px;
     }
-    body.dark .sp-hideopt { color: #9aa0a6; }
-    .sp-hideopt input { accent-color: #0b57d0; margin: 0; }
+    body.dark .sp-hideopt { color: #9aa0a6; background: rgba(232, 234, 237, .09); }
+    .sp-hideopt input { accent-color: #0b57d0; margin: 0; width: 15px; height: 15px; }
+    /* A capture holds the body still instead of leaving buttons clickable
+       mid-flight: the shot may hide and re-show the window, and a second
+       click during that would only queue confusion. */
+    body.sp-busy #spBody { opacity: .6; pointer-events: none; transition: opacity .15s ease; }
     /* ---- the page picker ---- */
-    .sp-pick-head { display: flex; align-items: baseline; gap: 10px; padding: 13px 18px 4px; flex-wrap: wrap; }
-    .sp-pick-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
+    .sp-pick-head { display: flex; align-items: baseline; gap: 12px; padding: 16px 20px 6px; flex-wrap: wrap; }
+    .sp-pick-head h2 { margin: 0; font-size: 15.5px; font-weight: 650; }
     #pickSub { font-size: 12px; color: #5f6368; }
     body.dark #pickSub { color: #9aa0a6; }
-    .sp-pickrow { display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-top: 1px solid #eef0f3; }
+    .sp-pickrow { display: flex; align-items: center; gap: 14px; padding: 12px 20px; border-top: 1px solid #eef0f3; }
     body.dark .sp-pickrow { border-top-color: #26282b; }
     .sp-pickrow.cur { background: rgba(11, 87, 208, .05); }
     body.dark .sp-pickrow.cur { background: rgba(138, 180, 248, .08); }
@@ -14574,17 +14586,17 @@ function screenshotPage() {
     }
     body.dark .sp-frozen { border-color: #3c4043; color: #9aa0a6; }
     .sp-pick-acts { display: flex; gap: 6px; flex-shrink: 0; }
-    #spBody { flex: 1 1 auto; width: 100%; max-width: 1180px; margin: 0 auto; padding: 16px 18px 40px; box-sizing: border-box; }
-    .sp-card { background: #ffffff; border: 1px solid #e0e3e7; border-radius: 14px; overflow: hidden; }
+    #spBody { flex: 1 1 auto; width: 100%; max-width: 1240px; margin: 0 auto; padding: 20px 22px 48px; box-sizing: border-box; }
+    .sp-card { background: #ffffff; border: 1px solid #e0e3e7; border-radius: 16px; overflow: hidden; }
     body.dark .sp-card { background: #1b1c1f; border-color: #303134; }
-    .sp-card + .sp-card { margin-top: 16px; }
-    .sp-gal-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px 10px; flex-wrap: wrap; }
-    .sp-gal-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
+    .sp-card + .sp-card { margin-top: 18px; }
+    .sp-gal-head { display: flex; align-items: center; gap: 14px; padding: 16px 20px 12px; flex-wrap: wrap; }
+    .sp-gal-head h2 { margin: 0; font-size: 15.5px; font-weight: 650; }
     #galCount { font-size: 12px; color: #5f6368; }
     body.dark #galCount { color: #9aa0a6; }
     .sp-spring2 { flex: 1 1 auto; }
     #galSearch {
-      height: 31px; width: 200px; border: 1px solid #dadce0; border-radius: 9px; padding: 0 10px;
+      height: 33px; width: 220px; border: 1px solid #dadce0; border-radius: 10px; padding: 0 12px;
       background: #fff; color: inherit; font: inherit; font-size: 12.5px; outline: none;
     }
     body.dark #galSearch { background: #202124; border-color: #3c4043; }
@@ -14600,15 +14612,15 @@ function screenshotPage() {
     .sp-viewtoggle button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
     .sp-viewtoggle button.on { background: rgba(11, 87, 208, .11); color: #0b57d0; }
     body.dark .sp-viewtoggle button.on { background: rgba(138, 180, 248, .16); color: #8ab4f8; }
-    #galList.blocks { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 14px; padding: 4px 18px 20px; }
-    #galList.rows { display: flex; flex-direction: column; padding: 4px 18px 20px; }
+    #galList.blocks { display: grid; grid-template-columns: repeat(auto-fill, minmax(244px, 1fr)); gap: 16px; padding: 8px 20px 22px; }
+    #galList.rows { display: flex; flex-direction: column; padding: 8px 20px 22px; }
     .sp-shot { background: #fff; border: 1px solid #e0e3e7; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
     body.dark .sp-shot { background: #202124; border-color: #303134; }
-    #galList.rows .sp-shot { flex-direction: row; align-items: center; padding: 9px 12px 9px 9px; gap: 12px; border-radius: 11px; }
+    #galList.rows .sp-shot { flex-direction: row; align-items: center; padding: 11px 14px 11px 11px; gap: 14px; border-radius: 12px; }
     .sp-shot-img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; background: #e8eaed; cursor: pointer; }
     body.dark .sp-shot-img { background: #26282b; }
-    #galList.rows .sp-shot-img { width: 116px; height: 66px; aspect-ratio: auto; border-radius: 8px; flex-shrink: 0; }
-    .sp-shot-main { padding: 9px 11px 11px; min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 3px; }
+    #galList.rows .sp-shot-img { width: 124px; height: 70px; aspect-ratio: auto; border-radius: 8px; flex-shrink: 0; }
+    .sp-shot-main { padding: 10px 13px 13px; min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 4px; }
     #galList.rows .sp-shot-main { padding: 0; }
     .sp-shot-title { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .sp-shot-title input {
@@ -14629,10 +14641,10 @@ function screenshotPage() {
     body.dark .sp-mini:hover { background: rgba(232, 234, 237, .16); }
     .sp-mini.danger { color: #c5221f; }
     body.dark .sp-mini.danger { color: #f28b82; }
-    .sp-empty { padding: 30px 20px; text-align: center; color: #5f6368; font-size: 13px; }
+    .sp-empty { padding: 36px 22px; text-align: center; color: #5f6368; font-size: 13px; }
     body.dark .sp-empty { color: #9aa0a6; }
     /* ---- editor ---- */
-    #edSec .sp-ed-head { display: flex; align-items: center; gap: 7px; padding: 11px 14px; flex-wrap: wrap; border-bottom: 1px solid #e8eaed; }
+    #edSec .sp-ed-head { display: flex; align-items: center; gap: 8px; row-gap: 8px; padding: 13px 16px; flex-wrap: wrap; border-bottom: 1px solid #e8eaed; }
     body.dark #edSec .sp-ed-head { border-bottom-color: #303134; }
     #edTitle {
       height: 31px; min-width: 160px; max-width: 300px; flex: 0 1 auto; border: 1px solid #dadce0; border-radius: 9px;
@@ -14671,8 +14683,8 @@ function screenshotPage() {
     .sp-tool.danger { color: #c5221f; }
     body.dark .sp-tool.danger { color: #f28b82; }
     #edView {
-      position: relative; margin: 0 auto; padding: 18px; box-sizing: border-box; width: 100%;
-      display: flex; align-items: flex-start; justify-content: center; overflow: auto; max-height: 66vh;
+      position: relative; margin: 0 auto; padding: 20px; box-sizing: border-box; width: 100%;
+      display: flex; align-items: flex-start; justify-content: center; overflow: auto; max-height: 68vh;
     }
     #edStack { position: relative; flex-shrink: 0; line-height: 0; box-shadow: 0 1px 8px rgba(0, 0, 0, .2); border-radius: 3px; }
     #edBase { display: block; border-radius: 3px; }
@@ -14690,11 +14702,11 @@ function screenshotPage() {
     #cropBox .h.s { left: calc(50% - 7px); bottom: -7px; cursor: ns-resize; }
     #cropBox .h.sw { left: -7px; bottom: -7px; cursor: nesw-resize; }
     #cropBox .h.w { left: -7px; top: calc(50% - 7px); cursor: ew-resize; }
-    #edHint { padding: 8px 14px 12px; font-size: 11.5px; color: #5f6368; }
+    #edHint { padding: 10px 16px 14px; font-size: 11.5px; color: #5f6368; }
     body.dark #edHint { color: #9aa0a6; }
     #spToast {
-      position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(8px);
-      background: #202124; color: #fff; padding: 9px 16px; border-radius: 18px; font-size: 12.5px;
+      position: fixed; left: 50%; bottom: 30px; transform: translateX(-50%) translateY(8px);
+      background: #202124; color: #fff; padding: 10px 18px; border-radius: 19px; font-size: 12.5px;
       opacity: 0; pointer-events: none; transition: opacity .18s ease, transform .18s ease; z-index: 20; max-width: 80vw;
     }
     body.dark #spToast { background: #e8eaed; color: #202124; }
@@ -14708,9 +14720,18 @@ function screenshotPage() {
     var defaultTitle = 'Screenshot';
 
     // ---- toast ----
+    // Null-safe on purpose: the toast surface is one element the whole page
+    // funnels status through. The first cut of this page rendered the CSS
+    // for #spToast but never the element itself, so the FIRST toast call —
+    // exactly what every capture button does — threw
+    // "Cannot set properties of null", the click handler died between
+    // disabling the buttons and starting the capture, and the whole app
+    // froze in place: buttons dimmed forever, no editor, no gallery refresh.
+    // The guard keeps a missing surface a cosmetic loss, never a wedge.
     var toastTimer = null;
     function toast(msg) {
       var el = document.getElementById('spToast');
+      if (!el) return;
       el.textContent = msg;
       el.classList.add('show');
       if (toastTimer) clearTimeout(toastTimer);
@@ -14773,7 +14794,12 @@ function screenshotPage() {
       bctx.setTransform(1, 0, 0, 1, 0, 0);
       bctx.clearRect(0, 0, baseCv.width, baseCv.height);
       bctx.drawImage(srcCanvas, 0, 0, baseCv.width, baseCv.height);
-      paintStrokes(drawCv.getContext('2d'), baseCv.width / srcCanvas.width, dpr);
+      // pxScale is CSS pixels per IMAGE pixel here: the stroke widths are
+      // stored in image coordinates and the draw context works in CSS
+      // pixels under its dpr transform (the dpr itself is applied once by
+      // setTransform — feeding baseCv.width/srcCanvas.width doubled it, so
+      // every stroke came out dpr-times too thick on scaled displays).
+      paintStrokes(drawCv.getContext('2d'), dispScale, dpr);
     }
     function paintStrokes(ctx, pxScale, dpr) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -15076,13 +15102,17 @@ function screenshotPage() {
       // Busy state: every capture button dims for the duration, so a capture
       // that takes a few hundred milliseconds (a background page wake, a
       // hidden-window shot) reads as work in progress instead of a dead
-      // button. The try/finally guarantees the buttons always come back,
-      // even when the bridge rejects.
+      // button. EVERYTHING after the buttons dim — including the
+      // "Capturing…" toast — lives inside the try, so the finally always
+      // re-enables them no matter where the flow stops. (The first cut
+      // toasted OUTSIDE the try; when the toast surface was missing that
+      // one line killed the handler after the disable loop — pressed the
+      // button and the whole app froze with every capture dimmed.)
       var busy = document.querySelectorAll('.sp-cap');
       for (var i = 0; i < busy.length; i++) busy[i].disabled = true;
       document.body.classList.add('sp-busy');
-      toast('Capturing\\u2026');
       try {
+        toast('Capturing\\u2026');
         var r = await API.shotCapture(mode, { tabId: o.tabId || '', hideWindow: hideWhileCapture() });
         if (r && r.ok) { toast('Captured \\u2014 opening the editor'); closePicker(); }
         else toast((r && r.error) || 'The capture failed.');
@@ -15360,8 +15390,12 @@ function screenshotPage() {
     (async function () {
       var s = null;
       try { s = await API.getSettings(); } catch (e) { s = null; }
+      // The history loads on boot — the saved shots must be ON the page when
+      // it opens, not only after the next save broadcasts a store change.
+      // (The first cut only rendered the empty state here: shots from
+      // yesterday were invisible until something new was saved.)
+      await loadGallery();
       if (s && (s.screenshotView === 'rows' || s.screenshotView === 'blocks')) setViewMode(s.screenshotView);
-      else renderGallery();
       // The hide-while-capturing option: ON unless something turned it off.
       var hideEl0 = document.getElementById('capHide');
       hideEl0.checked = !(s && s.screenshotHideWhileCapture === false);
@@ -15378,14 +15412,18 @@ function screenshotPage() {
 <body>
 <div id="spRoot">
   <header id="spHead">
-    <div id="spTitle"><svg viewBox="0 0 24 24"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.2-1.8a1 1 0 0 1 .83-.45h4.74a1 1 0 0 1 .83.45L16.4 6h1.6A2.5 2.5 0 0 1 20.5 8.5v8A2.5 2.5 0 0 1 18 19h-11.5A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.4"/></svg>Screenshot</div>
-    <div class="sp-spring"></div>
-    <button class="sp-cap alt" id="capVisible"><svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="11" rx="2"/><circle cx="12" cy="12.5" r="3"/></svg>Capture visible area</button>
-    <button class="sp-cap alt" id="capFull"><svg viewBox="0 0 24 24"><rect x="5" y="3.5" width="14" height="17" rx="2"/><path d="M8.5 8h7M8.5 11.5h7M8.5 15h4.5"/></svg>Capture full page</button>
-    <button class="sp-cap alt" id="capPick"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="10" height="8" rx="1.6"/><rect x="10.5" y="11.5" width="10" height="8" rx="1.6"/></svg>Capture a page&hellip;</button>
-    <button class="sp-cap alt" id="capScreen"><svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="12" rx="2"/><path d="M8 20h8M12 17v3"/></svg>Capture screen</button>
-    <label class="sp-hideopt" id="hideWrap" title="Drop the Daybreak window out of the way for the capture, then bring it straight back"><input type="checkbox" id="capHide" checked> Hide Daybreak while capturing</label>
-    <button class="sp-cap" id="capWindow"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 9.5h18"/><circle cx="6" cy="7.2" r=".9" fill="currentColor" stroke="none"/><circle cx="9" cy="7.2" r=".9" fill="currentColor" stroke="none"/></svg>Capture Daybreak window</button>
+    <div id="spHeadTop">
+      <div id="spTitle"><svg viewBox="0 0 24 24"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.2-1.8a1 1 0 0 1 .83-.45h4.74a1 1 0 0 1 .83.45L16.4 6h1.6A2.5 2.5 0 0 1 20.5 8.5v8A2.5 2.5 0 0 1 18 19h-11.5A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.4"/></svg>Screenshot</div>
+      <div class="sp-spring"></div>
+      <label class="sp-hideopt" id="hideWrap" title="Drop the Daybreak window out of the way for the capture, then bring it straight back"><input type="checkbox" id="capHide" checked> Hide Daybreak while capturing</label>
+    </div>
+    <div id="spHeadActions">
+      <button class="sp-cap alt" id="capVisible"><svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="11" rx="2"/><circle cx="12" cy="12.5" r="3"/></svg>Capture visible area</button>
+      <button class="sp-cap alt" id="capFull"><svg viewBox="0 0 24 24"><rect x="5" y="3.5" width="14" height="17" rx="2"/><path d="M8.5 8h7M8.5 11.5h7M8.5 15h4.5"/></svg>Capture full page</button>
+      <button class="sp-cap alt" id="capPick"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="10" height="8" rx="1.6"/><rect x="10.5" y="11.5" width="10" height="8" rx="1.6"/></svg>Capture a page&hellip;</button>
+      <button class="sp-cap alt" id="capScreen"><svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="12" rx="2"/><path d="M8 20h8M12 17v3"/></svg>Capture screen</button>
+      <button class="sp-cap" id="capWindow"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 9.5h18"/><circle cx="6" cy="7.2" r=".9" fill="currentColor" stroke="none"/><circle cx="9" cy="7.2" r=".9" fill="currentColor" stroke="none"/></svg>Capture Daybreak window</button>
+    </div>
   </header>
   <div id="spBody">
     <section id="pickSec" class="sp-card" hidden>
@@ -15451,6 +15489,7 @@ function screenshotPage() {
     </section>
   </div>
 </div>
+<div id="spToast" role="status" aria-live="polite"></div>
 <script type="module">
 ${script}
 </script>
@@ -16075,6 +16114,50 @@ function pdfViewerPage() {
     .pv-page canvas.pv-ann { position: absolute; inset: 0; z-index: 2; touch-action: none; -webkit-user-select: none; user-select: none; }
     .pv-page canvas.pv-ann.draw { cursor: crosshair; }
     .pv-page canvas.pv-ann.erase { cursor: cell; }
+    /* ---- text layer (selection + copy) ----
+       Mirrors PDF.js's own text_layer_builder.css for the bundled engine
+       (pdfjsVersion 6.5.438), flattened to plain rules. The layer sizes
+       itself through --total-scale-factor (set on .pv-page by the renderer)
+       and its own measured --min-font-size; spans carry --font-height,
+       --scale-x and --rotate inline. z-index 1: above the page raster,
+       below the ink canvas (z-index 2), so the pen wins the pointer while
+       it is up and the text gets it again the moment the pointer tool is
+       selected. */
+    .pv-page { --scale-round-x: 1px; --scale-round-y: 1px; }
+    .pv-textlayer {
+      color-scheme: only light; position: absolute; inset: 0; overflow: clip;
+      opacity: 1; line-height: 1; letter-spacing: normal; word-spacing: normal;
+      text-align: initial; text-size-adjust: none; forced-color-adjust: none;
+      transform-origin: 0 0; caret-color: auto; z-index: 1;
+      --min-font-size: 1;
+      --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+      --min-font-size-inv: calc(1 / var(--min-font-size));
+    }
+    .pv-textlayer[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+    .pv-textlayer[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+    .pv-textlayer[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
+    .pv-textlayer :is(span, br) {
+      color: transparent; position: absolute; white-space: pre; cursor: text;
+      transform-origin: 0% 0%; user-select: text; -webkit-user-select: text;
+    }
+    .pv-textlayer > :not(.markedContent),
+    .pv-textlayer .markedContent span:not(.markedContent) {
+      z-index: 1;
+      --font-height: 0; /* set by the engine per span */
+      font-size: calc(var(--text-scale-factor) * var(--font-height));
+      --scale-x: 1;
+      --rotate: 0deg;
+      transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+    }
+    .pv-textlayer .markedContent { display: contents; }
+    .pv-textlayer span[role="img"] { user-select: none; -webkit-user-select: none; cursor: default; }
+    .pv-textlayer ::selection { background: rgba(11, 87, 208, 0.30); color: transparent; }
+    .pv-textlayer br::selection { background: transparent; }
+    .pv-textlayer .endOfContent {
+      display: block; position: absolute; inset: 100% 0 0; z-index: 0;
+      cursor: default; user-select: none; -webkit-user-select: none;
+    }
+    .pv-textlayer.selecting .endOfContent { top: 0; }
     /* ---- annotation bar (the pen set) ---- */
     #pvAnnBar { display: none; align-items: center; gap: 4px; height: 42px; flex-shrink: 0; padding: 0 8px; background: #f8f9fa; border-bottom: 1px solid #dadce0; }
     #pvAnnBar.open { display: flex; }
@@ -16310,24 +16393,45 @@ function pdfViewerPage() {
       // rotation alone silently un-rotated pages carrying a built-in /Rotate.
       var totalRot = ((page.rotate || 0) + rotation) % 360;
       var viewport = page.getViewport({ scale: scale, rotation: totalRot });
+      // Device-resolution rendering. The canvas backing store is dpr TIMES
+      // the CSS size, and page.render must be told so through its transform
+      // parameter — without it PDF.js rasterized the CSS-size raster into the
+      // top-left corner of the oversized backing: on any fractional display
+      // scale (125% / 133% / 150% Windows scaling, a zoomed window) the page
+      // then showed ~a quarter of empty margin at the right and lower edges
+      // and the compositor resampled the whole raster, reading as blur. With
+      // the transform, one raster pixel maps to one device pixel: sharp text
+      // edge to edge, no margins, at every scale factor.
       var dpr = Math.min(3, window.devicePixelRatio || 1);
       var canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
-      canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
-      canvas.style.width = Math.floor(viewport.width) + 'px';
-      canvas.style.height = Math.floor(viewport.height) + 'px';
+      canvas.width = Math.max(1, Math.ceil(viewport.width * dpr));
+      canvas.height = Math.max(1, Math.ceil(viewport.height * dpr));
+      canvas.style.width = viewport.width + 'px';
+      canvas.style.height = viewport.height + 'px';
+      // The text layer's own sizing math (setLayerDimensions inside PDF.js)
+      // multiplies the page's scale-1 dimensions by this variable — the same
+      // effective scale the canvas raster below was drawn at (viewport.scale
+      // already carries the page's /UserUnit).
+      wrap.style.setProperty('--total-scale-factor', String(viewport.scale));
       var ctx = canvas.getContext('2d');
       wrap._k = k;
-      wrap._rendering = page.render({ canvasContext: ctx, viewport: viewport });
+      wrap._rendering = page.render({
+        canvasContext: ctx,
+        viewport: viewport,
+        transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null
+      });
       await wrap._rendering.promise;
       if (wrap._k !== k) return; // a newer zoom landed mid-render
       while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
       wrap._annCv = null; // the annotation layer rebuilds with the new viewport below
+      if (wrap._tl) { try { wrap._tl.cancel(); } catch (e) { /* already dead */ } }
+      wrap._tl = null; wrap._tlDiv = null; // the text layer rebuilds with it
       wrap.appendChild(canvas);
-      wrap.style.width = Math.floor(viewport.width) + 'px';
-      wrap.style.height = Math.floor(viewport.height) + 'px';
+      wrap.style.width = viewport.width + 'px';
+      wrap.style.height = viewport.height + 'px';
       ensureAnnLayer(wrap, viewport);
       redrawAnn(wrap);
+      buildTextLayer(wrap, page, viewport, k);
       // Settle pass, 'auto' ONLY and bounded. The old guard ran for 'auto'
       // AND 'fit' with no retry limit: in page fit the page is legitimately
       // NARROWER than the container (that is what fit means — the height
@@ -16441,6 +16545,43 @@ function pdfViewerPage() {
     function redrawAllAnn() {
       for (var i = 0; i < wraps.length; i++) redrawAnn(wraps[i]);
     }
+
+    // ---- text layer (selection + copy) ----
+    // The canvas raster is pixels — the page's real text lived only inside
+    // the document, so there was nothing to select or copy. PDF.js's
+    // TextLayer rebuilds that text as transparent, exactly-positioned spans
+    // laid OVER the raster (between the page pixels and the ink canvas),
+    // which is what makes selection and copy behave like they do on the
+    // platform plugin. Sizing is driven by --total-scale-factor on the page
+    // wrap (set by the renderer for the same viewport the canvas was drawn
+    // at); the layer element is measured by PDF.js itself, so the spans land
+    // on their glyphs at every zoom and rotation. While a pen tool is up the
+    // layer hands the pointer back to the ink canvas (routeTextLayer); with
+    // the pointer tool it takes the events again — that routing is what lets
+    // the same page both select and annotate.
+    function routeTextLayer(wrap) {
+      var div = wrap && wrap._tlDiv;
+      if (div) div.style.pointerEvents = (annOn && annTool !== 'pointer') ? 'none' : 'auto';
+    }
+    function buildTextLayer(wrap, page, viewport, k) {
+      if (!pdfjsLib || !pdfjsLib.TextLayer) return;
+      if (wrap._tl) { try { wrap._tl.cancel(); } catch (e) { /* stale build */ } wrap._tl = null; }
+      if (wrap._tlDiv) { try { wrap.removeChild(wrap._tlDiv); } catch (e) { /* already gone */ } wrap._tlDiv = null; }
+      var div = document.createElement('div');
+      div.className = 'pv-textlayer textLayer';
+      wrap.appendChild(div);
+      wrap._tlDiv = div;
+      routeTextLayer(wrap);
+      (async function () {
+        try {
+          var tc = await page.getTextContent();
+          if (wrap._k !== k || wrap._tlDiv !== div) return; // a newer render owns this page
+          var tl = new pdfjsLib.TextLayer({ textContentSource: tc, container: div, viewport: viewport });
+          wrap._tl = tl;
+          await tl.render();
+        } catch (e) { /* a cancelled or unsupported text layer is cosmetic — never break the page */ }
+      })();
+    }
     function annApply(e, undo) {
       var key = String(e.page);
       var list = annStore[key] || (annStore[key] = []);
@@ -16532,8 +16673,14 @@ function pdfViewerPage() {
         annEraseAt(wrap, pt.x, pt.y);
         return;
       }
+      // convertToPdfPoint answers an ARRAY [x, y] (PDF.js's PageViewport
+      // API), not an object — the first cut read .x/.y off it, every stroke
+      // went into the store as [undefined, undefined] (NaN once drawn), and
+      // the pen painted nothing at all: the "no mark appears" bug. Index the
+      // array, and drop non-finite points instead of storing poison.
       var pdf = wrap._vp.convertToPdfPoint(pt.x, pt.y);
-      var stroke = { t: annTool === 'hl' ? 'hl' : 'pen', c: annColor, w: annTool === 'hl' ? Math.max(10, annSize * 3.5) : annSize, pts: [[pdf.x, pdf.y]] };
+      if (!pdf || !isFinite(pdf[0]) || !isFinite(pdf[1])) return;
+      var stroke = { t: annTool === 'hl' ? 'hl' : 'pen', c: annColor, w: annTool === 'hl' ? Math.max(10, annSize * 3.5) : annSize, pts: [[pdf[0], pdf[1]]] };
       var key = String(Number(wrap.getAttribute('data-page')));
       (annStore[key] || (annStore[key] = [])).push(stroke);
       annActive = { wrap: wrap, stroke: stroke };
@@ -16545,11 +16692,12 @@ function pdfViewerPage() {
       if (!wrap || !wrap._vp) { annActive = null; return; }
       var pt = annPtIn(e, wrap);
       if (annActive.erase) { annEraseAt(wrap, pt.x, pt.y); return; }
-      var pdf = wrap._vp.convertToPdfPoint(pt.x, pt.y);
+      var pdf = wrap._vp.convertToPdfPoint(pt.x, pt.y); // an ARRAY — see pointerdown
+      if (!pdf || !isFinite(pdf[0]) || !isFinite(pdf[1])) return;
       var pts = annActive.stroke.pts;
       var last = pts[pts.length - 1];
-      if (Math.abs(last[0] - pdf.x) + Math.abs(last[1] - pdf.y) < 0.3) return;
-      pts.push([pdf.x, pdf.y]);
+      if (Math.abs(last[0] - pdf[0]) + Math.abs(last[1] - pdf[1]) < 0.3) return;
+      pts.push([pdf[0], pdf[1]]);
       redrawAnn(wrap);
     });
     window.addEventListener('pointerup', function () {
@@ -16578,10 +16726,12 @@ function pdfViewerPage() {
     function annRefreshLayers() {
       for (var i = 0; i < wraps.length; i++) {
         var cv = wraps[i]._annCv;
-        if (!cv) continue;
-        cv.classList.toggle('draw', annTool === 'pen' || annTool === 'hl');
-        cv.classList.toggle('erase', annTool === 'eraser');
-        cv.style.pointerEvents = annOn && annTool !== 'pointer' ? 'auto' : 'none';
+        if (cv) {
+          cv.classList.toggle('draw', annTool === 'pen' || annTool === 'hl');
+          cv.classList.toggle('erase', annTool === 'eraser');
+          cv.style.pointerEvents = annOn && annTool !== 'pointer' ? 'auto' : 'none';
+        }
+        routeTextLayer(wraps[i]);
       }
     }
     document.getElementById('pvAnn').addEventListener('click', function () {
@@ -16658,11 +16808,17 @@ function pdfViewerPage() {
       var viewport = page.getViewport({ scale: scale });
       var canvas = document.createElement('canvas');
       canvas.className = 'pv-thumb-cv';
+      // Same device-resolution rule as the main pages: rasterize through the
+      // dpr transform so a thumbnail is sharp on scaled displays too.
       var dpr = Math.min(2, window.devicePixelRatio || 1);
-      canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
-      canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
-      canvas.style.height = Math.floor(viewport.height) + 'px';
-      await page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise;
+      canvas.width = Math.max(1, Math.ceil(viewport.width * dpr));
+      canvas.height = Math.max(1, Math.ceil(viewport.height * dpr));
+      canvas.style.height = viewport.height + 'px';
+      await page.render({
+        canvasContext: canvas.getContext('2d'),
+        viewport: viewport,
+        transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null
+      }).promise;
       cell.insertBefore(canvas, cell.firstChild);
     }
 
@@ -16716,10 +16872,12 @@ function pdfViewerPage() {
         var base = baseAt(i + 1);
         var size = rotatedSize(base, scaleOf(base));
         var wrap = wraps[i];
-        wrap.style.width = Math.floor(size.w) + 'px';
-        wrap.style.height = Math.floor(size.h) + 'px';
+        wrap.style.width = size.w + 'px';
+        wrap.style.height = size.h + 'px';
         wrap._k = 0;
         wrap._annCv = null;
+        if (wrap._tl) { try { wrap._tl.cancel(); } catch (e) { /* already dead */ } }
+        wrap._tl = null; wrap._tlDiv = null;
         while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
         var ph = document.createElement('div');
         ph.className = 'pv-loading';

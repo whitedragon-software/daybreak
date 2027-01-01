@@ -422,6 +422,54 @@ else { fail++; console.log('FAIL unrendered-page draw request missing'); }
 if (pagesSrc.includes('for (var pass = 0; pass < 2; pass++)')) { pass++; console.log('PASS highlighter paints under pen ink (two-pass redraw)'); }
 else { fail++; console.log('FAIL two-pass redraw missing'); }
 
+// ---- round 3: the pen never left a mark -------------------------------
+// convertToPdfPoint answers an ARRAY [x, y]. The first cut read .x/.y off
+// the result, so EVERY stroke went into the store as [undefined, undefined]
+// — NaN by the time it was drawn, and NaN paths paint nothing. The pen
+// "flashing" fix of the previous round was real, but the pen itself was
+// still dead; this pins the array indexing and the finite-point guards.
+if (!pagesSrc.includes('[[pdf.x, pdf.y]]') && !pagesSrc.includes('pts.push([pdf.x, pdf.y])')) { pass++; console.log('PASS no stroke point is read off convertToPdfPoint as an object anymore'); }
+else { fail++; console.log('FAIL a pen path still reads .x/.y off the convertToPdfPoint array'); }
+if (pagesSrc.includes('pts: [[pdf[0], pdf[1]]]') && pagesSrc.includes('pts.push([pdf[0], pdf[1]])')) { pass++; console.log('PASS pen points index the [x, y] array convertToPdfPoint returns'); }
+else { fail++; console.log('FAIL pen points do not index the convertToPdfPoint array'); }
+if (pagesSrc.includes("if (!pdf || !isFinite(pdf[0]) || !isFinite(pdf[1])) return;")) { pass++; console.log('PASS non-finite pen points are dropped instead of stored as poison'); }
+else { fail++; console.log('FAIL the finite-point guard is missing'); }
+
+// ---- round 3: the raster is device-resolution (margins + blur) --------
+// The canvas backing store is dpr times the CSS size, but page.render was
+// NOT told: PDF.js rasterized the CSS-size raster into the top-left corner
+// of the oversized backing, so on fractional display scales the page showed
+// ~a quarter of empty margin at the right and lower edges and the compositor
+// resampled the rest into blur. The render call must carry the dpr transform.
+if (pagesSrc.includes("transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null")) { pass++; console.log('PASS page renders carry the device-pixel transform (no CSS-size raster in an oversized backing)'); }
+else { fail++; console.log('FAIL the page render is missing the dpr transform'); }
+if (pagesSrc.includes('Math.ceil(viewport.width * dpr)') && pagesSrc.includes('Math.ceil(viewport.height * dpr)')) { pass++; console.log('PASS the page backing store is ceil(css * dpr) device pixels'); }
+else { fail++; console.log('FAIL the page backing store formula is not device-resolution'); }
+const pageRenderCount = pagesSrc.split("transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null").length - 1;
+if (pageRenderCount >= 2) { pass++; console.log('PASS the thumbnail rail renders through the same device-pixel transform (' + pageRenderCount + ' render sites)'); }
+else { fail++; console.log('FAIL the thumbnail render misses the dpr transform'); }
+if (pagesSrc.includes("canvas.style.width = viewport.width + 'px';") && pagesSrc.includes("wrap.style.width = viewport.width + 'px';")) { pass++; console.log('PASS the canvas and its wrap carry the exact viewport size (no floor drift between layers)'); }
+else { fail++; console.log('FAIL canvas/wrap sizing still floors the viewport size'); }
+
+// ---- round 3: the text layer (selection + copy) ------------------------
+// The reader rasterized pages to canvas only — the document's real text
+// never existed in the DOM, so nothing was selectable. The fix builds
+// PDF.js's TextLayer over the raster, between the page pixels and the ink
+// canvas, with pointer routing that hands the mouse to the pen while a pen
+// tool is up and back to the text the moment the pointer tool returns.
+if (pagesSrc.includes('function buildTextLayer(wrap, page, viewport, k)') && pagesSrc.includes('buildTextLayer(wrap, page, viewport, k);')) { pass++; console.log('PASS the page renderer builds a text layer for every rendered page'); }
+else { fail++; console.log('FAIL the text layer is not built by the page renderer'); }
+if (pagesSrc.includes('new pdfjsLib.TextLayer({ textContentSource: tc, container: div, viewport: viewport })') && pagesSrc.includes('await page.getTextContent();')) { pass++; console.log('PASS the text layer is PDF.js TextLayer over the real getTextContent output'); }
+else { fail++; console.log('FAIL the text layer does not use the engine TextLayer'); }
+if (pagesSrc.includes("wrap.style.setProperty('--total-scale-factor', String(viewport.scale))")) { pass++; console.log('PASS the renderer publishes --total-scale-factor (the text layer sizing variable)'); }
+else { fail++; console.log('FAIL --total-scale-factor is not set per rendered page'); }
+if (pagesSrc.includes('function routeTextLayer(wrap)') && pagesSrc.includes('routeTextLayer(wraps[i]);')) { pass++; console.log('PASS pointer routing toggles the text layer with the pen tools'); }
+else { fail++; console.log('FAIL the text layer pointer routing is missing'); }
+if (pagesSrc.includes(".pv-textlayer") && pagesSrc.includes('.pv-textlayer ::selection') && pagesSrc.includes('[data-main-rotation="90"]') && pagesSrc.includes('--text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size))')) { pass++; console.log('PASS the text layer CSS mirrors the engine stylesheet (spans, rotation, selection)'); }
+else { fail++; console.log('FAIL the text layer CSS is incomplete'); }
+if (pagesSrc.includes('if (wrap._tl) { try { wrap._tl.cancel(); } catch (e) { /* already dead */ } }')) { pass++; console.log('PASS relayout cancels stale text layers instead of stacking them'); }
+else { fail++; console.log('FAIL relayout does not cancel stale text layers'); }
+
 // ---- the settle arithmetic replayed to convergence ----
 // Real geometry functions out of pages.js, replayed across scrollbar states
 // exactly like the browser does between JS turns: relayout -> render ->

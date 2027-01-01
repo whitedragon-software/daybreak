@@ -122,5 +122,21 @@ check('gallery names the screen kind', pagesSrc.includes("it.kind === 'screen' ?
 check('picker closes after a successful capture', pagesSrc.includes('closePicker();'));
 check('picker refreshes on demand', pagesSrc.includes("document.getElementById('pickRefresh').addEventListener('click', renderPicker)"));
 
+// ---- round 3: the toast surface, the freeze it caused, and the fix ----
+// The page shipped the #spToast CSS but never the ELEMENT. The first
+// toast() call — what every capture button does first — threw
+// "Cannot set properties of null" right AFTER the busy-state loop had
+// disabled all capture buttons and before the capture started: pressed the
+// button, everything froze dimmed, no editor ever opened. Three layers pin
+// it shut: the element exists, toast() is null-safe, and the toast+capture
+// run INSIDE the try so the finally always restores the buttons.
+check('the toast element is actually rendered (the missing #spToast froze every capture button)', pagesSrc.includes('<div id="spToast"'));
+check('toast() is null-safe (a missing surface can never take the page down)', pagesSrc.includes("var el = document.getElementById('spToast');\n      if (!el) return;"));
+check('the capturing toast runs inside the try (finally always restores the buttons)', pagesSrc.includes("try {\n        toast('Capturing\\\\u2026');"));
+check('the editor pen width is CSS px under the dpr transform (no dpr doubling)', pagesSrc.includes('paintStrokes(drawCv.getContext(\'2d\'), dispScale, dpr)'));
+check('the busy state dims the body (body.sp-busy #spBody styled)', pagesSrc.includes('body.sp-busy #spBody'));
+check('the capture header breathes on two rows (title row + actions row)', pagesSrc.includes('id="spHeadTop"') && pagesSrc.includes('id="spHeadActions"'));
+check('the history loads its saved shots on boot (shots from yesterday are visible at once)', pagesSrc.includes('await loadGallery();'));
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);
