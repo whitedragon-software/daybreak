@@ -782,6 +782,43 @@ if (window.location.protocol === 'daybreak:') {
     setPermissionDefault: (kind, value) => ipcRenderer.invoke('perm:setDefault', { kind, value }),
     setPermissionSiteRule: (origin, kind, value) => ipcRenderer.invoke('perm:setSiteRule', { origin, kind, value }),
     removePermissionSiteRule: (origin, kind) => ipcRenderer.invoke('perm:removeSiteRule', { origin, kind }),
+    // The other two per-site stores the Site settings page manages: the
+    // forced website theme and the no-picture mode. Writing 'default'
+    // removes the rule (main.js deletes the key), so the page never needs a
+    // separate remove call.
+    setSiteTheme: (origin, mode) => ipcRenderer.invoke('site:setTheme', { origin, mode }),
+    setSiteImages: (origin, mode) => ipcRenderer.invoke('site:setImages', { origin, mode }),
+
+    // The PDF viewer (daybreak://pdf): fetch the document's bytes through
+    // the main process (net.fetch for the web, the filesystem for file://),
+    // and hand the document URL to the tab's downloadURL for the Download
+    // button — which lands it in the regular download queue.
+    pdfFetchSource: (url) => ipcRenderer.invoke('pdf:fetchSource', { url }),
+    pdfDownload: (url) => ipcRenderer.invoke('pdf:download', { url }),
+
+    // The reader's pen set: strokes persist per document (pdf-annotations.json
+    // in the profile) — the page loads its document's map on boot and saves
+    // debounced after every change.
+    pdfAnnLoad: (key) => ipcRenderer.invoke('pdf:annLoad', { key }),
+    pdfAnnSave: (key, pages) => ipcRenderer.invoke('pdf:annSave', { key, pages }),
+
+    // The Screenshot app (daybreak://screenshot): capture, edit and keep
+    // screenshots. shotCapture names the capture mode ('visible' | 'full' |
+    // 'window' | 'screen'); extra carries the page picker's explicit tab id
+    // (capture THAT page even though it sits in the background) and the
+    // hide-while-capturing option. Gallery images are <img> URLs on the gated
+    // daybreak://shotimg route, not IPC.
+    shotCapture: (mode, extra) => ipcRenderer.invoke('shot:take', { mode: mode || 'visible', tabId: (extra && extra.tabId) || '', hideWindow: extra ? extra.hideWindow : undefined }),
+    shotTabs: () => ipcRenderer.invoke('shot:tabs'),
+    shotPending: (id) => ipcRenderer.invoke('shot:pending', { id }),
+    shotSave: (payload) => ipcRenderer.invoke('shot:save', payload),
+    shotCopy: (png) => ipcRenderer.invoke('shot:copy', { png }),
+    shotList: () => ipcRenderer.invoke('shot:list'),
+    shotRename: (id, title) => ipcRenderer.invoke('shot:rename', { id, title }),
+    shotDelete: (id) => ipcRenderer.invoke('shot:delete', { id }),
+    shotDiscard: (id) => ipcRenderer.invoke('shot:discard', { id }),
+    shotOpen: (id) => ipcRenderer.invoke('shot:open', { id }),
+    shotReveal: (id) => ipcRenderer.invoke('shot:reveal', { id }),
 
     // Error pages (daybreak://error): retry the failed URL, or — only after
     // the user explicitly clicked through the certificate warning — accept

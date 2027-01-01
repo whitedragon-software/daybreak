@@ -907,6 +907,42 @@ click, Escape, the × and a resize dismiss it. The app is also one click
 away in the three-dot menu (right under Apps), and the New Tab's
 Translate widget brings the same engine onto the home board.
 
+### Screenshot
+
+The Screenshot app (`daybreak://screenshot`, also in the Apps hub and the
+three-dot menu) captures, edits and keeps shots. Five capture modes over
+one engine: **Capture visible area** (what the page in front of you is
+showing right now), **Capture full page** (the whole scrollable page,
+rendered off-screen through the page's own debugger), **Capture a page…**
+(a picker listing every open page in the window — capture an individual
+web page even though it sits in the background; a suspended page is woken
+for the shot, never reloaded), **Capture screen** (the whole display the
+window sits on) and **Capture Daybreak window** (the browser's own frame —
+tab strip, toolbar and page — composited exactly as on screen). The
+**"Hide Daybreak while capturing"** option (on by default, remembered in
+settings) drops the window out of the way for the capture and brings it
+straight back, so a screen shot shows what is BEHIND the browser. Every
+capture opens the editor in a NEW tab, so the page being shot stays exactly
+where it was; Ctrl+Shift+S or the menu's "Take screenshot" grabs the active
+page from anywhere, and every capture is raced against a timeout with a
+compositor-level fallback — background, occluded and hidden views are
+capturable, and a failed capture is reported instead of hanging the button.
+
+The editor crops with an 8-handle drag box (cut margins so only what you
+want stays), draws with a pen (8 colors, three widths), a translucent
+highlighter and a stroke eraser, undoes/redoes the whole edit
+(Ctrl+Z / Ctrl+Shift+Z) and rotates 90° — strokes live in image
+coordinates, so crop and rotate remap them with the picture and every
+output is exactly what the canvas shows. Save keeps the flat PNG in the
+`Screenshots/` folder and indexes it in `screenshots.json`; Copy puts it
+on the clipboard; Discard throws it away. The History below the editor
+lists every shot ever saved — newest first, still there tomorrow — with
+**Blocks** (grid) or **Rows** (list) display, a search box, and
+rename / open / copy / reveal-in-folder / delete per shot (delete asks
+twice). Gallery images ride a gated `daybreak://shotimg` route that only
+ever serves files the index names, so no URL can probe the filesystem; the
+view preference persists in settings, and open galleries auto-sync live.
+
 ### Settings
 
 `daybreak://settings` is built like a desktop browser's settings home: a

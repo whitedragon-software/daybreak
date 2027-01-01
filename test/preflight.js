@@ -693,6 +693,45 @@ check(/lastViewSource\.url \|\| ''/.test(mainSrc) && /\.searchParams\.get\('src'
 // tab-preload: settings-page site rule setters bridged
 check(tabPreloadSrc.includes('setSiteTheme') && tabPreloadSrc.includes('setSiteImages'), 'tab-preload: setSiteTheme + setSiteImages bridged for Site settings');
 
+// ---- S1. the Screenshot app (daybreak://screenshot, 1.6.0) ---------------
+section('S1  the Screenshot app — capture, editor, history');
+check(pagesSrc.includes('function screenshotPage()'), 'pages: the screenshotPage builder exists');
+check(mainSrc.includes("case 'screenshot': return serveInternalPage('screenshot', pages.screenshotPage)"), 'main: daybreak://screenshot is a served internal page');
+check(mainSrc.includes("case 'shotimg': return serveShotImage(request)"), 'main: daybreak://shotimg image route exists');
+check(mainSrc.includes("['screenshot', pages.screenshotPage]"), 'main: the screenshot page joins the warm internal-page cache');
+check(mainSrc.includes("ipcMain.handle('shot:take'") && mainSrc.includes("ipcMain.handle('shot:pending'") && mainSrc.includes("ipcMain.handle('shot:save'") && mainSrc.includes("ipcMain.handle('shot:copy'") && mainSrc.includes("ipcMain.handle('shot:list'") && mainSrc.includes("ipcMain.handle('shot:rename'") && mainSrc.includes("ipcMain.handle('shot:delete'") && mainSrc.includes("ipcMain.handle('shot:discard'") && mainSrc.includes("ipcMain.handle('shot:open'") && mainSrc.includes("ipcMain.handle('shot:reveal'"), 'main: the full shot:* IPC family is registered');
+check(mainSrc.includes('function captureFullPage(wc)') && mainSrc.includes('captureBeyondViewport: true'), 'main: full-page capture rides the debugger (captureBeyondViewport)');
+check(mainSrc.includes('async function captureWindowComposite(st, view)') && mainSrc.includes('st.overlay.webContents.capturePage()'), 'main: whole-window capture composites chrome + page');
+check(mainSrc.includes('function captureViewAtFullSize(st, view)') && mainSrc.includes('view.setBounds(old)'), 'main: background views are captured at full size with bounds restored');
+check(mainSrc.includes('function serveShotImage(request)') && mainSrc.includes('shotEntryByName(name)'), 'main: the shotimg route serves ONLY files the screenshots index names');
+check(mainSrc.includes("loadJSON('screenshots.json', [])") && mainSrc.includes("'Screenshots'"), 'main: shots persist in Screenshots/ + screenshots.json');
+check(mainSrc.includes('function takeScreenshot(st, tab, mode, hideWindow)') && mainSrc.includes("createTab(st, 'daybreak://screenshot?edit='"), 'main: capture opens the editor in a NEW tab (the page stays put)');
+check(mainSrc.includes('function resolveShotSource(st, sender)') && mainSrc.includes('st.lastWebTabId'), 'main: app-page captures shoot the last web page, not the app itself');
+check(mainSrc.includes("input.shift && input.key.toLowerCase() === 's'"), 'main: Ctrl+Shift+S takes a screenshot');
+check(tabPreloadSrc.includes('shotCapture') && tabPreloadSrc.includes('shotSave') && tabPreloadSrc.includes('shotRename') && tabPreloadSrc.includes('shotList'), 'tab-preload: the shot:* bridge exists for internal pages');
+check(preloadSrc.includes('takeScreenshot'), 'preload: the chrome bridge can trigger a capture (three-dot menu)');
+check(indexSrc.includes('id="menuScreenshot"') && indexSrc.includes("menuScreenshot').addEventListener"), 'index: "Take screenshot" sits in the three-dot menu');
+check(pagesSrc.includes("id: 'screenshot'") && pagesSrc.includes('url: \'daybreak://screenshot\''), 'pages: Screenshot is listed in the Apps hub');
+check(pagesSrc.includes("id=\"capVisible\"") && pagesSrc.includes("id=\"capFull\"") && pagesSrc.includes("id=\"capWindow\""), 'pages: three capture modes on the app page');
+check(pagesSrc.includes('id="cropBox"') && pagesSrc.includes('tCropApply'), 'pages: the editor has the crop tool with apply/cancel');
+check(pagesSrc.includes("class=\"sp-tool on\" id=\"tPen\"") && pagesSrc.includes('id="tHl"') && pagesSrc.includes('id="tEr"') && pagesSrc.includes('id="tUndo"') && pagesSrc.includes('id="tRedo"') && pagesSrc.includes('id="tRot"'), 'pages: pen / highlighter / eraser / undo / redo / rotate in the editor');
+check(pagesSrc.includes('id="vmBlocks"') && pagesSrc.includes('id="vmRows"') && pagesSrc.includes('screenshotView'), 'pages: Blocks/Rows gallery toggle persists via settings');
+check(pagesSrc.includes('data-rename') && pagesSrc.includes('shotRename(id, v)'), 'pages: screenshots are renamable from the gallery');
+check(pagesSrc.includes('daybreak://shotimg?name=') && pagesSrc.includes('onStoreChanged'), 'pages: gallery images ride the gated route and auto-sync on store changes');
+
+// ---- S2. the PDF reader pen set + edge-to-edge pages ---------------------
+section('S2  PDF reader — pen set + full-width pages');
+check(pagesSrc.includes('function ensureAnnLayer(wrap, vp)') && pagesSrc.includes('pv-ann'), 'pages: a per-page annotation canvas overlays the rendered page');
+check(pagesSrc.includes("id=\"pvAnnBar\"") && pagesSrc.includes('id="annPen"') && pagesSrc.includes('id="annHl"') && pagesSrc.includes('id="annEr"') && pagesSrc.includes('id="annUndo"') && pagesSrc.includes('id="annRedo"') && pagesSrc.includes('id="annClear"'), 'pages: the annotation bar carries pen, highlighter, eraser, undo, redo, clear');
+check(pagesSrc.includes('convertToPdfPoint') && pagesSrc.includes('convertToViewportPoint'), 'pages: strokes live in PDF user space (they ride zoom and rotation)');
+check(pagesSrc.includes('globalCompositeOperation') && pagesSrc.includes('0.32'), 'pages: the highlighter draws translucent with multiply blending');
+check(tabPreloadSrc.includes("invoke('pdf:annLoad'") && tabPreloadSrc.includes("invoke('pdf:annSave'"), 'tab-preload: pdf:annLoad / pdf:annSave bridged');
+check(mainSrc.includes("ipcMain.handle('pdf:annLoad'") && mainSrc.includes("ipcMain.handle('pdf:annSave'") && mainSrc.includes("loadJSON('pdf-annotations.json'"), 'main: annotations persist per document in pdf-annotations.json');
+check(mainSrc.includes('function saneAnnPages(pages)'), 'main: annotation payloads are shape-checked before disk');
+check(pagesSrc.includes('function availWidth()') && !pagesSrc.includes('clientWidth - 28'), 'pages: the fit width is measured live, the blind 28px strip is gone');
+check(pagesSrc.includes('relayoutReQueued'), 'pages: one guarded re-layout settles the exact fill once the scrollbar is real');
+check(pagesSrc.includes('((page.rotate || 0) + rotation) % 360'), 'pages: user rotation adds to a page built-in /Rotate instead of replacing it');
+
 // ---- summary -------------------------------------------------------------
 console.log('\n--------------------------------------------');
 console.log('  ' + pass + ' passed, ' + fail + ' failed');

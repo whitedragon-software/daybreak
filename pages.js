@@ -14479,6 +14479,13 @@ const APPS = [
     mark: '\u2913',
     description: 'Full offline copies of web pages, saved from each page\u2019s site-info popup. They open exactly as saved, with no internet.',
     url: 'daybreak://saved'
+  },
+  {
+    id: 'screenshot',
+    name: 'Screenshot',
+    mark: '\u25fa',
+    description: 'Capture the page in front of you, any open page from the picker (even one in the background), the whole Daybreak window or the whole screen behind it \u2014 crop and mark it up, and keep every shot in a searchable history.',
+    url: 'daybreak://screenshot'
   }
 ];
 
@@ -14490,6 +14497,965 @@ function appCardHtml(app) {
       <div class="app-card-desc">${escapeHtml(app.description)}</div>
     </a>
   `;
+}
+
+// ---------------- screenshots (daybreak://screenshot, 1.6.0) ----------------
+//
+// The Screenshot app, three parts on one page:
+//   1. CAPTURE — five ways over the main process's capture engine: the
+//      visible area of the page in front of you, the WHOLE scrollable page
+//      (debugger captureBeyondViewport), the whole Daybreak window (chrome +
+//      page composited), ANY OPEN PAGE from the picker (main wakes frozen
+//      pages and grabs their frame through the compositor — the tab never
+//      needs to be in front), or the whole SCREEN the window sits on, with
+//      the optional "hide Daybreak while capturing" drop so the shot shows
+//      what is BEHIND the browser. A capture opens the editor in a new tab,
+//      so the page being shot stays exactly where it was.
+//   2. EDITOR — crop with 8 draggable handles, a pen with colors and sizes,
+//      a translucent highlighter, a stroke eraser, undo/redo across the
+//      whole edit, 90-degree rotation. Everything rasterizes to one PNG on
+//      Save; Copy puts the flat result straight on the clipboard.
+//   3. HISTORY — every saved shot, newest first, kept in the Screenshots
+//      folder and indexed in screenshots.json, so shots from yesterday are
+//      still here tomorrow. Blocks (grid) or Rows (list) display, a search
+//      box, and rename/delete/open/copy/reveal per shot.
+//
+// The editor draws strokes in IMAGE coordinates, so crop and rotate remap
+// them with the picture and every output is exactly what the canvas shows.
+function screenshotPage() {
+  const css = `
+    html, body { height: 100%; }
+    body { margin: 0; background: #f0f2f5; color: #202124;
+      font: 13.5px/1.45 -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      -webkit-font-smoothing: antialiased; }
+    body.dark { background: #131417; color: #e8eaed; }
+    #spRoot { min-height: 100vh; display: flex; flex-direction: column; }
+    #spHead {
+      position: sticky; top: 0; z-index: 6; display: flex; align-items: center; gap: 10px;
+      padding: 10px 18px; background: #ffffff; border-bottom: 1px solid #dadce0;
+    }
+    body.dark #spHead { background: #1b1c1f; border-bottom-color: #303134; }
+    #spTitle { font-size: 15.5px; font-weight: 650; letter-spacing: .1px; display: flex; align-items: center; gap: 9px; }
+    #spTitle svg { width: 19px; height: 19px; stroke: #0b57d0; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    body.dark #spTitle svg { stroke: #8ab4f8; }
+    .sp-spring { flex: 1 1 auto; }
+    .sp-cap {
+      display: inline-flex; align-items: center; gap: 7px; height: 33px; padding: 0 14px;
+      border: none; border-radius: 17px; background: #0b57d0; color: #fff; font: inherit;
+      font-size: 12.5px; font-weight: 550; cursor: pointer; transition: filter .12s ease, transform .08s ease;
+    }
+    .sp-cap:hover { filter: brightness(1.08); } .sp-cap:active { transform: scale(.985); }
+    .sp-cap.alt { background: transparent; color: #0b57d0; box-shadow: inset 0 0 0 1.5px rgba(11, 87, 208, .5); }
+    body.dark .sp-cap.alt { color: #8ab4f8; box-shadow: inset 0 0 0 1.5px rgba(138, 180, 248, .5); }
+    .sp-cap svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .sp-cap:disabled { opacity: .55; cursor: default; }
+    .sp-hideopt {
+      display: inline-flex; align-items: center; gap: 6px; height: 33px; padding: 0 10px;
+      font-size: 12.5px; color: #5f6368; cursor: pointer; user-select: none; flex-shrink: 0;
+    }
+    body.dark .sp-hideopt { color: #9aa0a6; }
+    .sp-hideopt input { accent-color: #0b57d0; margin: 0; }
+    /* ---- the page picker ---- */
+    .sp-pick-head { display: flex; align-items: baseline; gap: 10px; padding: 13px 18px 4px; flex-wrap: wrap; }
+    .sp-pick-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
+    #pickSub { font-size: 12px; color: #5f6368; }
+    body.dark #pickSub { color: #9aa0a6; }
+    .sp-pickrow { display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-top: 1px solid #eef0f3; }
+    body.dark .sp-pickrow { border-top-color: #26282b; }
+    .sp-pickrow.cur { background: rgba(11, 87, 208, .05); }
+    body.dark .sp-pickrow.cur { background: rgba(138, 180, 248, .08); }
+    .sp-pick-main { min-width: 0; flex: 1 1 auto; }
+    .sp-pick-title { font-size: 13px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sp-pick-host { font-size: 11.5px; color: #5f6368; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px; }
+    body.dark .sp-pick-host { color: #9aa0a6; }
+    .sp-frozen {
+      font-size: 10px; border: 1px solid #dadce0; border-radius: 999px; padding: 0 7px;
+      color: #5f6368; vertical-align: 1px; font-weight: 450;
+    }
+    body.dark .sp-frozen { border-color: #3c4043; color: #9aa0a6; }
+    .sp-pick-acts { display: flex; gap: 6px; flex-shrink: 0; }
+    #spBody { flex: 1 1 auto; width: 100%; max-width: 1180px; margin: 0 auto; padding: 16px 18px 40px; box-sizing: border-box; }
+    .sp-card { background: #ffffff; border: 1px solid #e0e3e7; border-radius: 14px; overflow: hidden; }
+    body.dark .sp-card { background: #1b1c1f; border-color: #303134; }
+    .sp-card + .sp-card { margin-top: 16px; }
+    .sp-gal-head { display: flex; align-items: center; gap: 12px; padding: 14px 18px 10px; flex-wrap: wrap; }
+    .sp-gal-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
+    #galCount { font-size: 12px; color: #5f6368; }
+    body.dark #galCount { color: #9aa0a6; }
+    .sp-spring2 { flex: 1 1 auto; }
+    #galSearch {
+      height: 31px; width: 200px; border: 1px solid #dadce0; border-radius: 9px; padding: 0 10px;
+      background: #fff; color: inherit; font: inherit; font-size: 12.5px; outline: none;
+    }
+    body.dark #galSearch { background: #202124; border-color: #3c4043; }
+    #galSearch:focus { border-color: #0b57d0; }
+    body.dark #galSearch:focus { border-color: #8ab4f8; }
+    .sp-viewtoggle { display: inline-flex; border: 1px solid #dadce0; border-radius: 9px; overflow: hidden; }
+    body.dark .sp-viewtoggle { border-color: #3c4043; }
+    .sp-viewtoggle button {
+      height: 29px; padding: 0 12px; border: none; background: transparent; color: #5f6368;
+      font: inherit; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+    }
+    body.dark .sp-viewtoggle button { color: #9aa0a6; }
+    .sp-viewtoggle button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .sp-viewtoggle button.on { background: rgba(11, 87, 208, .11); color: #0b57d0; }
+    body.dark .sp-viewtoggle button.on { background: rgba(138, 180, 248, .16); color: #8ab4f8; }
+    #galList.blocks { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 14px; padding: 4px 18px 20px; }
+    #galList.rows { display: flex; flex-direction: column; padding: 4px 18px 20px; }
+    .sp-shot { background: #fff; border: 1px solid #e0e3e7; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
+    body.dark .sp-shot { background: #202124; border-color: #303134; }
+    #galList.rows .sp-shot { flex-direction: row; align-items: center; padding: 9px 12px 9px 9px; gap: 12px; border-radius: 11px; }
+    .sp-shot-img { display: block; width: 100%; aspect-ratio: 16 / 10; object-fit: cover; background: #e8eaed; cursor: pointer; }
+    body.dark .sp-shot-img { background: #26282b; }
+    #galList.rows .sp-shot-img { width: 116px; height: 66px; aspect-ratio: auto; border-radius: 8px; flex-shrink: 0; }
+    .sp-shot-main { padding: 9px 11px 11px; min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 3px; }
+    #galList.rows .sp-shot-main { padding: 0; }
+    .sp-shot-title { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sp-shot-title input {
+      width: 100%; font: inherit; font-size: 13px; font-weight: 600; color: inherit;
+      border: 1px solid #0b57d0; border-radius: 6px; padding: 1px 6px; outline: none; background: #fff;
+    }
+    body.dark .sp-shot-title input { background: #202124; }
+    .sp-shot-meta { font-size: 11.5px; color: #5f6368; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    body.dark .sp-shot-meta { color: #9aa0a6; }
+    .sp-shot-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 5px; }
+    #galList.rows .sp-shot-acts { margin: 0; }
+    .sp-mini {
+      height: 25px; padding: 0 9px; border: none; border-radius: 13px; background: rgba(60, 64, 67, .09);
+      color: inherit; font: inherit; font-size: 11.5px; font-weight: 550; cursor: pointer; white-space: nowrap;
+    }
+    body.dark .sp-mini { background: rgba(232, 234, 237, .1); }
+    .sp-mini:hover { background: rgba(60, 64, 67, .15); }
+    body.dark .sp-mini:hover { background: rgba(232, 234, 237, .16); }
+    .sp-mini.danger { color: #c5221f; }
+    body.dark .sp-mini.danger { color: #f28b82; }
+    .sp-empty { padding: 30px 20px; text-align: center; color: #5f6368; font-size: 13px; }
+    body.dark .sp-empty { color: #9aa0a6; }
+    /* ---- editor ---- */
+    #edSec .sp-ed-head { display: flex; align-items: center; gap: 7px; padding: 11px 14px; flex-wrap: wrap; border-bottom: 1px solid #e8eaed; }
+    body.dark #edSec .sp-ed-head { border-bottom-color: #303134; }
+    #edTitle {
+      height: 31px; min-width: 160px; max-width: 300px; flex: 0 1 auto; border: 1px solid #dadce0; border-radius: 9px;
+      padding: 0 10px; font: inherit; font-size: 13px; font-weight: 600; color: inherit; background: #fff; outline: none;
+    }
+    body.dark #edTitle { background: #202124; border-color: #3c4043; }
+    #edTitle:focus { border-color: #0b57d0; }
+    body.dark #edTitle:focus { border-color: #8ab4f8; }
+    .sp-ed-sep { width: 1px; height: 20px; background: #dadce0; margin: 0 2px; }
+    body.dark .sp-ed-sep { background: #3c4043; }
+    .sp-tool {
+      height: 30px; min-width: 30px; padding: 0 7px; border: none; border-radius: 9px; background: transparent;
+      color: #444746; font: inherit; font-size: 12px; font-weight: 550; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap;
+    }
+    body.dark .sp-tool { color: #9aa0a6; }
+    .sp-tool:hover { background: rgba(60, 64, 67, .09); }
+    body.dark .sp-tool:hover { background: rgba(232, 234, 237, .09); }
+    .sp-tool.on { background: rgba(11, 87, 208, .12); color: #0b57d0; }
+    body.dark .sp-tool.on { background: rgba(138, 180, 248, .18); color: #8ab4f8; }
+    .sp-tool svg { width: 15.5px; height: 15.5px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .sp-tool:disabled { opacity: .38; cursor: default; }
+    .sp-tool:disabled:hover { background: transparent; }
+    .sp-swatch { width: 19px; height: 19px; border-radius: 50%; border: 2px solid rgba(0, 0, 0, .14); cursor: pointer; padding: 0; flex-shrink: 0; }
+    .sp-swatch.on { box-shadow: 0 0 0 2px #ffffff inset, 0 0 0 4px #0b57d0; }
+    body.dark .sp-swatch.on { box-shadow: 0 0 0 2px #1b1c1f inset, 0 0 0 4px #8ab4f8; }
+    .sp-sizer { width: 24px; height: 24px; border: none; border-radius: 12px; background: transparent; cursor: pointer; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: #444746; }
+    body.dark .sp-sizer { color: #9aa0a6; }
+    .sp-sizer i { display: block; border-radius: 50%; background: currentColor; }
+    .sp-sizer.on { background: rgba(11, 87, 208, .12); color: #0b57d0; }
+    body.dark .sp-sizer.on { background: rgba(138, 180, 248, .18); color: #8ab4f8; }
+    .sp-tool.primary { background: #0b57d0; color: #fff; }
+    .sp-tool.primary:hover { filter: brightness(1.08); background: #0b57d0; }
+    .sp-tool.ghost { box-shadow: inset 0 0 0 1.5px rgba(11, 87, 208, .5); color: #0b57d0; background: transparent; }
+    body.dark .sp-tool.ghost { color: #8ab4f8; box-shadow: inset 0 0 0 1.5px rgba(138, 180, 248, .5); }
+    .sp-tool.danger { color: #c5221f; }
+    body.dark .sp-tool.danger { color: #f28b82; }
+    #edView {
+      position: relative; margin: 0 auto; padding: 18px; box-sizing: border-box; width: 100%;
+      display: flex; align-items: flex-start; justify-content: center; overflow: auto; max-height: 66vh;
+    }
+    #edStack { position: relative; flex-shrink: 0; line-height: 0; box-shadow: 0 1px 8px rgba(0, 0, 0, .2); border-radius: 3px; }
+    #edBase { display: block; border-radius: 3px; }
+    #edDraw { position: absolute; inset: 0; touch-action: none; }
+    #edDraw.pen { cursor: crosshair; }
+    #edDraw.erase { cursor: cell; }
+    #cropBox { position: absolute; border: 1.5px solid #ffffff; outline: 1.5px solid rgba(0, 0, 0, .65); box-shadow: 0 0 0 9999px rgba(0, 0, 0, .42); display: none; z-index: 4; }
+    #cropBox.show { display: block; }
+    #cropBox .h { position: absolute; width: 13px; height: 13px; background: #fff; border: 1.5px solid #0b57d0; border-radius: 2px; box-sizing: border-box; }
+    #cropBox .h.nw { left: -7px; top: -7px; cursor: nwse-resize; }
+    #cropBox .h.n { left: calc(50% - 7px); top: -7px; cursor: ns-resize; }
+    #cropBox .h.ne { right: -7px; top: -7px; cursor: nesw-resize; }
+    #cropBox .h.e { right: -7px; top: calc(50% - 7px); cursor: ew-resize; }
+    #cropBox .h.se { right: -7px; bottom: -7px; cursor: nwse-resize; }
+    #cropBox .h.s { left: calc(50% - 7px); bottom: -7px; cursor: ns-resize; }
+    #cropBox .h.sw { left: -7px; bottom: -7px; cursor: nesw-resize; }
+    #cropBox .h.w { left: -7px; top: calc(50% - 7px); cursor: ew-resize; }
+    #edHint { padding: 8px 14px 12px; font-size: 11.5px; color: #5f6368; }
+    body.dark #edHint { color: #9aa0a6; }
+    #spToast {
+      position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(8px);
+      background: #202124; color: #fff; padding: 9px 16px; border-radius: 18px; font-size: 12.5px;
+      opacity: 0; pointer-events: none; transition: opacity .18s ease, transform .18s ease; z-index: 20; max-width: 80vw;
+    }
+    body.dark #spToast { background: #e8eaed; color: #202124; }
+    #spToast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  `;
+  const script = `
+    var API = window.internalAPI;
+    var pendingId = '';
+    try { pendingId = new URLSearchParams(location.search).get('edit') || ''; } catch (e) { pendingId = ''; }
+    var meta = null;
+    var defaultTitle = 'Screenshot';
+
+    // ---- toast ----
+    var toastTimer = null;
+    function toast(msg) {
+      var el = document.getElementById('spToast');
+      el.textContent = msg;
+      el.classList.add('show');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { el.classList.remove('show'); }, 2600);
+    }
+
+    // ---- escape + format helpers ----
+    function esc(s) {
+      var d = document.createElement('div');
+      d.textContent = String(s == null ? '' : s);
+      return d.innerHTML;
+    }
+    function fmtWhen(ts) {
+      var d = new Date(ts);
+      var today = new Date();
+      var sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate();
+      return sameDay
+        ? 'Today ' + d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+        : d.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    }
+    function fmtSize(b) {
+      if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB';
+      if (b >= 1024) return Math.round(b / 1024) + ' KB';
+      return b + ' B';
+    }
+
+    // ---- the editor canvas stack ----
+    var srcCanvas = document.createElement('canvas');  // the master pixels
+    var strokes = [];                                   // { t, c, w, pts: [[x,y],...] } in IMAGE coords
+    var hist = [];
+    var redoStk = [];
+    var tool = 'pointer';
+    var color = '#d93025';
+    var size = 4;
+    var dispScale = 1;
+    var view = document.getElementById('edView');
+    var stack = document.getElementById('edStack');
+    var baseCv = document.getElementById('edBase');
+    var drawCv = document.getElementById('edDraw');
+
+    function fitCanvas() {
+      if (!srcCanvas.width) return;
+      var maxW = Math.max(200, (view.clientWidth || 800) - 36);
+      var maxH = Math.max(220, Math.floor(window.innerHeight * 0.62));
+      dispScale = Math.min(1, maxW / srcCanvas.width, maxH / srcCanvas.height);
+      var w = Math.max(1, Math.round(srcCanvas.width * dispScale));
+      var h = Math.max(1, Math.round(srcCanvas.height * dispScale));
+      stack.style.width = w + 'px';
+      stack.style.height = h + 'px';
+      baseCv.style.width = w + 'px'; baseCv.style.height = h + 'px';
+      drawCv.style.width = w + 'px'; drawCv.style.height = h + 'px';
+      var dpr = Math.min(2, window.devicePixelRatio || 1);
+      baseCv.width = Math.round(w * dpr); baseCv.height = Math.round(h * dpr);
+      drawCv.width = Math.round(w * dpr); drawCv.height = Math.round(h * dpr);
+      redraw();
+    }
+    function redraw() {
+      var dpr = Math.min(2, window.devicePixelRatio || 1);
+      var bctx = baseCv.getContext('2d');
+      bctx.setTransform(1, 0, 0, 1, 0, 0);
+      bctx.clearRect(0, 0, baseCv.width, baseCv.height);
+      bctx.drawImage(srcCanvas, 0, 0, baseCv.width, baseCv.height);
+      paintStrokes(drawCv.getContext('2d'), baseCv.width / srcCanvas.width, dpr);
+    }
+    function paintStrokes(ctx, pxScale, dpr) {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, drawCv.width / dpr, drawCv.height / dpr);
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      for (var i = 0; i < strokes.length; i++) {
+        var s = strokes[i];
+        if (!s.pts || s.pts.length < 2) continue;
+        ctx.save();
+        ctx.strokeStyle = s.c;
+        ctx.globalAlpha = s.t === 'hl' ? 0.32 : 1;
+        ctx.globalCompositeOperation = s.t === 'hl' ? 'multiply' : 'source-over';
+        ctx.lineWidth = Math.max(0.6, s.w * pxScale);
+        ctx.beginPath();
+        ctx.moveTo(s.pts[0][0] * dispScale, s.pts[0][1] * dispScale);
+        for (var q = 1; q < s.pts.length; q++) ctx.lineTo(s.pts[q][0] * dispScale, s.pts[q][1] * dispScale);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    window.addEventListener('resize', function () { if (srcCanvas.width) fitCanvas(); });
+
+    // ---- tools ----
+    function syncTools() {
+      var ids = { ptr: 'pointer', pen: 'pen', hl: 'hl', er: 'eraser' };
+      for (var k in ids) {
+        var el = document.getElementById('t' + k);
+        if (el) el.classList.toggle('on', tool === ids[k]);
+      }
+      drawCv.className = tool === 'pen' || tool === 'hl' ? 'pen' : (tool === 'eraser' ? 'erase' : '');
+      var sw = document.querySelectorAll('.sp-swatch');
+      for (var i = 0; i < sw.length; i++) sw[i].classList.toggle('on', sw[i].getAttribute('data-c') === color);
+      var sz = document.querySelectorAll('.sp-sizer');
+      for (var j = 0; j < sz.length; j++) sz[j].classList.toggle('on', Number(sz[j].getAttribute('data-s')) === size);
+      document.getElementById('tUndo').disabled = !hist.length;
+      document.getElementById('tRedo').disabled = !redoStk.length;
+    }
+    function pushHist(entry) {
+      hist.push(entry);
+      if (hist.length > 250) hist.shift();
+      redoStk = [];
+      syncTools();
+    }
+    function applyEntry(e, undo) {
+      if (e.type === 'add') {
+        if (undo) { var i = strokes.indexOf(e.stroke); if (i !== -1) strokes.splice(i, 1); }
+        else strokes.push(e.stroke);
+      } else if (e.type === 'erase') {
+        if (undo) strokes.push(e.stroke);
+        else { var j = strokes.indexOf(e.stroke); if (j !== -1) strokes.splice(j, 1); }
+      } else if (e.type === 'clear') {
+        if (undo) strokes = e.strokes.slice();
+        else strokes = [];
+      }
+    }
+    function undo() { var e = hist.pop(); if (!e) return; applyEntry(e, true); redoStk.push(e); redraw(); syncTools(); }
+    function redo() { var e = redoStk.pop(); if (!e) return; applyEntry(e, false); hist.push(e); redraw(); syncTools(); }
+    function clearInk() {
+      if (!strokes.length) return;
+      var entry = { type: 'clear', strokes: strokes.slice() };
+      strokes = [];
+      hist.push(entry); redoStk = [];
+      redraw(); syncTools();
+    }
+
+    // ---- drawing (image coordinates, crop/rotate-proof) ----
+    var drawing = null;
+    function imgPoint(e) {
+      var r = drawCv.getBoundingClientRect();
+      return {
+        x: (e.clientX - r.left) / dispScale,
+        y: (e.clientY - r.top) / dispScale
+      };
+    }
+    drawCv.addEventListener('pointerdown', function (e) {
+      if (cropMode || tool === 'pointer') return;
+      e.preventDefault();
+      var p = imgPoint(e);
+      if (tool === 'eraser') { drawing = { erase: true }; eraseAt(p); return; }
+      drawing = { stroke: { t: tool === 'hl' ? 'hl' : 'pen', c: color, w: tool === 'hl' ? Math.max(10, size * 3.5) : size, pts: [[p.x, p.y]] } };
+      strokes.push(drawing.stroke);
+      try { drawCv.setPointerCapture(e.pointerId); } catch (err) { /* fine without */ }
+      redraw();
+    });
+    drawCv.addEventListener('pointermove', function (e) {
+      if (!drawing) return;
+      var p = imgPoint(e);
+      if (drawing.erase) { eraseAt(p); return; }
+      var pts = drawing.stroke.pts;
+      var last = pts[pts.length - 1];
+      if (Math.abs(last[0] - p.x) + Math.abs(last[1] - p.y) < 1) return;
+      pts.push([p.x, p.y]);
+      redraw();
+    });
+    window.addEventListener('pointerup', function () {
+      if (!drawing) return;
+      if (drawing.erase) { drawing = null; return; }
+      var s = drawing.stroke;
+      drawing = null;
+      if (s.pts.length < 2) s.pts.push([s.pts[0][0] + 0.6, s.pts[0][1] + 0.6]);
+      pushHist({ type: 'add', stroke: s });
+    });
+    function eraseAt(p) {
+      var r = 12 / dispScale;
+      for (var i = strokes.length - 1; i >= 0; i--) {
+        var s = strokes[i];
+        for (var q = 0; q < s.pts.length; q++) {
+          var dx = s.pts[q][0] - p.x, dy = s.pts[q][1] - p.y;
+          if (dx * dx + dy * dy <= r * r) {
+            strokes.splice(i, 1);
+            pushHist({ type: 'erase', stroke: s });
+            redraw();
+            return;
+          }
+        }
+      }
+    }
+
+    // ---- crop ----
+    var cropMode = false;
+    var cropBox = document.getElementById('cropBox');
+    var crop = null; // display-px rect {x, y, w, h}
+    function enterCrop() {
+      cropMode = true;
+      tool = 'pointer';
+      syncTools();
+      var pad = 12;
+      crop = { x: pad, y: pad, w: Math.max(40, baseCv.clientWidth - pad * 2), h: Math.max(40, baseCv.clientHeight - pad * 2) };
+      placeCrop();
+      cropBox.classList.add('show');
+      document.getElementById('tCrop').hidden = true;
+      document.getElementById('tCropApply').hidden = false;
+      document.getElementById('tCropCancel').hidden = false;
+    }
+    function exitCrop() {
+      cropMode = false;
+      cropBox.classList.remove('show');
+      document.getElementById('tCrop').hidden = false;
+      document.getElementById('tCropApply').hidden = true;
+      document.getElementById('tCropCancel').hidden = true;
+    }
+    function placeCrop() {
+      cropBox.style.left = crop.x + 'px';
+      cropBox.style.top = crop.y + 'px';
+      cropBox.style.width = crop.w + 'px';
+      cropBox.style.height = crop.h + 'px';
+    }
+    function cropImageRect() {
+      return {
+        x: Math.max(0, Math.round(crop.x / dispScale)),
+        y: Math.max(0, Math.round(crop.y / dispScale)),
+        w: Math.round(crop.w / dispScale),
+        h: Math.round(crop.h / dispScale)
+      };
+    }
+    function applyCrop() {
+      if (!crop) return;
+      var c = cropImageRect();
+      c.w = Math.min(c.w, srcCanvas.width - c.x);
+      c.h = Math.min(c.h, srcCanvas.height - c.y);
+      if (c.w < 8 || c.h < 8) { toast('Drag the crop box over part of the picture first.'); return; }
+      var out = document.createElement('canvas');
+      out.width = c.w; out.height = c.h;
+      out.getContext('2d').drawImage(srcCanvas, c.x, c.y, c.w, c.h, 0, 0, c.w, c.h);
+      srcCanvas = out;
+      // strokes ride the crop: keep what is inside, translate the rest out
+      strokes = strokes.map(function (s) {
+        var pts = s.pts.map(function (p) { return [p[0] - c.x, p[1] - c.y]; })
+          .filter(function (p) { return p[0] >= 0 && p[1] >= 0 && p[0] <= c.w && p[1] <= c.h; });
+        return pts.length >= 2 ? { t: s.t, c: s.c, w: s.w, pts: pts } : null;
+      }).filter(Boolean);
+      hist = []; redoStk = [];
+      exitCrop();
+      fitCanvas();
+      syncTools();
+    }
+    (function cropDrag() {
+      var drag = null;
+      cropBox.addEventListener('pointerdown', function (e) {
+        if (!cropMode) return;
+        e.preventDefault();
+        var handle = e.target.classList.contains('h') ? ([].slice.call(e.target.classList).filter(function (c) { return c !== 'h'; })[0] || '') : '';
+        if (!handle && e.target !== cropBox) return;
+        var r = drawCv.getBoundingClientRect();
+        drag = { handle: handle, sx: e.clientX, sy: e.clientY, ox: crop.x, oy: crop.y, ow: crop.w, oh: crop.h, maxW: baseCv.clientWidth, maxH: baseCv.clientHeight };
+        try { cropBox.setPointerCapture(e.pointerId); } catch (err) { /* fine */ }
+      });
+      cropBox.addEventListener('pointermove', function (e) {
+        if (!drag) return;
+        var dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+        var x = drag.ox, y = drag.oy, w = drag.ow, h = drag.oh;
+        var hnd = drag.handle;
+        if (hnd === '') {
+          // the box body: move the whole rect, edges stay put
+          x = drag.ox + dx; y = drag.oy + dy;
+        } else {
+          // a handle: pull only the edges it owns
+          if (hnd === 'nw' || hnd === 'sw' || hnd === 'w') { x = drag.ox + dx; w = drag.ow - dx; }
+          if (hnd === 'ne' || hnd === 'se' || hnd === 'e') { w = drag.ow + dx; }
+          if (hnd === 'nw' || hnd === 'ne' || hnd === 'n') { y = drag.oy + dy; h = drag.oh - dy; }
+          if (hnd === 'sw' || hnd === 'se' || hnd === 's') { h = drag.oh + dy; }
+        }
+        w = Math.max(24, Math.min(w, drag.maxW - x)); h = Math.max(24, Math.min(h, drag.maxH - y));
+        x = Math.max(0, Math.min(x, drag.maxW - 24)); y = Math.max(0, Math.min(y, drag.maxH - 24));
+        crop = { x: x, y: y, w: w, h: h };
+        placeCrop();
+      });
+      window.addEventListener('pointerup', function () { drag = null; });
+    })();
+
+    // ---- rotate ----
+    function rotate90() {
+      if (!srcCanvas.width) return;
+      var oldW = srcCanvas.width, oldH = srcCanvas.height;
+      var out = document.createElement('canvas');
+      out.width = oldH; out.height = oldW;
+      var ctx = out.getContext('2d');
+      ctx.translate(out.width / 2, out.height / 2);
+      ctx.rotate(Math.PI / 2);
+      ctx.drawImage(srcCanvas, -oldW / 2, -oldH / 2);
+      srcCanvas = out;
+      strokes = strokes.map(function (s) {
+        return { t: s.t, c: s.c, w: s.w, pts: s.pts.map(function (p) { return [oldH - p[1], p[0]]; }) };
+      });
+      hist = []; redoStk = [];
+      exitCrop();
+      fitCanvas();
+      syncTools();
+    }
+
+    // ---- flatten + output ----
+    function flatten() {
+      var out = document.createElement('canvas');
+      out.width = srcCanvas.width; out.height = srcCanvas.height;
+      var ctx = out.getContext('2d');
+      ctx.drawImage(srcCanvas, 0, 0);
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      for (var i = 0; i < strokes.length; i++) {
+        var s = strokes[i];
+        if (!s.pts || s.pts.length < 2) continue;
+        ctx.save();
+        ctx.strokeStyle = s.c;
+        ctx.globalAlpha = s.t === 'hl' ? 0.32 : 1;
+        ctx.globalCompositeOperation = s.t === 'hl' ? 'multiply' : 'source-over';
+        ctx.lineWidth = Math.max(0.6, s.w);
+        ctx.beginPath();
+        ctx.moveTo(s.pts[0][0], s.pts[0][1]);
+        for (var q = 1; q < s.pts.length; q++) ctx.lineTo(s.pts[q][0], s.pts[q][1]);
+        ctx.stroke();
+        ctx.restore();
+      }
+      return out;
+    }
+    function canvasToBuffer(canvas) {
+      return new Promise(function (res, rej) {
+        canvas.toBlob(function (b) {
+          if (!b) { rej(new Error('encode failed')); return; }
+          b.arrayBuffer().then(res, rej);
+        }, 'image/png');
+      });
+    }
+    function hasEditorContent() { return !!srcCanvas.width; }
+    async function saveShot() {
+      if (!hasEditorContent()) return;
+      var buf = await canvasToBuffer(flatten());
+      var title = document.getElementById('edTitle').value.trim() || defaultTitle;
+      var r = await API.shotSave({ id: pendingId, png: buf, title: title, meta: meta });
+      if (r && r.ok) {
+        toast('Saved \\u2014 kept in the history below');
+        pendingId = '';
+        clearEditor();
+        loadGallery();
+      } else toast((r && r.error) || 'The screenshot could not be saved.');
+    }
+    async function copyShot() {
+      if (!hasEditorContent()) return;
+      var buf = await canvasToBuffer(flatten());
+      var r = await API.shotCopy(buf);
+      toast(r && r.ok ? 'Copied \\u2014 paste it anywhere' : ((r && r.error) || 'Copy failed.'));
+    }
+    function clearEditor() {
+      srcCanvas = document.createElement('canvas');
+      strokes = []; hist = []; redoStk = [];
+      meta = null;
+      exitCrop();
+      document.getElementById('edSec').hidden = true;
+      fitCanvas();
+    }
+    async function discardShot() {
+      if (pendingId && API.shotDiscard) await API.shotDiscard(pendingId);
+      pendingId = '';
+      clearEditor();
+      toast('Capture discarded');
+    }
+
+    // ---- capture buttons ----
+    async function capture(mode, opts) {
+      if (!API || !API.shotCapture) { toast('The capture bridge is missing \\u2014 reload this page.'); return; }
+      var o = opts || {};
+      // Busy state: every capture button dims for the duration, so a capture
+      // that takes a few hundred milliseconds (a background page wake, a
+      // hidden-window shot) reads as work in progress instead of a dead
+      // button. The try/finally guarantees the buttons always come back,
+      // even when the bridge rejects.
+      var busy = document.querySelectorAll('.sp-cap');
+      for (var i = 0; i < busy.length; i++) busy[i].disabled = true;
+      document.body.classList.add('sp-busy');
+      toast('Capturing\\u2026');
+      try {
+        var r = await API.shotCapture(mode, { tabId: o.tabId || '', hideWindow: hideWhileCapture() });
+        if (r && r.ok) { toast('Captured \\u2014 opening the editor'); closePicker(); }
+        else toast((r && r.error) || 'The capture failed.');
+      } catch (err) {
+        toast('The capture failed \\u2014 ' + ((err && err.message) || 'unknown error'));
+      } finally {
+        for (var j = 0; j < busy.length; j++) busy[j].disabled = false;
+        document.body.classList.remove('sp-busy');
+      }
+    }
+    function hideWhileCapture() {
+      var el = document.getElementById('capHide');
+      return !!(el && el.checked);
+    }
+
+    // ---- the page picker: capture ANY open page in this window, even one
+    // sitting in the background. Main wakes frozen pages and grabs their
+    // frame through the compositor, so the tab does not need to be in front.
+    async function renderPicker() {
+      var box = document.getElementById('pickList');
+      if (!API || !API.shotTabs) { box.innerHTML = '<div class="sp-empty">The page list is unavailable.</div>'; return; }
+      var r = await API.shotTabs();
+      if (!r || !r.ok) { box.innerHTML = '<div class="sp-empty">' + esc((r && r.error) || 'The page list is unavailable.') + '</div>'; return; }
+      var pickItems = r.items || [];
+      if (!pickItems.length) { box.innerHTML = '<div class="sp-empty">No open pages to capture yet.</div>'; return; }
+      box.innerHTML = pickItems.map(function (t) {
+        return '<div class="sp-pickrow' + (t.active ? ' cur' : '') + '">' +
+          '<div class="sp-pick-main">' +
+          '<div class="sp-pick-title">' + esc(t.title) + (t.frozen ? ' <span class="sp-frozen">suspended</span>' : '') + (t.active ? ' <span class="sp-frozen">this page</span>' : '') + '</div>' +
+          '<div class="sp-pick-host">' + esc(t.host || t.url || 'about:blank') + '</div>' +
+          '</div>' +
+          '<div class="sp-pick-acts">' +
+          '<button class="sp-mini" data-pick-vis="' + esc(t.id) + '" title="Capture the visible area of this page">Visible</button>' +
+          '<button class="sp-mini" data-pick-full="' + esc(t.id) + '" title="Capture the whole scrollable page">Full page</button>' +
+          '</div></div>';
+      }).join('');
+    }
+    function openPicker() {
+      document.getElementById('pickSec').hidden = false;
+      document.getElementById('pickList').innerHTML = '<div class="sp-empty">Loading the open pages\\u2026</div>';
+      renderPicker();
+      document.getElementById('pickSec').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    function closePicker() {
+      var sec = document.getElementById('pickSec');
+      if (sec) sec.hidden = true;
+    }
+
+    // ---- pending capture boot ----
+    function bufToImage(buf) {
+      return new Promise(function (res, rej) {
+        var blob = new Blob([buf], { type: 'image/png' });
+        var url = URL.createObjectURL(blob);
+        var im = new Image();
+        im.onload = function () { URL.revokeObjectURL(url); res(im); };
+        im.onerror = rej;
+        im.src = url;
+      });
+    }
+    async function bootEditor() {
+      if (!pendingId || !API || !API.shotPending) return;
+      var r = await API.shotPending(pendingId);
+      if (!r || !r.ok) return;
+      meta = r.meta || {};
+      var srcTitle = String(meta.title || '').trim();
+      var host = String(meta.host || '').trim();
+      defaultTitle = (srcTitle || host || 'Screenshot') + ' \\u2014 ' + fmtWhen(Date.now());
+      document.getElementById('edTitle').value = defaultTitle;
+      try {
+        if (r.kind === 'window') {
+          var pageImg = await bufToImage(r.page);
+          var chromeImg = await bufToImage(r.chrome);
+          var w = Math.max(r.width || pageImg.naturalWidth, pageImg.naturalWidth);
+          var h = Math.max(r.height || pageImg.naturalHeight, pageImg.naturalHeight);
+          srcCanvas.width = w; srcCanvas.height = h;
+          var ctx = srcCanvas.getContext('2d');
+          ctx.drawImage(pageImg, 0, 0, w, h);
+          ctx.drawImage(chromeImg, 0, 0);
+        } else {
+          var img = await bufToImage(r.png);
+          srcCanvas.width = img.naturalWidth; srcCanvas.height = img.naturalHeight;
+          srcCanvas.getContext('2d').drawImage(img, 0, 0);
+        }
+        document.getElementById('edSec').hidden = false;
+        fitCanvas();
+        syncTools();
+        document.getElementById('edSec').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } catch (e) {
+        toast('That capture could not be opened for editing.');
+      }
+    }
+
+    // ---- the history gallery ----
+    var items = [];
+    var viewMode = 'blocks';
+    var query = '';
+    async function loadGallery() {
+      if (!API || !API.shotList) return;
+      var r = await API.shotList();
+      if (r && r.ok) { items = r.items || []; renderGallery(); }
+    }
+    function shotImgUrl(name) {
+      return 'daybreak://shotimg?name=' + encodeURIComponent(name) + '&v=' + (imgTick++);
+    }
+    var imgTick = 1;
+    function renderGallery() {
+      var list = document.getElementById('galList');
+      var count = document.getElementById('galCount');
+      count.textContent = items.length ? (items.length + (items.length === 1 ? ' shot' : ' shots')) : '';
+      var q = query.toLowerCase();
+      var shown = items.filter(function (it) {
+        if (!q) return true;
+        return String(it.title || '').toLowerCase().indexOf(q) !== -1 || String(it.host || '').toLowerCase().indexOf(q) !== -1;
+      });
+      list.className = viewMode;
+      if (!shown.length) {
+        list.innerHTML = '<div class="sp-empty">' + (items.length ? 'No screenshots match \\u201c' + esc(query) + '\\u201d.' : 'Screenshots you take will live here \\u2014 tomorrow too.') + '</div>';
+        return;
+      }
+      list.innerHTML = shown.map(function (it) {
+        var kindName = it.kind === 'full' ? 'Full page' : (it.kind === 'window' ? 'Window' : (it.kind === 'screen' ? 'Screen' : 'Visible area'));
+        var metaLine = fmtWhen(it.createdAt) + ' \\u00b7 ' + (it.width || '?') + '\\u00d7' + (it.height || '?') + ' \\u00b7 ' + fmtSize(it.size || 0) + ' \\u00b7 ' + kindName + (it.host ? ' \\u00b7 ' + esc(it.host) : '');
+        return '<div class="sp-shot" data-id="' + esc(it.id) + '">' +
+          '<img class="sp-shot-img" loading="lazy" src="' + shotImgUrl(it.name) + '" alt="' + esc(it.title) + '" data-open="' + esc(it.id) + '">' +
+          '<div class="sp-shot-main">' +
+          '<div class="sp-shot-title" data-rename="' + esc(it.id) + '" title="Click to rename">' + esc(it.title) + '</div>' +
+          '<div class="sp-shot-meta">' + metaLine + '</div>' +
+          '<div class="sp-shot-acts">' +
+          '<button class="sp-mini" data-act="open" data-id="' + esc(it.id) + '">Open</button>' +
+          '<button class="sp-mini" data-act="copy" data-id="' + esc(it.id) + '">Copy</button>' +
+          '<button class="sp-mini" data-act="reveal" data-id="' + esc(it.id) + '">Folder</button>' +
+          '<button class="sp-mini danger" data-act="del" data-id="' + esc(it.id) + '">Delete</button>' +
+          '</div></div></div>';
+      }).join('');
+    }
+    document.getElementById('galSearch').addEventListener('input', function () { query = this.value.trim(); renderGallery(); });
+    function setViewMode(mode) {
+      viewMode = mode;
+      document.getElementById('vmBlocks').classList.toggle('on', mode === 'blocks');
+      document.getElementById('vmRows').classList.toggle('on', mode === 'rows');
+      renderGallery();
+      if (API && API.setSettings) API.setSettings({ screenshotView: mode }).catch(function () {});
+    }
+    document.getElementById('vmBlocks').addEventListener('click', function () { setViewMode('blocks'); });
+    document.getElementById('vmRows').addEventListener('click', function () { setViewMode('rows'); });
+
+    // gallery interactions: open, copy, reveal, delete (two-click confirm), rename
+    var armTimer = null;
+    document.getElementById('galList').addEventListener('click', async function (e) {
+      var open = e.target.getAttribute('data-open');
+      if (open) {
+        var r = await API.shotOpen(open);
+        if (!(r && r.ok)) toast((r && r.error) || 'Could not open that screenshot.');
+        return;
+      }
+      var btn = e.target.closest('[data-act]');
+      if (!btn) return;
+      var act = btn.getAttribute('data-act');
+      var id = btn.getAttribute('data-id');
+      var it = items.find(function (x) { return x.id === id; });
+      if (!it) return;
+      if (act === 'open') { API.shotOpen(id); }
+      else if (act === 'reveal') { API.shotReveal(id); }
+      else if (act === 'copy') {
+        try {
+          var resp = await fetch('daybreak://shotimg?name=' + encodeURIComponent(it.name));
+          if (!resp.ok) throw new Error('http ' + resp.status);
+          var buf = await resp.arrayBuffer();
+          var r2 = await API.shotCopy(buf);
+          toast(r2 && r2.ok ? 'Copied \\u2014 paste it anywhere' : 'Copy failed.');
+        } catch (err) { toast('Copy failed.'); }
+      } else if (act === 'del') {
+        if (btn.getAttribute('data-armed') !== '1') {
+          btn.setAttribute('data-armed', '1');
+          btn.textContent = 'Really delete?';
+          if (armTimer) clearTimeout(armTimer);
+          armTimer = setTimeout(function () { btn.removeAttribute('data-armed'); btn.textContent = 'Delete'; }, 3000);
+          return;
+        }
+        var r3 = await API.shotDelete(id);
+        if (r3 && r3.ok) { toast('Screenshot deleted'); loadGallery(); }
+        else toast((r3 && r3.error) || 'Delete failed.');
+      }
+    });
+    document.getElementById('galList').addEventListener('click', function (e) {
+      var t = e.target.closest('[data-rename]');
+      if (!t || e.target.tagName === 'INPUT') return;
+      var id = t.getAttribute('data-rename');
+      var it = items.find(function (x) { return x.id === id; });
+      if (!it) return;
+      var inp = document.createElement('input');
+      inp.value = it.title;
+      t.textContent = '';
+      t.appendChild(inp);
+      inp.focus();
+      inp.select();
+      var done = async function (commit) {
+        var v = inp.value.trim();
+        if (commit && v && v !== it.title) {
+          var r = await API.shotRename(id, v);
+          if (r && r.ok) { it.title = r.title; } else toast((r && r.error) || 'Rename failed.');
+        }
+        t.textContent = it.title;
+      };
+      inp.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') { ev.preventDefault(); done(true); }
+        else if (ev.key === 'Escape') { done(false); }
+      });
+      inp.addEventListener('blur', function () { done(true); });
+    });
+
+    // live auto-sync: shots saved/renamed/deleted anywhere refresh this page
+    if (API && API.onStoreChanged) API.onStoreChanged(function (kind) { if (kind === 'screenshots') loadGallery(); });
+
+    // ---- wire the buttons ----
+    document.getElementById('capVisible').addEventListener('click', function () { capture('visible'); });
+    document.getElementById('capFull').addEventListener('click', function () { capture('full'); });
+    document.getElementById('capWindow').addEventListener('click', function () { capture('window'); });
+    document.getElementById('capScreen').addEventListener('click', function () { capture('screen'); });
+    document.getElementById('capPick').addEventListener('click', openPicker);
+    document.getElementById('pickRefresh').addEventListener('click', renderPicker);
+    document.getElementById('pickClose').addEventListener('click', closePicker);
+    document.getElementById('pickList').addEventListener('click', function (e) {
+      var vis = e.target.getAttribute('data-pick-vis');
+      var full = e.target.getAttribute('data-pick-full');
+      var id = vis || full;
+      if (!id) return;
+      capture(vis ? 'visible' : 'full', { tabId: id });
+    });
+    // The hide option persists across visits; a hand-edited settings file
+    // that lost the key reads as ON (it is what makes the screen shot of
+    // "what is behind Daybreak" work).
+    var hideEl = document.getElementById('capHide');
+    hideEl.addEventListener('change', function () {
+      if (API && API.setSettings) API.setSettings({ screenshotHideWhileCapture: hideEl.checked }).catch(function () {});
+    });
+    document.getElementById('tPtr').addEventListener('click', function () { tool = 'pointer'; syncTools(); });
+    document.getElementById('tPen').addEventListener('click', function () { tool = 'pen'; syncTools(); });
+    document.getElementById('tHl').addEventListener('click', function () { tool = 'hl'; syncTools(); });
+    document.getElementById('tEr').addEventListener('click', function () { tool = 'eraser'; syncTools(); });
+    document.getElementById('tUndo').addEventListener('click', undo);
+    document.getElementById('tRedo').addEventListener('click', redo);
+    document.getElementById('tClear').addEventListener('click', clearInk);
+    document.getElementById('tCrop').addEventListener('click', enterCrop);
+    document.getElementById('tCropApply').addEventListener('click', applyCrop);
+    document.getElementById('tCropCancel').addEventListener('click', exitCrop);
+    document.getElementById('tRot').addEventListener('click', rotate90);
+    document.getElementById('tCopy').addEventListener('click', copyShot);
+    document.getElementById('tSave').addEventListener('click', saveShot);
+    document.getElementById('tDiscard').addEventListener('click', discardShot);
+    var swatches = document.querySelectorAll('.sp-swatch');
+    for (var sw = 0; sw < swatches.length; sw++) {
+      swatches[sw].addEventListener('click', function () {
+        color = this.getAttribute('data-c');
+        if (tool === 'pointer') tool = 'pen';
+        syncTools();
+      });
+    }
+    var sizers = document.querySelectorAll('.sp-sizer');
+    for (var sz2 = 0; sz2 < sizers.length; sz2++) {
+      sizers[sz2].addEventListener('click', function () {
+        size = Number(this.getAttribute('data-s'));
+        if (tool === 'pointer') tool = 'pen';
+        syncTools();
+      });
+    }
+    document.addEventListener('keydown', function (e) {
+      if (!srcCanvas.width) return;
+      var ctrl = e.ctrlKey || e.metaKey;
+      if (ctrl && !e.shiftKey && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); }
+      else if (ctrl && (e.shiftKey && e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y')) { e.preventDefault(); redo(); }
+    });
+
+    // ---- boot ----
+    (async function () {
+      var s = null;
+      try { s = await API.getSettings(); } catch (e) { s = null; }
+      if (s && (s.screenshotView === 'rows' || s.screenshotView === 'blocks')) setViewMode(s.screenshotView);
+      else renderGallery();
+      // The hide-while-capturing option: ON unless something turned it off.
+      var hideEl0 = document.getElementById('capHide');
+      hideEl0.checked = !(s && s.screenshotHideWhileCapture === false);
+      await bootEditor();
+    })();
+  `;
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Screenshot</title>
+<style>${css}</style>
+</head>
+<body>
+<div id="spRoot">
+  <header id="spHead">
+    <div id="spTitle"><svg viewBox="0 0 24 24"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.2-1.8a1 1 0 0 1 .83-.45h4.74a1 1 0 0 1 .83.45L16.4 6h1.6A2.5 2.5 0 0 1 20.5 8.5v8A2.5 2.5 0 0 1 18 19h-11.5A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.4"/></svg>Screenshot</div>
+    <div class="sp-spring"></div>
+    <button class="sp-cap alt" id="capVisible"><svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="11" rx="2"/><circle cx="12" cy="12.5" r="3"/></svg>Capture visible area</button>
+    <button class="sp-cap alt" id="capFull"><svg viewBox="0 0 24 24"><rect x="5" y="3.5" width="14" height="17" rx="2"/><path d="M8.5 8h7M8.5 11.5h7M8.5 15h4.5"/></svg>Capture full page</button>
+    <button class="sp-cap alt" id="capPick"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="10" height="8" rx="1.6"/><rect x="10.5" y="11.5" width="10" height="8" rx="1.6"/></svg>Capture a page&hellip;</button>
+    <button class="sp-cap alt" id="capScreen"><svg viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="12" rx="2"/><path d="M8 20h8M12 17v3"/></svg>Capture screen</button>
+    <label class="sp-hideopt" id="hideWrap" title="Drop the Daybreak window out of the way for the capture, then bring it straight back"><input type="checkbox" id="capHide" checked> Hide Daybreak while capturing</label>
+    <button class="sp-cap" id="capWindow"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 9.5h18"/><circle cx="6" cy="7.2" r=".9" fill="currentColor" stroke="none"/><circle cx="9" cy="7.2" r=".9" fill="currentColor" stroke="none"/></svg>Capture Daybreak window</button>
+  </header>
+  <div id="spBody">
+    <section id="pickSec" class="sp-card" hidden>
+      <div class="sp-pick-head">
+        <h2>Capture a page</h2>
+        <span id="pickSub">Pick any open page in this window &mdash; it does not have to be in front. Suspended pages are woken for the shot, never reloaded.</span>
+        <div class="sp-spring2"></div>
+        <button class="sp-mini" id="pickRefresh">Refresh</button>
+        <button class="sp-mini" id="pickClose">Close</button>
+      </div>
+      <div id="pickList"><div class="sp-empty">Loading the open pages&hellip;</div></div>
+    </section>
+    <section id="edSec" class="sp-card" hidden>
+      <div class="sp-ed-head">
+        <input id="edTitle" type="text" value="Screenshot" aria-label="Screenshot name" spellcheck="false">
+        <span class="sp-ed-sep"></span>
+        <button class="sp-tool" id="tPtr" title="Select / scroll"><svg viewBox="0 0 24 24"><path d="M6.5 4.5l11 7.5-5 1.2 2.4 5.6-2.6 1.1-2.4-5.7-4 3.3z"/></svg></button>
+        <button class="sp-tool on" id="tPen" title="Pen"><svg viewBox="0 0 24 24"><path d="M4.5 19.5l4-1L19 8a2.1 2.1 0 0 0-3-3L5.5 15.5l-1 4z"/><path d="M13.5 6.5l3 3"/></svg>Pen</button>
+        <button class="sp-tool" id="tHl" title="Highlighter"><svg viewBox="0 0 24 24"><path d="M5 15.5l6-9.5 4.5 2.8-6 9.5"/><path d="M3.5 19.5h7"/><path d="M11 6l4.5 2.8"/></svg>Highlighter</button>
+        <button class="sp-tool" id="tEr" title="Eraser"><svg viewBox="0 0 24 24"><path d="M8.5 19h10.5"/><path d="M4.5 15 12 7.5l4.5 4.5-7.5 7.5H6z"/><path d="M12 7.5 16.5 12"/></svg>Eraser</button>
+        <span class="sp-ed-sep"></span>
+        <button class="sp-swatch on" data-c="#d93025" style="background:#d93025" title="Red"></button>
+        <button class="sp-swatch" data-c="#e8710a" style="background:#e8710a" title="Orange"></button>
+        <button class="sp-swatch" data-c="#f9ab00" style="background:#f9ab00" title="Yellow"></button>
+        <button class="sp-swatch" data-c="#188038" style="background:#188038" title="Green"></button>
+        <button class="sp-swatch" data-c="#1a73e8" style="background:#1a73e8" title="Blue"></button>
+        <button class="sp-swatch" data-c="#9334e6" style="background:#9334e6" title="Purple"></button>
+        <button class="sp-swatch" data-c="#202124" style="background:#202124" title="Black"></button>
+        <button class="sp-swatch" data-c="#ffffff" style="background:#ffffff" title="White"></button>
+        <span class="sp-ed-sep"></span>
+        <button class="sp-sizer" data-s="2" title="Thin"><i style="width:4px;height:4px"></i></button>
+        <button class="sp-sizer on" data-s="4" title="Medium"><i style="width:7px;height:7px"></i></button>
+        <button class="sp-sizer" data-s="9" title="Thick"><i style="width:11px;height:11px"></i></button>
+        <span class="sp-ed-sep"></span>
+        <button class="sp-tool" id="tUndo" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M4 9h9.5a5 5 0 1 1 0 10H8"/><polyline points="7.5 4.5 4 9 7.5 13.5"/></svg></button>
+        <button class="sp-tool" id="tRedo" title="Redo (Ctrl+Shift+Z)"><svg viewBox="0 0 24 24"><path d="M20 9h-9.5a5 5 0 1 0 0 10H16"/><polyline points="16.5 4.5 20 9 16.5 13.5"/></svg></button>
+        <button class="sp-tool" id="tClear" title="Remove all ink"><svg viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M9.5 7V5h5v2"/><path d="M6.5 7l1 12h9l1-12"/></svg></button>
+        <span class="sp-ed-sep"></span>
+        <button class="sp-tool" id="tCrop" title="Crop"><svg viewBox="0 0 24 24"><path d="M7 3v14a2 2 0 0 0 2 2h12"/><path d="M3 7h14a2 2 0 0 1 2 2v12"/></svg>Crop</button>
+        <button class="sp-tool primary" id="tCropApply" hidden>Apply crop</button>
+        <button class="sp-tool ghost" id="tCropCancel" hidden>Cancel</button>
+        <button class="sp-tool" id="tRot" title="Rotate 90&deg;"><svg viewBox="0 0 24 24"><path d="M5 10a8 8 0 1 1 2.3 6.5"/><polyline points="5 4.5 5 10 10.5 10"/></svg></button>
+        <span class="sp-ed-sep"></span>
+        <button class="sp-tool ghost" id="tCopy" title="Copy to clipboard"><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M5 15.5V6a2 2 0 0 1 2-2h9.5"/></svg>Copy</button>
+        <button class="sp-tool primary" id="tSave" title="Keep in the history"><svg viewBox="0 0 24 24"><path d="M5 4.5h11l3.5 3.5v11a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19V6A1.5 1.5 0 0 1 5 4.5z"/><path d="M8 4.5V9h7V4.5"/><rect x="7.5" y="13" width="9" height="5.5"/></svg>Save</button>
+        <button class="sp-tool danger" id="tDiscard">Discard</button>
+      </div>
+      <div id="edView"><div id="edStack"><canvas id="edBase"></canvas><canvas id="edDraw"></canvas><div id="cropBox"><span class="h nw"></span><span class="h n"></span><span class="h ne"></span><span class="h e"></span><span class="h se"></span><span class="h s"></span><span class="h sw"></span><span class="h w"></span></div></div></div>
+      <div id="edHint">Crop to cut exactly what you want &mdash; drag the box or its handles, then Apply crop. Pen, highlighter and eraser draw on the picture; Ctrl+Z undoes.</div>
+    </section>
+    <section id="galSec" class="sp-card">
+      <div class="sp-gal-head">
+        <h2>History</h2>
+        <span id="galCount"></span>
+        <div class="sp-spring2"></div>
+        <input id="galSearch" type="text" placeholder="Search screenshots" aria-label="Search screenshots">
+        <div class="sp-viewtoggle">
+          <button id="vmBlocks" class="on" title="Blocks view"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.4"/><rect x="13" y="4" width="7" height="7" rx="1.4"/><rect x="4" y="13" width="7" height="7" rx="1.4"/><rect x="13" y="13" width="7" height="7" rx="1.4"/></svg>Blocks</button>
+          <button id="vmRows" title="Rows view"><svg viewBox="0 0 24 24"><path d="M4 6.5h16M4 12h16M4 17.5h16"/></svg>Rows</button>
+        </div>
+      </div>
+      <div id="galList" class="blocks"><div class="sp-empty">Loading&hellip;</div></div>
+    </section>
+  </div>
+</div>
+<script type="module">
+${script}
+</script>
+</body>
+</html>`;
 }
 
 function appsPage() {
@@ -15095,13 +16061,34 @@ function pdfViewerPage() {
     body.dark .pv-thumb.cur .pv-thumb-cv { outline-color: #8ab4f8; }
     body.dark .pv-thumb-cv { background: #ffffff; }
     #pvScroll { flex: 1 1 auto; min-width: 0; overflow-y: auto; overscroll-behavior: contain; }
-    #pvPages { padding: 18px 0 28px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+    #pvPages { padding: 14px 0 22px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
     .pv-page {
       position: relative; flex-shrink: 0; background: #ffffff;
       box-shadow: 0 1px 4px rgba(0, 0, 0, .18), 0 0 1px rgba(0, 0, 0, .2);
       border-radius: 2px;
     }
     .pv-page canvas { display: block; }
+    /* The annotation canvas: pointer drawing must not fight the scroller,
+       so touch-action is none while the pen is up — a drag DRAWS instead of
+       scrolling the page away mid-stroke. user-select keeps a drag from
+       starting a selection flash over the paper. */
+    .pv-page canvas.pv-ann { position: absolute; inset: 0; z-index: 2; touch-action: none; -webkit-user-select: none; user-select: none; }
+    .pv-page canvas.pv-ann.draw { cursor: crosshair; }
+    .pv-page canvas.pv-ann.erase { cursor: cell; }
+    /* ---- annotation bar (the pen set) ---- */
+    #pvAnnBar { display: none; align-items: center; gap: 4px; height: 42px; flex-shrink: 0; padding: 0 8px; background: #f8f9fa; border-bottom: 1px solid #dadce0; }
+    #pvAnnBar.open { display: flex; }
+    body.dark #pvAnnBar { background: #1b1c1f; border-bottom-color: #3c4043; }
+    .pv-swatch { width: 20px; height: 20px; border-radius: 50%; border: 2px solid rgba(0, 0, 0, .15); cursor: pointer; padding: 0; flex-shrink: 0; transition: transform .1s ease; }
+    .pv-swatch.on { transform: scale(1.22); }
+    body.dark .pv-swatch { border-color: rgba(255, 255, 255, .25); }
+    .pv-sizebtn { width: 28px; height: 28px; border: none; border-radius: 14px; background: transparent; cursor: pointer; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: #444746; flex-shrink: 0; }
+    body.dark .pv-sizebtn { color: #9aa0a6; }
+    .pv-sizebtn i { display: block; border-radius: 50%; background: currentColor; }
+    .pv-sizebtn.on { background: rgba(11, 87, 208, .12); color: #0b57d0; }
+    body.dark .pv-sizebtn.on { background: rgba(138, 180, 248, .18); color: #8ab4f8; }
+    #annHint { font-size: 11.5px; color: #5f6368; margin: 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    body.dark #annHint { color: #9aa0a6; }
     .pv-loading {
       position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     }
@@ -15154,7 +16141,14 @@ function pdfViewerPage() {
     sun: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><line x1="12" y1="2.8" x2="12" y2="5.2"/><line x1="12" y1="18.8" x2="12" y2="21.2"/><line x1="2.8" y1="12" x2="5.2" y2="12"/><line x1="18.8" y1="12" x2="21.2" y2="12"/><line x1="5.4" y1="5.4" x2="7.1" y2="7.1"/><line x1="16.9" y1="16.9" x2="18.6" y2="18.6"/><line x1="5.4" y1="18.6" x2="7.1" y2="16.9"/><line x1="16.9" y1="7.1" x2="18.6" y2="5.4"/></svg>',
     moon: '<svg viewBox="0 0 24 24"><path d="M20 13.5A8.2 8.2 0 0 1 10.5 4a8.2 8.2 0 1 0 9.5 9.5z"/></svg>',
     dl: '<svg viewBox="0 0 24 24"><path d="M12 4v10"/><polyline points="7.5 10.5 12 15 16.5 10.5"/><path d="M4.5 16.5v2A1.5 1.5 0 0 0 6 20h12a1.5 1.5 0 0 0 1.5-1.5v-2"/></svg>',
-    warn: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="7.5" x2="12" y2="13"/><circle cx="12" cy="16.4" r="0.9" fill="currentColor" stroke="none"/></svg>'
+    warn: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="7.5" x2="12" y2="13"/><circle cx="12" cy="16.4" r="0.9" fill="currentColor" stroke="none"/></svg>',
+    pen: '<svg viewBox="0 0 24 24"><path d="M4.5 19.5l4-1L19 8a2.1 2.1 0 0 0-3-3L5.5 15.5l-1 4z"/><path d="M13.5 6.5l3 3"/></svg>',
+    hl: '<svg viewBox="0 0 24 24"><path d="M5 15.5l6-9.5 4.5 2.8-6 9.5"/><path d="M3.5 19.5h7"/><path d="M11 6l4.5 2.8"/></svg>',
+    eraser: '<svg viewBox="0 0 24 24"><path d="M8.5 19h10.5"/><path d="M4.5 15 12 7.5l4.5 4.5-7.5 7.5H6z"/></svg>',
+    pointer: '<svg viewBox="0 0 24 24"><path d="M6.5 4.5l11 7.5-5 1.2 2.4 5.6-2.6 1.1-2.4-5.7-4 3.3z"/></svg>',
+    undo: '<svg viewBox="0 0 24 24"><path d="M4 9h9.5a5 5 0 1 1 0 10H8"/><polyline points="7.5 4.5 4 9 7.5 13.5"/></svg>',
+    redo: '<svg viewBox="0 0 24 24"><path d="M20 9h-9.5a5 5 0 1 0 0 10H16"/><polyline points="16.5 4.5 20 9 16.5 13.5"/></svg>',
+    clear: '<svg viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M9.5 7V5h5v2"/><path d="M6.5 7l1 12h9l1-12"/></svg>'
   };
   const script = `
     var API = window.internalAPI;
@@ -15168,6 +16162,8 @@ function pdfViewerPage() {
     var rotation = 0;
     var ACTUAL = 96 / 72;  // "Actual size": 96 CSS dpi over PDF's 72
     var renderCount = 0;
+    var relayoutReQueued = false;
+    var relayoutRetries = 0;
     var curPage = 1;
     var scrollBox = document.getElementById('pvScroll');
     var pagesBox = document.getElementById('pvPages');
@@ -15231,8 +16227,24 @@ function pdfViewerPage() {
     }
 
     // ---- geometry ----
-    function fitWidth() { return Math.max(120, scrollBox.clientWidth - 28); }
-    function fitPage() { return { w: Math.max(120, scrollBox.clientWidth - 28), h: Math.max(160, scrollBox.clientHeight - 30) }; }
+    // The REAL width a page may span: the scroll box's client area (its own
+    // vertical scrollbar is already excluded from clientWidth) minus the page
+    // list's horizontal padding, measured live. The old fixed "clientWidth -
+    // 28" subtracted a blind constant nothing had padded for — the page list
+    // has NO horizontal padding — so every document showed an empty strip
+    // down each side that belonged to nobody. Now the paper fills the window
+    // in Automatic and Page fit alike, and the one guarded re-layout below
+    // settles the exact fill once the pages' own scrollbar is real.
+    function availWidth() {
+      var pad = 0;
+      try {
+        var cs = getComputedStyle(pagesBox);
+        pad = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+      } catch (e) { pad = 0; }
+      return Math.max(120, scrollBox.clientWidth - pad - 2);
+    }
+    function fitWidth() { return availWidth(); }
+    function fitPage() { return { w: availWidth(), h: Math.max(160, scrollBox.clientHeight - 30) }; }
     function scaleOf(base) {
       if (scaleMode === 'auto') return fitWidth() / base.w;
       if (scaleMode === 'fit') { var box = fitPage(); return Math.min(box.w / base.w, box.h / base.h); }
@@ -15293,7 +16305,11 @@ function pdfViewerPage() {
         bases[pageNo - 1] = base;
       }
       var scale = scaleOf(base);
-      var viewport = page.getViewport({ scale: scale, rotation: rotation });
+      // The user's rotation ADDS to the page's own /Rotate: getViewport's
+      // rotation parameter REPLACES the built-in value, so passing the user
+      // rotation alone silently un-rotated pages carrying a built-in /Rotate.
+      var totalRot = ((page.rotate || 0) + rotation) % 360;
+      var viewport = page.getViewport({ scale: scale, rotation: totalRot });
       var dpr = Math.min(3, window.devicePixelRatio || 1);
       var canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
@@ -15306,10 +16322,308 @@ function pdfViewerPage() {
       await wrap._rendering.promise;
       if (wrap._k !== k) return; // a newer zoom landed mid-render
       while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
+      wrap._annCv = null; // the annotation layer rebuilds with the new viewport below
       wrap.appendChild(canvas);
       wrap.style.width = Math.floor(viewport.width) + 'px';
       wrap.style.height = Math.floor(viewport.height) + 'px';
+      ensureAnnLayer(wrap, viewport);
+      redrawAnn(wrap);
+      // Settle pass, 'auto' ONLY and bounded. The old guard ran for 'auto'
+      // AND 'fit' with no retry limit: in page fit the page is legitimately
+      // NARROWER than the container (that is what fit means — the height
+      // governs), so the width mismatch was always > 2px and the reader
+      // re-laid out every 60 ms forever. Every symptom the pen set had —
+      // the page flashing, the drawing cursor flickering back to the
+      // arrow, strokes vanishing mid-line — came from that loop tearing
+      // each page's canvases down and rebuilding them under the pointer.
+      // In 'auto' a mismatch can only come from the scrollbar appearing or
+      // a base self-healing mid-render; two retries settle those, and the
+      // counter resets on every user-driven relayout (zoom, rotate, rail).
+      if (scaleMode === 'auto' && !relayoutReQueued && relayoutRetries < 2 && !annActive) {
+        var want = availWidth();
+        if (Math.abs(Math.floor(viewport.width) - want) > 2) {
+          relayoutReQueued = true;
+          relayoutRetries++;
+          setTimeout(function () { relayoutReQueued = false; relayout(true); }, 120);
+        }
+      }
     }
+
+    // ---- annotations (the pen set) ----
+    // Strokes live in PDF USER SPACE (the points PDF.js's convertToPdfPoint
+    // produces), so they ride any zoom or rotation exactly like the printed
+    // ink does, and they persist per document through pdf:annLoad / pdf:annSave
+    // into pdf-annotations.json in the profile. Tools: pen, highlighter
+    // (translucent, multiply blend), stroke eraser, undo/redo across the
+    // whole document, clear page.
+    var annStore = {};
+    var annHistory = [];
+    var annRedo = [];
+    var annTool = 'pointer';
+    var annColor = '#d93025';
+    var annSize = 4;
+    var annOn = false;
+    var annSaveTimer = null;
+    function annScheduleSave() {
+      if (annSaveTimer) clearTimeout(annSaveTimer);
+      annSaveTimer = setTimeout(function () {
+        annSaveTimer = null;
+        if (API && API.pdfAnnSave && src) API.pdfAnnSave(src, annStore).catch(function () {});
+      }, 700);
+    }
+    if (API && API.pdfAnnLoad && src) {
+      API.pdfAnnLoad(src).then(function (r) {
+        if (r && r.ok && r.pages && typeof r.pages === 'object') {
+          annStore = r.pages;
+          redrawAllAnn();
+        }
+      }).catch(function () {});
+    }
+    function ensureAnnLayer(wrap, vp) {
+      var dpr = Math.min(3, window.devicePixelRatio || 1);
+      var cv = wrap._annCv;
+      if (!cv) {
+        cv = document.createElement('canvas');
+        cv.className = 'pv-ann';
+        wrap.appendChild(cv);
+        wrap._annCv = cv;
+      }
+      cv.width = Math.max(1, Math.floor(vp.width * dpr));
+      cv.height = Math.max(1, Math.floor(vp.height * dpr));
+      cv.style.width = Math.floor(vp.width) + 'px';
+      cv.style.height = Math.floor(vp.height) + 'px';
+      cv.classList.toggle('draw', annTool === 'pen' || annTool === 'hl');
+      cv.classList.toggle('erase', annTool === 'eraser');
+      cv.style.pointerEvents = annOn && annTool !== 'pointer' ? 'auto' : 'none';
+      wrap._vp = vp;
+      return cv;
+    }
+    function redrawAnn(wrap) {
+      var cv = wrap && wrap._annCv;
+      if (!cv) return;
+      var vp = wrap._vp;
+      if (!vp) return;
+      var ctx = cv.getContext('2d');
+      var dpr = Math.min(3, window.devicePixelRatio || 1);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, cv.width / dpr, cv.height / dpr);
+      var pageNo = String(Number(wrap.getAttribute('data-page')));
+      var list = annStore[pageNo];
+      if (!list || !list.length) return;
+      // Two passes: highlighter ink first, pen ink on top. A translucent
+      // highlighter swipe crossing a pen line must sit UNDER it — a single
+      // pass painted whichever stroke came first, so a highlighter drawn
+      // after a pen stroke smeared over the crisp line.
+      for (var pass = 0; pass < 2; pass++) {
+        for (var s = 0; s < list.length; s++) {
+          var st = list[s];
+          if (!st || !st.pts || st.pts.length < 2) continue;
+          var isHl = st.t === 'hl';
+          if ((pass === 0) !== isHl) continue;
+          ctx.save();
+          ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+          ctx.strokeStyle = st.c;
+          ctx.globalAlpha = isHl ? 0.32 : 1;
+          ctx.globalCompositeOperation = isHl ? 'multiply' : 'source-over';
+          ctx.lineWidth = Math.max(0.5, st.w * vp.scale);
+          ctx.beginPath();
+          var p0 = vp.convertToViewportPoint(st.pts[0][0], st.pts[0][1]);
+          ctx.moveTo(p0[0], p0[1]);
+          for (var q = 1; q < st.pts.length; q++) {
+            var pq = vp.convertToViewportPoint(st.pts[q][0], st.pts[q][1]);
+            ctx.lineTo(pq[0], pq[1]);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+    function redrawAllAnn() {
+      for (var i = 0; i < wraps.length; i++) redrawAnn(wraps[i]);
+    }
+    function annApply(e, undo) {
+      var key = String(e.page);
+      var list = annStore[key] || (annStore[key] = []);
+      if (e.type === 'add') {
+        if (undo) { var i = list.indexOf(e.stroke); if (i !== -1) list.splice(i, 1); }
+        else list.push(e.stroke);
+      } else if (e.type === 'erase') {
+        if (undo) list.push(e.stroke);
+        else { var j = list.indexOf(e.stroke); if (j !== -1) list.splice(j, 1); }
+      } else if (e.type === 'clear') {
+        if (undo) { for (var s2 = 0; s2 < e.strokes.length; s2++) list.push(e.strokes[s2]); }
+        else annStore[key] = [];
+      }
+    }
+    function annPush(e) {
+      annHistory.push(e);
+      if (annHistory.length > 250) annHistory.shift();
+      annRedo = [];
+    }
+    function annUndo() {
+      var e = annHistory.pop();
+      if (!e) return;
+      annApply(e, true);
+      annRedo.push(e);
+      redrawAllAnn();
+      annScheduleSave();
+    }
+    function annRedoFn() {
+      var e = annRedo.pop();
+      if (!e) return;
+      annApply(e, false);
+      annHistory.push(e);
+      redrawAllAnn();
+      annScheduleSave();
+    }
+    function annClearPage() {
+      var key = String(curPage);
+      var list = annStore[key];
+      if (!list || !list.length) return;
+      annPush({ type: 'clear', page: curPage, strokes: list.slice() });
+      annStore[key] = [];
+      redrawAllAnn();
+      annScheduleSave();
+    }
+    function annPtIn(e, wrap) {
+      var r = wrap.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    }
+    function annEraseAt(wrap, x, y) {
+      var vp = wrap._vp;
+      var key = String(Number(wrap.getAttribute('data-page')));
+      var list = annStore[key];
+      if (!list || !list.length) return;
+      for (var s = 0; s < list.length; s++) {
+        var st = list[s];
+        if (!st || !st.pts) continue;
+        var pad = 10 + (st.w * vp.scale) * 0.5;
+        for (var p = 0; p < st.pts.length; p++) {
+          var v = vp.convertToViewportPoint(st.pts[p][0], st.pts[p][1]);
+          var dx = v[0] - x, dy = v[1] - y;
+          if (dx * dx + dy * dy <= pad * pad) {
+            list.splice(s, 1);
+            annPush({ type: 'erase', page: Number(key), stroke: st });
+            redrawAnn(wrap);
+            annScheduleSave();
+            return;
+          }
+        }
+      }
+    }
+    var annActive = null;
+    pagesBox.addEventListener('pointerdown', function (e) {
+      if (!annOn || annTool === 'pointer') return;
+      var wrap = e.target.closest('.pv-page');
+      if (!wrap) return;
+      // A page the render queue has not reached yet has no ink layer to
+      // draw on — asking for its render here turns "the pen does nothing"
+      // into "the page appears and takes ink", instead of a silent miss.
+      if (!wrap._vp) {
+        requestRender(Number(wrap.getAttribute('data-page')));
+        return;
+      }
+      if (e.target !== wrap._annCv) return;
+      e.preventDefault();
+      var pt = annPtIn(e, wrap);
+      try { wrap._annCv.setPointerCapture(e.pointerId); } catch (err) { /* fine without */ }
+      if (annTool === 'eraser') {
+        annActive = { wrap: wrap, erase: true };
+        annEraseAt(wrap, pt.x, pt.y);
+        return;
+      }
+      var pdf = wrap._vp.convertToPdfPoint(pt.x, pt.y);
+      var stroke = { t: annTool === 'hl' ? 'hl' : 'pen', c: annColor, w: annTool === 'hl' ? Math.max(10, annSize * 3.5) : annSize, pts: [[pdf.x, pdf.y]] };
+      var key = String(Number(wrap.getAttribute('data-page')));
+      (annStore[key] || (annStore[key] = [])).push(stroke);
+      annActive = { wrap: wrap, stroke: stroke };
+      redrawAnn(wrap);
+    });
+    window.addEventListener('pointermove', function (e) {
+      if (!annActive) return;
+      var wrap = annActive.wrap;
+      if (!wrap || !wrap._vp) { annActive = null; return; }
+      var pt = annPtIn(e, wrap);
+      if (annActive.erase) { annEraseAt(wrap, pt.x, pt.y); return; }
+      var pdf = wrap._vp.convertToPdfPoint(pt.x, pt.y);
+      var pts = annActive.stroke.pts;
+      var last = pts[pts.length - 1];
+      if (Math.abs(last[0] - pdf.x) + Math.abs(last[1] - pdf.y) < 0.3) return;
+      pts.push([pdf.x, pdf.y]);
+      redrawAnn(wrap);
+    });
+    window.addEventListener('pointerup', function () {
+      if (!annActive) return;
+      var wrap = annActive.wrap;
+      var stroke = annActive.stroke;
+      annActive = null;
+      if (!stroke) return; // an eraser drag: every removal already recorded
+      if (stroke.pts.length < 2) {
+        var l = stroke.pts[0];
+        stroke.pts.push([l[0] + 0.4, l[1] + 0.4]); // a click still draws a dot
+      }
+      annPush({ type: 'add', page: Number(wrap.getAttribute('data-page')), stroke: stroke });
+      annScheduleSave();
+    });
+    function annSyncBar() {
+      document.getElementById('annPt').classList.toggle('on', annTool === 'pointer');
+      document.getElementById('annPen').classList.toggle('on', annTool === 'pen');
+      document.getElementById('annHl').classList.toggle('on', annTool === 'hl');
+      document.getElementById('annEr').classList.toggle('on', annTool === 'eraser');
+      var sw = document.querySelectorAll('#pvAnnBar .pv-swatch');
+      for (var i = 0; i < sw.length; i++) sw[i].classList.toggle('on', sw[i].getAttribute('data-c') === annColor);
+      var sz = document.querySelectorAll('#pvAnnBar .pv-sizebtn');
+      for (var j = 0; j < sz.length; j++) sz[j].classList.toggle('on', Number(sz[j].getAttribute('data-s')) === annSize);
+    }
+    function annRefreshLayers() {
+      for (var i = 0; i < wraps.length; i++) {
+        var cv = wraps[i]._annCv;
+        if (!cv) continue;
+        cv.classList.toggle('draw', annTool === 'pen' || annTool === 'hl');
+        cv.classList.toggle('erase', annTool === 'eraser');
+        cv.style.pointerEvents = annOn && annTool !== 'pointer' ? 'auto' : 'none';
+      }
+    }
+    document.getElementById('pvAnn').addEventListener('click', function () {
+      annOn = !annOn;
+      this.classList.toggle('on', annOn);
+      document.getElementById('pvAnnBar').classList.toggle('open', annOn);
+      if (annOn && annTool === 'pointer') annTool = 'pen';
+      if (!annOn) { annTool = 'pointer'; annActive = null; }
+      annSyncBar();
+      annRefreshLayers();
+    });
+    document.getElementById('annPt').addEventListener('click', function () { annTool = 'pointer'; annSyncBar(); annRefreshLayers(); });
+    document.getElementById('annPen').addEventListener('click', function () { annTool = 'pen'; annSyncBar(); annRefreshLayers(); });
+    document.getElementById('annHl').addEventListener('click', function () { annTool = 'hl'; annSyncBar(); annRefreshLayers(); });
+    document.getElementById('annEr').addEventListener('click', function () { annTool = 'eraser'; annSyncBar(); annRefreshLayers(); });
+    var annSwatches = document.querySelectorAll('#pvAnnBar .pv-swatch');
+    for (var asn = 0; asn < annSwatches.length; asn++) {
+      annSwatches[asn].addEventListener('click', function () {
+        annColor = this.getAttribute('data-c');
+        if (annTool === 'pointer') annTool = 'pen';
+        annSyncBar();
+        annRefreshLayers();
+      });
+    }
+    var annSizes = document.querySelectorAll('#pvAnnBar .pv-sizebtn');
+    for (var asz = 0; asz < annSizes.length; asz++) {
+      annSizes[asz].addEventListener('click', function () {
+        annSize = Number(this.getAttribute('data-s'));
+        if (annTool === 'pointer') annTool = 'pen';
+        annSyncBar();
+        annRefreshLayers();
+      });
+    }
+    document.getElementById('annUndo').addEventListener('click', annUndo);
+    document.getElementById('annRedo').addEventListener('click', annRedoFn);
+    document.getElementById('annClear').addEventListener('click', annClearPage);
+    document.addEventListener('keydown', function (e) {
+      if (!annOn) return;
+      var ctrl = e.ctrlKey || e.metaKey;
+      if (ctrl && !e.shiftKey && e.key.toLowerCase() === 'z') { e.preventDefault(); annUndo(); }
+      else if (ctrl && ((e.shiftKey && e.key.toLowerCase() === 'z') || e.key.toLowerCase() === 'y')) { e.preventDefault(); annRedoFn(); }
+    });
 
     // ---- lazy visibility ----
     var io = new IntersectionObserver(function (entries) {
@@ -15390,7 +16704,13 @@ function pdfViewerPage() {
     }, { passive: true });
 
     // ---- zoom ----
-    function relayout() {
+    // fromSettle: the bounded settle pass re-runs layout by itself — those
+    // re-runs must NOT reset the retry budget, or the budget could never
+    // stop anything. Every user-driven call (zoom, rotate, rail, resize)
+    // arrives with no argument and resets the counter.
+    function relayout(fromSettle) {
+      if (!fromSettle) relayoutRetries = 0;
+      lastSettleW = scrollBox.clientWidth;
       renderCount++;
       for (var i = 0; i < wraps.length; i++) {
         var base = baseAt(i + 1);
@@ -15399,6 +16719,7 @@ function pdfViewerPage() {
         wrap.style.width = Math.floor(size.w) + 'px';
         wrap.style.height = Math.floor(size.h) + 'px';
         wrap._k = 0;
+        wrap._annCv = null;
         while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
         var ph = document.createElement('div');
         ph.className = 'pv-loading';
@@ -15437,11 +16758,31 @@ function pdfViewerPage() {
       relayout();
     });
     var rzTimer = null;
-    window.addEventListener('resize', function () {
+    // The container can change WITHOUT the window resizing: the thumbnail
+    // rail's animated width, the annotation bar opening, a split-screen drag,
+    // the scrollbar the pages create. A ResizeObserver on the scroll box
+    // re-settles on every one of those; a width gate plus a rate limiter keep
+    // the observer itself from becoming the flap (a relayout that toggles the
+    // scrollbar re-triggers the observer, so it is capped at three relayouts
+    // per two seconds and refuses no-change events outright).
+    var lastSettleW = -1;
+    var roTimes = [];
+    function scheduleSettle() {
       if (scaleMode !== 'auto' && scaleMode !== 'fit') return;
+      if (annActive) return; // a stroke is mid-draw — never tear its ink layer out from under it
+      var w = scrollBox.clientWidth;
+      if (w === lastSettleW) return;
+      var now = Date.now();
+      roTimes = roTimes.filter(function (t) { return now - t < 2000; });
+      if (roTimes.length >= 3) return;
+      roTimes.push(now);
       if (rzTimer) clearTimeout(rzTimer);
-      rzTimer = setTimeout(relayout, 180);
-    });
+      rzTimer = setTimeout(function () { rzTimer = null; relayout(); }, 160);
+    }
+    if (typeof ResizeObserver === 'function') {
+      try { new ResizeObserver(scheduleSettle).observe(scrollBox); } catch (e) { /* older runtimes */ }
+    }
+    window.addEventListener('resize', scheduleSettle);
 
     // ---- thumbnails rail ----
     document.getElementById('pvRail').addEventListener('click', function () {
@@ -15684,11 +17025,37 @@ function pdfViewerPage() {
     <span id="pvZoomPct"></span>
     <div class="pv-sep"></div>
     <button class="pv-btn" id="pvRot" title="Rotate clockwise" aria-label="Rotate clockwise">${I.rot}</button>
+    <button class="pv-btn" id="pvAnn" title="Annotate — pen, highlighter, eraser" aria-label="Annotate">${I.pen}</button>
     <button class="pv-btn" id="pvTheme" title="Switch to dark" aria-label="Switch viewer theme">
       <span id="pvThemeSun" style="display:block">${I.sun}</span>
       <span id="pvThemeMoon" style="display:none">${I.moon}</span>
     </button>
     <button class="pv-btn" id="pvDl" title="Download" aria-label="Download">${I.dl}</button>
+  </div>
+  <div id="pvAnnBar">
+    <button class="pv-btn" id="annPt" title="Select / scroll">${I.pointer}</button>
+    <button class="pv-btn" id="annPen" title="Pen">${I.pen}</button>
+    <button class="pv-btn" id="annHl" title="Highlighter">${I.hl}</button>
+    <button class="pv-btn" id="annEr" title="Eraser">${I.eraser}</button>
+    <div class="pv-sep"></div>
+    <button class="pv-swatch on" data-c="#d93025" style="background:#d93025" title="Red"></button>
+    <button class="pv-swatch" data-c="#e8710a" style="background:#e8710a" title="Orange"></button>
+    <button class="pv-swatch" data-c="#f9ab00" style="background:#f9ab00" title="Yellow"></button>
+    <button class="pv-swatch" data-c="#188038" style="background:#188038" title="Green"></button>
+    <button class="pv-swatch" data-c="#1a73e8" style="background:#1a73e8" title="Blue"></button>
+    <button class="pv-swatch" data-c="#9334e6" style="background:#9334e6" title="Purple"></button>
+    <button class="pv-swatch" data-c="#202124" style="background:#202124" title="Black"></button>
+    <button class="pv-swatch" data-c="#ffffff" style="background:#ffffff" title="White"></button>
+    <div class="pv-sep"></div>
+    <button class="pv-sizebtn" data-s="2" title="Thin"><i style="width:4px;height:4px"></i></button>
+    <button class="pv-sizebtn on" data-s="4" title="Medium"><i style="width:7px;height:7px"></i></button>
+    <button class="pv-sizebtn" data-s="9" title="Thick"><i style="width:11px;height:11px"></i></button>
+    <div class="pv-sep"></div>
+    <button class="pv-btn" id="annUndo" title="Undo (Ctrl+Z)">${I.undo}</button>
+    <button class="pv-btn" id="annRedo" title="Redo (Ctrl+Shift+Z)">${I.redo}</button>
+    <button class="pv-btn" id="annClear" title="Clear this page">${I.clear}</button>
+    <div class="pv-spring"></div>
+    <span id="annHint">The ink rides zoom and rotation with the page. Ctrl+Z undoes.</span>
   </div>
   <div id="pvMain" style="position:relative">
     <aside id="pvThumbs" class="hide" aria-label="Page thumbnails"></aside>
@@ -16476,4 +17843,4 @@ function splitDividerPage(theme) {
 </html>`;
 }
 
-module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, adblockPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, pdfViewerPage, appsPage, performancePage, notesPage, calendarPage, weatherPage, timePage, tasksPage, lockPage, currencyPage, translatePage, savedPagesPage, splitDividerPage, errorPage, APPS };
+module.exports = { newTabPage, bookmarksPage, historyPage, settingsPage, downloadsPage, adblockPage, passwordsPage, clipboardPage, aboutPage, viewSourcePage, pdfViewerPage, appsPage, performancePage, notesPage, calendarPage, weatherPage, timePage, tasksPage, lockPage, currencyPage, translatePage, savedPagesPage, screenshotPage, splitDividerPage, errorPage, APPS };

@@ -650,7 +650,7 @@
   #siteInfoStatus {
     display: flex; align-items: center; gap: 8px;
     font-size: 12.5px; font-weight: 500; color: var(--text);
-    padding: 11px 2px 13px; margin-top: 10px;
+    padding: 11px 2px 0; margin-top: 10px;
     border-top: 1px solid var(--border);
   }
   #siteInfoStatus.bad { color: var(--danger); }
@@ -660,13 +660,51 @@
   }
   #siteInfoStatus.bad::before { background: var(--danger); }
   #siteInfoStatus.si-status-plain::before { background: var(--text-dim); }
+  /* The small caption the mainstream bubble keeps under the connection
+     line — what the status actually means in one quiet sentence. */
+  .si-status-sub {
+    font-size: 11px; color: var(--text-dim); line-height: 1.5;
+    padding: 2px 2px 12px; margin: 0;
+  }
   #siteInfoBody { padding: 2px 8px 6px; max-height: 380px; overflow-y: auto; }
-  /* the Downloads section's folder row: path chip + picker button */
-  .si-dlrow { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
-  .si-dlpath {
-    flex: 1; min-width: 0; font-size: 11px; color: var(--text-dim);
-    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    background: var(--hover); border: 1px solid var(--border); border-radius: 7px; padding: 4px 9px;
+  /* ---- permissions as a chip grid (the mainstream bubble's shape) ---- */
+  /* One compact chip per permission kind: icon + name on the first line,
+     the current setting on the second. A site rule is marked with a small
+     dot on the chip. Clicking a chip expands ONE dropdown row beneath the
+     grid for that kind — the bubble stays a compact summary until the user
+     actually wants to change something. */
+  .si-chips { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 2px 2px 4px; }
+  .si-chip {
+    border: 1px solid var(--border); background: var(--bg); border-radius: 10px;
+    padding: 8px 10px; cursor: pointer; text-align: left; min-width: 0;
+    display: flex; align-items: center; gap: 9px;
+    transition: background-color .12s ease, border-color .12s ease;
+  }
+  .si-chip:hover { background: var(--hover); }
+  .si-chip.open { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--bg)); }
+  .si-chip-ic {
+    width: 26px; height: 26px; border-radius: 50%; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: var(--hover); color: var(--text-dim);
+  }
+  .si-chip-ic svg { width: 13px; height: 13px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .si-chip-ic.si-allowed { background: color-mix(in srgb, #188038 14%, transparent); color: #188038; }
+  .si-chip-ic.si-blocked { background: color-mix(in srgb, var(--danger) 13%, transparent); color: var(--danger); }
+  .si-chip-tx { min-width: 0; flex: 1; }
+  .si-chip-name { display: block; font-size: 11.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .si-chip-val { display: block; font-size: 10.5px; color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+  .si-chip-val.si-allowed { color: #188038; }
+  .si-chip-val.si-blocked { color: var(--danger); }
+  /* the single expanded dropdown row beneath the chip grid */
+  .si-permrow {
+    display: flex; align-items: center; gap: 10px; padding: 7px 6px 8px;
+    border-top: 1px solid var(--border); margin-top: 4px;
+  }
+  .si-permrow .si-plabel { flex-shrink: 0; max-width: 40%; margin: 0; padding: 0 2px; }
+  .si-permrow select { flex: 1; }
+  .si-plabel {
+    display: block; font-size: 10.5px; color: var(--text-dim);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .si-seclabel {
     font-size: 10.5px; color: var(--text-dim); text-transform: uppercase;
@@ -686,25 +724,15 @@
   }
   .si-clear:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
   .si-clear:disabled { color: var(--text-dim); cursor: default; background: transparent; }
-  /* Permissions: the mainstream bubble's stacked rows — one full-width
-     Ask/Allow/Block dropdown per kind, its label above it, so every
-     setting reads the same way top to bottom without any two-column
-     squeezing. */
-  .si-cell { min-width: 0; padding: 2px 2px; }
-  .si-plabel {
-    display: block; font-size: 10.5px; color: var(--text-dim); padding: 4px 2px 3px;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .si-plabel .si-tag { margin-left: 4px; }
-  .si-cell select, .si-selectrow select {
-    width: 100%; height: 32px; padding: 0 9px; font-size: 12.5px;
+  /* The one expanded permission dropdown row's shared select look. */
+  .si-permrow select {
+    height: 32px; padding: 0 9px; font-size: 12.5px;
     border: 1px solid var(--border); border-radius: 8px;
     background: var(--bg); color: var(--text); outline: none; cursor: pointer;
     transition: border-color .12s ease, background-color .12s ease;
   }
-  .si-cell select:hover, .si-selectrow select:hover { background: var(--hover); }
-  .si-cell select:focus, .si-selectrow select:focus { border-color: var(--accent); }
-  .si-selectrow { padding: 2px 2px 2px; }
+  .si-permrow select:hover { background: var(--hover); }
+  .si-permrow select:focus { border-color: var(--accent); }
   .si-hint { font-size: 11px; color: var(--text-dim); line-height: 1.5; padding: 5px 8px 6px; }
   .si-note { padding: 12px 10px 14px; font-size: 12.5px; color: var(--text-dim); line-height: 1.55; }
   .si-foot { display: flex; gap: 8px; padding: 11px 14px 14px; border-top: 1px solid var(--border); }
@@ -899,9 +927,11 @@
     <div class="menu-item" id="menuPasswords"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15.5" r="4.5"/><path d="M11.3 12.2 20 3.5"/><path d="m16.5 7 2.6 2.6"/></svg></span><span class="mi-label">Passwords</span></div>
     <div class="menu-item" id="menuApps"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.2"/></svg></span><span class="mi-label">Apps</span></div>
     <div class="menu-item" id="menuTranslate"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h7M7.5 5.5c0 4.4-1.7 7.8-4.8 10"/><path d="M5.5 10.2c1.3 2.3 3.4 4.1 5.9 5.3"/><path d="M12.5 20.5l4.2-10.5 4.2 10.5M13.9 16.8h5.6"/></svg></span><span class="mi-label">Translate</span></div>
+    <div class="menu-item" id="menuScreenshot"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.2-1.8a1 1 0 0 1 .83-.45h4.74a1 1 0 0 1 .83.45L16.4 6h1.6A2.5 2.5 0 0 1 20.5 8.5v8A2.5 2.5 0 0 1 18 19h-11.5A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.4"/></svg></span><span class="mi-label">Take screenshot</span></div>
     <div class="menu-divider"></div>
     <div class="menu-item" id="menuFind"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><line x1="20" y1="20" x2="15.3" y2="15.3"/></svg></span><span class="mi-label">Find in page</span><span class="mi-shortcut">Ctrl+F</span></div>
     <div class="menu-item" id="menuViewSource"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="8.5 8 4 12 8.5 16"/><polyline points="15.5 8 20 12 15.5 16"/></svg></span><span class="mi-label">View page source</span><span class="mi-shortcut">Ctrl+U</span></div>
+    <div class="menu-item" id="menuSaveOffline"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5A1.5 1.5 0 0 1 6 5h4.5l2 2.5H18A1.5 1.5 0 0 1 19.5 9v9A1.5 1.5 0 0 1 18 19.5H6A1.5 1.5 0 0 1 4.5 18z"/><path d="M12 9.5v5.5"/><path d="M9.8 12.8 12 15l2.2-2.2"/></svg></span><span class="mi-label">Save page for offline use</span></div>
     <div class="menu-divider"></div>
     <div class="menu-item" id="menuZoomOut"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7.5"/><line x1="7.5" y1="11" x2="14.5" y2="11"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg></span><span class="mi-label">Zoom out</span><span class="mi-shortcut">Ctrl+-</span></div>
     <div class="menu-item" id="menuZoomReset"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="2.2"/><circle cx="12" cy="12" r="8.5"/></svg></span><span class="mi-label">Reset zoom</span><span class="mi-shortcut">Ctrl+0</span></div>
@@ -1068,16 +1098,19 @@
   </div>
 
   <!-- Site-info popup: opens from the page-info button in front of the URL
-       bar — the full page-info bubble the mainstream browsers open: the
-       page title with its address on top, then the connection status
-       (secure / not secure / internal page / local file), the site's cookie
-       + storage footprint with a one-click clear, and the current site's
-       effective permission settings (a site rule wins over the per-kind
-       default), all editable in place as one full-width dropdown per row.
+       bar — built the way the mainstream page-info bubble is: the page title
+       with its address on top, the connection status with its small caption
+       ("You're visiting this site via a secure connection"), the site's
+       cookie + storage footprint with a one-click clear, and the site's
+       permissions as a compact CHIP GRID — one icon chip per kind showing its
+       current setting; clicking a chip expands the single Ask/Allow/Block
+       dropdown for it (a site rule wins over the per-kind default). Nothing
+       else crowds the bubble: the website theme, pictures, downloads and
+       offline rules live in Settings → Site settings, which the footer jumps
+       to — the same place the mainstream bubble sends deeper controls.
        main.js validates and persists every change (permissions.json); Clear
        wipes the site's cookies + storage for THIS window's session, Reset
-       removes the site's exceptions so the defaults apply again, and Manage
-       jumps to Settings → Site settings. -->
+       removes the site's exceptions so the defaults apply again. -->
   <div id="siteInfoPop" class="floating-menu">
     <div class="si-head">
       <div class="si-secrow">
@@ -1088,11 +1121,12 @@
         </div>
       </div>
       <div id="siteInfoStatus">Connection is secure</div>
+      <div id="siteInfoStatusSub" class="si-status-sub"></div>
     </div>
     <div id="siteInfoBody"></div>
     <div class="si-foot" id="siteInfoFoot">
       <button id="siteInfoReset">Reset permissions</button>
-      <button id="siteInfoManage" class="si-primary">Manage in Settings</button>
+      <button id="siteInfoManage" class="si-primary">Site settings</button>
     </div>
   </div>
 
@@ -2940,6 +2974,7 @@
   document.getElementById('menuPasswords').addEventListener('click', function () { window.api.createTab('daybreak://passwords'); closeAllMenus(); });
   document.getElementById('menuApps').addEventListener('click', function () { window.api.createTab('daybreak://apps'); closeAllMenus(); });
   document.getElementById('menuTranslate').addEventListener('click', function () { window.api.createTab('daybreak://translate'); closeAllMenus(); });
+  document.getElementById('menuScreenshot').addEventListener('click', function () { window.api.takeScreenshot('visible'); closeAllMenus(); });
   document.getElementById('menuPerformance').addEventListener('click', function () { window.api.createTab('daybreak://performance'); closeAllMenus(); });
   document.getElementById('menuReopen').addEventListener('click', function () { window.api.reopenClosedTab(); closeAllMenus(); });
   // Lock Daybreak: cover the whole browser behind the lock password (the
@@ -2957,6 +2992,19 @@
   document.getElementById('menuAbout').addEventListener('click', function () { window.api.createTab('daybreak://about'); closeAllMenus(); });
   document.getElementById('menuFind').addEventListener('click', function () { openFindBar(); closeAllMenus(); });
   document.getElementById('menuViewSource').addEventListener('click', function () { if (state.activeId) window.api.viewSource(state.activeId); closeAllMenus(); });
+  // Save page for offline use (1.6.0): the entry the mainstream menu keeps
+  // next to its page actions — it runs on the CURRENT tab (main.js resolves
+  // the sender), and the Saved pages manager lists everything on disk.
+  document.getElementById('menuSaveOffline').addEventListener('click', function () {
+    closeAllMenus();
+    window.api.savePageOffline().then(function (res) {
+      if (res && res.ok) {
+        showToast((res.refreshed ? 'Saved copy refreshed' : 'Page saved for offline use') + ' — daybreak://saved opens the list');
+      } else {
+        showToast((res && res.error) || 'The page could not be saved.');
+      }
+    }).catch(function () { showToast('The page could not be saved.'); });
+  });
   document.getElementById('menuZoomIn').addEventListener('click', function () { if (state.activeId) window.api.zoomIn(state.activeId); closeAllMenus(); });
   document.getElementById('menuZoomOut').addEventListener('click', function () { if (state.activeId) window.api.zoomOut(state.activeId); closeAllMenus(); });
   document.getElementById('menuZoomReset').addEventListener('click', function () { if (state.activeId) window.api.zoomReset(state.activeId); closeAllMenus(); });
@@ -3599,6 +3647,22 @@
     dawn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="8.5"/><path d="M12 20.5a8.5 8.5 0 0 0 0-17"/></svg>',
     file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3.5H6.5a1 1 0 0 0-1 1v15a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V8z"/><polyline points="14 3.5 14 8 18.5 8"/></svg>'
   };
+  // Permission chip icons — the same glyph language the mainstream bubble's
+  // permission list uses. generic covers any kind that ever lands without a
+  // dedicated glyph.
+  var SI_PERM_ICONS = {
+    camera: '<svg viewBox="0 0 24 24"><path d="M4 7.5h3l1.5-2h7L17 7.5h3a1 1 0 0 1 1 1V18a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8.5a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.4"/></svg>',
+    microphone: '<svg viewBox="0 0 24 24"><rect x="9.2" y="3.5" width="5.6" height="10" rx="2.8"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0"/><line x1="12" y1="17.5" x2="12" y2="20.5"/></svg>',
+    geolocation: '<svg viewBox="0 0 24 24"><path d="M12 21s-6.5-6.2-6.5-10.5a6.5 6.5 0 0 1 13 0C18.5 14.8 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.4"/></svg>',
+    notifications: '<svg viewBox="0 0 24 24"><path d="M6.5 9a5.5 5.5 0 0 1 11 0c0 4 1.5 5.5 1.5 5.5H5S6.5 13 6.5 9z"/><path d="M10 17.5a2.2 2.2 0 0 0 4 0"/></svg>',
+    'clipboard-read': '<svg viewBox="0 0 24 24"><rect x="5" y="4.5" width="14" height="16" rx="1.5"/><rect x="9" y="2.5" width="6" height="4" rx="1"/></svg>',
+    midi: '<svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="11" rx="1.5"/><line x1="8" y1="7" x2="8" y2="14"/><line x1="12" y1="7" x2="12" y2="14"/><line x1="16" y1="7" x2="16" y2="14"/></svg>',
+    'background-sync': '<svg viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 0 1 13-5.2"/><polyline points="18 3 18 7 14 7"/><path d="M19.5 12a7.5 7.5 0 0 1-13 5.2"/><polyline points="6 21 6 17 10 17"/></svg>',
+    'display-capture': '<svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="12" rx="1.5"/><line x1="9" y1="20.5" x2="15" y2="20.5"/><line x1="12" y1="16.5" x2="12" y2="20.5"/></svg>',
+    openExternal: '<svg viewBox="0 0 24 24"><path d="M14 4.5h5.5V10"/><line x1="19.5" y1="4.5" x2="11" y2="13"/><path d="M19.5 13.5V19a.9.9 0 0 1-.9.9H5a.9.9 0 0 1-.9-.9V5.4A.9.9 0 0 1 5 4.5h5.5"/></svg>',
+    'window-management': '<svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="1.5"/><line x1="3.5" y1="9.5" x2="20.5" y2="9.5"/></svg>',
+    generic: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/></svg>'
+  };
   // Display host for the popup head: the site's hostname when there is one,
   // else a readable label for the page kinds without a host (internal pages
   // show as daybreak://name, local files as "Local file").
@@ -3638,6 +3702,7 @@
       statusEl.classList.add('si-status-plain');
       iconEl.className = 'si-secicon plain';
       iconEl.innerHTML = SI_ICONS.dawn;
+      document.getElementById('siteInfoStatusSub').textContent = 'This page is part of Daybreak itself — there is no connection to grade.';
       foot.classList.add('hidden');
       body.innerHTML = '<div class="si-note">This page is part of Daybreak itself. It is not a website, so there is no connection, cookie or permission information for it.</div>';
       return;
@@ -3652,6 +3717,7 @@
       statusEl.classList.add('si-status-plain');
       iconEl.className = 'si-secicon plain';
       iconEl.innerHTML = SI_ICONS.file;
+      document.getElementById('siteInfoStatusSub').textContent = 'This page is stored on your device — it never travels over a network.';
       if (st.savedPage) {
         foot.classList.add('hidden');
         body.innerHTML = '<div class="si-seclabel">Offline copy</div>' +
@@ -3681,25 +3747,33 @@
       body.innerHTML = '<div class="si-note">This page is stored on your device. It has no network connection, site data or permissions to manage.</div>';
       return;
     }
-    // Real web page: four compact sections — cookies/site data, the
-    // permission rows, the site's theme dropdown, and its pictures
-    // dropdown. Built the way the mainstream page-info bubble is: roomy
-    // rows, one full-width dropdown per setting, everything readable at a
-    // glance.
+    // Real web page — the mainstream bubble's shape: the connection status
+    // with its one-line caption, a single "Cookies and site data" row, and
+    // the site's permissions as a compact CHIP GRID. One chip per managed
+    // kind — its icon tints by the current setting, the setting name sits
+    // under it, and a remembered site rule shows as "· rule". Clicking a
+    // chip expands ONE dropdown row beneath the grid for that kind; the
+    // bubble stays a compact summary until the user actually wants to change
+    // something. Everything deeper — the site's website-theme and pictures
+    // rules, its download folder, the offline copy — lives in Settings →
+    // Site settings, where the footer button lands.
     foot.classList.remove('hidden');
     statusEl.classList.remove('si-status-plain');
+    var subEl = document.getElementById('siteInfoStatusSub');
     if (st.secure === false) {
       statusEl.textContent = 'Connection is not secure';
       statusEl.classList.add('bad');
       iconEl.className = 'si-secicon bad';
       iconEl.innerHTML = SI_ICONS.warn;
+      subEl.textContent = 'You\u2019re visiting this site over an unencrypted connection — anyone on the path could read what you send.';
     } else {
       statusEl.textContent = 'Connection is secure';
       statusEl.classList.remove('bad');
       iconEl.className = 'si-secicon';
       iconEl.innerHTML = SI_ICONS.lock;
+      subEl.textContent = 'You\u2019re visiting this site via a secure connection — what you send can\u2019t be read in transit.';
     }
-    // --- Section 1: cookies and site data ---
+    // --- Cookies and site data ---
     // The count the tab's own session reports, with the mainstream one-click
     // wipe. Zero cookies still shows (the row doubles as the storage clear
     // for cached storage on that origin).
@@ -3707,141 +3781,63 @@
       '<div class="si-row si-static"><span class="si-label" id="siteInfoCookieText">' +
       (st.cookieCount === 1 ? '1 cookie in use' : (st.cookieCount || 0) + ' cookies in use') +
       '</span><button class="si-clear" id="siteInfoClear' + (st.cookieCount ? '"' : '" disabled') + '>Clear</button></div>';
-    // --- Section 2: permissions, the mainstream stacked dropdown rows ---
-    // One full-width Ask/Allow/Block dropdown per managed kind, its label
-    // right above it. The effective setting of every kind is visible at
-    // once (a site exception wins over the per-kind default), and a site
-    // rule is marked right on its label.
+    // --- Permissions: the chip grid ---
     var eff = st.effective || {};
     Object.keys(eff).forEach(function (kind) {
       var s = eff[kind] || { value: 'ask', fromSite: false };
       if (s.fromSite) ruleCount++;
     });
-    rowsHtml += '<div class="si-seclabel">Permissions</div>';
+    rowsHtml += '<div class="si-seclabel">Permissions</div>' + '<div class="si-chips">';
     Object.keys(eff).forEach(function (kind) {
       var s = eff[kind] || { value: 'ask', fromSite: false };
-      rowsHtml += '<div class="si-cell">' +
-        '<label class="si-plabel" for="siPerm_' + escapeHtml(kind) + '">' + escapeHtml(SITE_PERM_LABELS[kind] || kind) +
-        (s.fromSite ? ' <span class="si-tag">site rule</span>' : '') + '</label>' +
-        '<select id="siPerm_' + escapeHtml(kind) + '" data-pkind="' + escapeHtml(kind) + '">' +
-        '<option value="ask"' + (s.value === 'ask' ? ' selected' : '') + '>Ask</option>' +
-        '<option value="allow"' + (s.value === 'allow' ? ' selected' : '') + '>Allow</option>' +
-        '<option value="block"' + (s.value === 'block' ? ' selected' : '') + '>Block</option>' +
-        '</select></div>';
+      var val = s.value;
+      var valLabel = val === 'allow' ? 'Allowed' : val === 'block' ? 'Blocked' : 'Ask (default)';
+      var tone = val === 'allow' ? ' si-allowed' : val === 'block' ? ' si-blocked' : '';
+      rowsHtml += '<button type="button" class="si-chip" data-chip="' + escapeHtml(kind) + '" title="' +
+        escapeHtml(SITE_PERM_LABELS[kind] || kind) + (s.fromSite ? ' — site rule' : ' — default') + '">' +
+        '<span class="si-chip-ic' + tone + '">' + (SI_PERM_ICONS[kind] || SI_PERM_ICONS.generic) + '</span>' +
+        '<span class="si-chip-tx">' +
+        '<span class="si-chip-name">' + escapeHtml(SITE_PERM_LABELS[kind] || kind) + '</span>' +
+        '<span class="si-chip-val' + tone + '">' + valLabel + (s.fromSite ? ' · rule' : '') + '</span>' +
+        '</span></button>';
     });
-    // --- Section 3: appearance — a dropdown forcing how THIS site renders:
-    // dark (its own dark styling when it has one, auto-darkening when it
-    // doesn't), light, or back to its own default. Per site, separate from
-    // the browser theme.
-    var themeMode = st.themeMode || 'default';
-    rowsHtml += '<div class="si-seclabel">Website theme</div>' +
-      '<div class="si-selectrow"><select id="siteInfoTheme" aria-label="Website theme">' +
-      '<option value="default"' + (themeMode === 'default' ? ' selected' : '') + '>Site default</option>' +
-      '<option value="dark"' + (themeMode === 'dark' ? ' selected' : '') + '>Dark</option>' +
-      '<option value="light"' + (themeMode === 'light' ? ' selected' : '') + '>Light</option>' +
-      '</select></div>';
-    // --- Section 4: pictures — the no-picture mode. "Blocked" cancels every
-    // image request the site's pages make: text and layout stay, photos,
-    // thumbnails and banner graphics never load. Handy for slow or metered
-    // connections, and for sites where the pictures are the noise.
-    var imageMode = st.imageMode || 'default';
-    rowsHtml += '<div class="si-seclabel">Pictures</div>' +
-      '<div class="si-selectrow"><select id="siteInfoImages" aria-label="Pictures on this site">' +
-      '<option value="default"' + (imageMode === 'default' ? ' selected' : '') + '>Allowed</option>' +
-      '<option value="block"' + (imageMode === 'block' ? ' selected' : '') + '>Blocked</option>' +
-      '</select></div>' +
-      '<div class="si-hint" id="siImagesHint">' +
-      (imageMode === 'block'
-        ? 'This site loads without images. New pages pick the setting up right away; the one you are on updates when you reload it.'
-        : '') +
-      '</div>';
-    // --- Section 5: downloads — this site's own download folder. A rule is
-    // per EXACT host and OFF by default: picking a folder turns it on, the
-    // toggle parks it without losing the folder, Remove clears it. The host
-    // is what matches — a rule for demo.sth.com never applies to sth.com or
-    // to any other subdomain.
-    var dlRule = st.dlRule || null;
-    var dlOn = !!(dlRule && dlRule.enabled !== false);
-    rowsHtml += '<div class="si-seclabel">Downloads</div>' +
-      '<div class="si-cell">' +
-      '<label class="si-plabel" for="siteInfoDlMode">Custom download folder</label>' +
-      '<select id="siteInfoDlMode" aria-label="Custom download folder for this site">' +
-      '<option value="off"' + (dlOn ? '' : ' selected') + '>Off &mdash; use the general folder</option>' +
-      '<option value="on"' + (dlOn ? ' selected' : '') + '>On &mdash; this site&rsquo;s own folder</option>' +
-      '</select></div>' +
-      '<div class="si-selectrow si-dlrow" id="siteInfoDlRow" style="' + (dlOn ? '' : 'display:none') + '">' +
-      '<span class="si-dlpath" id="siteInfoDlPath" title="' + escapeHtml(dlRule && dlRule.folder ? dlRule.folder : '') + '">' +
-      escapeHtml(dlRule && dlRule.folder ? dlRule.folder : 'No folder chosen yet') +
-      (dlRule && dlRule.folder && dlRule.exists === false ? ' &mdash; missing on disk' : '') +
-      '</span>' +
-      '<button class="si-clear" id="siteInfoDlChoose">' + (dlRule && dlRule.folder ? 'Change' : 'Choose folder') + '</button>' +
-      '</div>' +
-      '<div class="si-hint">Downloads from <strong>' + escapeHtml(st.host || 'this site') + '</strong> go to the folder above when the rule is on. Only this exact host matches &mdash; not its parent domain, not other subdomains.</div>';
-    // --- Section 6: offline (1.6.0) — save this page as one self-contained
-    // MHTML copy that opens with no internet. Re-saving the same URL
-    // refreshes the existing copy; the manager lists everything on disk.
-    rowsHtml += '<div class="si-seclabel">Offline</div>' +
-      '<div class="si-row si-static"><span class="si-label">Keep a full copy of this page on this device</span>' +
-      '<button class="si-clear" id="siteInfoSave">Save page</button></div>' +
-      '<div class="si-hint">The copy opens exactly as saved — text, pictures and layout — even with no internet. <a href="#" id="siteInfoSavedList" style="color:var(--accent);text-decoration:none">Saved pages</a></div>';
+    rowsHtml += '</div><div id="siPermSlot"></div>';
     body.innerHTML = rowsHtml;
     document.getElementById('siteInfoReset').disabled = !ruleCount;
-    body.querySelectorAll('select[data-pkind]').forEach(function (sel) {
-      sel.addEventListener('change', function () {
-        if (!siteInfoUrl) return;
-        window.api.setPermissionSiteRule(siteInfoUrl, sel.getAttribute('data-pkind'), sel.value)
-          .then(function () { refreshSiteInfoState(); })
-          .catch(function () { refreshSiteInfoState(); }); // re-render restores the real value
+    // Chip click → the one dropdown row for that kind (only one open at a
+    // time). The select writes straight through the same bridge the old
+    // stacked rows used; a re-read re-renders the chips.
+    var slot = document.getElementById('siPermSlot');
+    var openChip = null;
+    function closePermRow() {
+      slot.innerHTML = '';
+      if (openChip) { openChip.classList.remove('open'); openChip = null; }
+    }
+    body.querySelectorAll('.si-chip').forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        var kind = chip.getAttribute('data-chip');
+        if (openChip === chip) { closePermRow(); return; }
+        closePermRow();
+        openChip = chip;
+        chip.classList.add('open');
+        var s = (st.effective || {})[kind] || { value: 'ask' };
+        slot.innerHTML = '<div class="si-permrow">' +
+          '<label class="si-plabel" for="siPermSel_' + escapeHtml(kind) + '">' + escapeHtml(SITE_PERM_LABELS[kind] || kind) + '</label>' +
+          '<select id="siPermSel_' + escapeHtml(kind) + '" data-pkind="' + escapeHtml(kind) + '">' +
+          '<option value="ask"' + (s.value === 'ask' ? ' selected' : '') + '>Ask (default)</option>' +
+          '<option value="allow"' + (s.value === 'allow' ? ' selected' : '') + '>Allow</option>' +
+          '<option value="block"' + (s.value === 'block' ? ' selected' : '') + '>Block</option>' +
+          '</select></div>';
+        var sel = slot.querySelector('select');
+        sel.addEventListener('change', function () {
+          if (!siteInfoUrl) return;
+          window.api.setPermissionSiteRule(siteInfoUrl, sel.getAttribute('data-pkind'), sel.value)
+            .then(function () { refreshSiteInfoState(); })
+            .catch(function () { refreshSiteInfoState(); }); // re-render restores the real value
+        });
+        try { sel.focus(); } catch (e) { /* cosmetic */ }
       });
     });
-    var themeSel = document.getElementById('siteInfoTheme');
-    if (themeSel) {
-      themeSel.addEventListener('change', function () {
-        if (!siteInfoUrl) return;
-        window.api.setSiteTheme(siteInfoUrl, themeSel.value)
-          .then(function () { refreshSiteInfoState(); })
-          .catch(function () { refreshSiteInfoState(); }); // re-render restores the real value
-      });
-    }
-    var imagesSel = document.getElementById('siteInfoImages');
-    if (imagesSel) {
-      imagesSel.addEventListener('change', function () {
-        if (!siteInfoUrl) return;
-        window.api.setSiteImages(siteInfoUrl, imagesSel.value)
-          .then(function () { refreshSiteInfoState(); })
-          .catch(function () { refreshSiteInfoState(); }); // re-render restores the real value
-      });
-    }
-    // The Downloads section: the select is the per-site rule's on/off, the
-    // button opens the main process's folder picker (which turns a fresh
-    // rule ON as a side effect). Every write re-reads the state so the row
-    // always reflects what main.js actually stored.
-    var dlModeSel = document.getElementById('siteInfoDlMode');
-    if (dlModeSel) {
-      dlModeSel.addEventListener('change', function () {
-        if (!siteInfoUrl) return;
-        var wantOn = dlModeSel.value === 'on';
-        var write = wantOn && !(siteInfoState && siteInfoState.dlRule && siteInfoState.dlRule.folder)
-          ? window.api.setSiteDownloadFolder(siteInfoUrl) // no folder yet: picking one turns the rule on
-          : window.api.setSiteDownloadFolderEnabled(siteInfoUrl, wantOn);
-        Promise.resolve(write).then(function (out) {
-          if (out && out.ok === false && out.error) showToast(out.error);
-          refreshSiteInfoState();
-        }).catch(function () { refreshSiteInfoState(); });
-      });
-    }
-    var dlChooseBtn = document.getElementById('siteInfoDlChoose');
-    if (dlChooseBtn) {
-      dlChooseBtn.addEventListener('click', function () {
-        if (!siteInfoUrl) return;
-        window.api.setSiteDownloadFolder(siteInfoUrl)
-          .then(function (out) {
-            if (out && out.ok === false && out.error) showToast(out.error);
-            refreshSiteInfoState();
-          })
-          .catch(function () { refreshSiteInfoState(); });
-      });
-    }
     var clearBtn = document.getElementById('siteInfoClear');
     if (clearBtn && siteInfoState) {
       clearBtn.addEventListener('click', function () {
@@ -3856,37 +3852,6 @@
             refreshSiteInfoState();
           }
         }).catch(function () { refreshSiteInfoState(); });
-      });
-    }
-    // The Offline section: Save runs on the CURRENT tab (main.js resolves
-    // the sender), the manager link opens the Saved pages page as a tab.
-    var saveBtn = document.getElementById('siteInfoSave');
-    if (saveBtn) {
-      saveBtn.addEventListener('click', function () {
-        saveBtn.disabled = true;
-        saveBtn.textContent = 'Saving…';
-        window.api.savePageOffline().then(function (res) {
-          if (res && res.ok) {
-            saveBtn.textContent = 'Saved';
-            showToast((res.refreshed ? 'Saved copy refreshed' : 'Page saved for offline use') + ' — “Saved pages” opens the list');
-          } else {
-            saveBtn.textContent = 'Save page';
-            saveBtn.disabled = false;
-            showToast((res && res.error) || 'The page could not be saved.');
-          }
-        }).catch(function () {
-          saveBtn.textContent = 'Save page';
-          saveBtn.disabled = false;
-          showToast('The page could not be saved.');
-        });
-      });
-    }
-    var savedListLink = document.getElementById('siteInfoSavedList');
-    if (savedListLink) {
-      savedListLink.addEventListener('click', function (e) {
-        e.preventDefault();
-        window.api.createTab('daybreak://saved');
-        closeAllMenus();
       });
     }
   }
@@ -3930,6 +3895,7 @@
     stEl.textContent = '';
     stEl.classList.remove('bad');
     stEl.classList.add('si-status-plain');
+    document.getElementById('siteInfoStatusSub').textContent = '';
     document.getElementById('siteInfoSecIcon').className = 'si-secicon plain';
     document.getElementById('siteInfoSecIcon').innerHTML = '';
     document.getElementById('siteInfoBody').innerHTML = '<div class="si-note">Loading&#8230;</div>';

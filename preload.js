@@ -8,6 +8,12 @@ contextBridge.exposeInMainWorld('api', {
   // opts: { pinned, background } — background opens the tab without
   // switching to it (bookmark middle-click / Ctrl+click).
   createTab: (url, opts) => ipcRenderer.invoke('tabs:create', url, opts),
+  // The Screenshot app: capture the page in front of you (the active tab)
+  // into the editor. The main process resolves the window from the sender.
+  // extra may carry a tabId (the app's page picker captures a specific,
+  // possibly background page) and hideWindow (drop the window for the shot).
+  takeScreenshot: (mode, extra) => ipcRenderer.invoke('shot:take', { mode: mode || 'visible', tabId: (extra && extra.tabId) || '', hideWindow: extra ? extra.hideWindow : undefined }),
+  listShotTabs: () => ipcRenderer.invoke('shot:tabs'),
   createPrivateWindow: () => ipcRenderer.invoke('win:newPrivateWindow'),
   switchTab: (id) => ipcRenderer.invoke('tabs:switch', id),
   closeTab: (id) => ipcRenderer.invoke('tabs:close', id),

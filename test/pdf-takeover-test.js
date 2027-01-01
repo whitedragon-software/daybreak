@@ -342,6 +342,146 @@ try {
   }
 } catch (e) { fail++; console.log('FAIL engine payload check: ' + e.message); }
 
+// ---- the reader's geometry: the fit width is MEASURED, not guessed ----
+// The old fitWidth subtracted a blind 28px that nothing had padded for — the
+// page list has no horizontal padding — so every document showed an empty
+// strip down each side. The new availWidth measures the list's real padding
+// and the scroll box's client area; this replay pins the arithmetic.
+try {
+  const geoStart = pagesSrc.indexOf('function availWidth() {');
+  const geoEnd = pagesSrc.indexOf('function rotatedSize', geoStart);
+  if (geoStart === -1 || geoEnd === -1) throw new Error('geometry block not found');
+  const geoText = pagesSrc.slice(geoStart, geoEnd);
+  const geo = new Function('scrollBox', 'pagesBox', 'getComputedStyle', 'scaleMode', geoText + '\nreturn { availWidth, fitWidth, fitPage };');
+  const stubCs = (el) => ({ paddingLeft: el.padL + 'px', paddingRight: el.padR + 'px' });
+  const sb = { clientWidth: 1000 };
+  const pb0 = { padL: 0, padR: 0 };
+  const pbP = { padL: 10, padR: 14 };
+  const g0 = geo(sb, pb0, stubCs, 'auto');
+  const gP = geo(sb, pbP, stubCs, 'auto');
+  if (g0.fitWidth() === 998 && gP.fitWidth() === 974) { pass++; console.log('PASS availWidth = client area minus measured paddings (no blind 28px)'); }
+  else { fail++; console.log('FAIL availWidth math wrong: ' + g0.fitWidth() + '/' + gP.fitWidth()); }
+} catch (e) { fail++; console.log('FAIL geometry replay: ' + e.message); }
+
+// ---- the pen set: strokes ride zoom/rotation, undo is exact ----
+try {
+  const annStart = pagesSrc.indexOf('function annApply(e, undo) {');
+  const annEnd = pagesSrc.indexOf('function annPush(e) {', annStart);
+  if (annStart === -1 || annEnd === -1) throw new Error('annApply not found');
+  const make = new Function('annStore', 'return (function () {\n' + pagesSrc.slice(annStart, annEnd) + '\nreturn annApply;\n})()');
+  const store = {};
+  const apply = make(store);
+  const stroke = { t: 'pen', c: '#d93025', w: 4, pts: [[10, 10], [20, 20]] };
+  apply({ type: 'add', page: 1, stroke }, false);
+  if (store['1'] && store['1'].length === 1) { pass++; console.log('PASS annApply: add lands the stroke on its page'); } else { fail++; console.log('FAIL annApply add'); }
+  apply({ type: 'add', page: 1, stroke }, true);
+  if (!store['1'] || store['1'].length === 0) { pass++; console.log('PASS annApply: undo removes exactly the added stroke'); } else { fail++; console.log('FAIL annApply add-undo'); }
+  apply({ type: 'add', page: 1, stroke }, false);
+  apply({ type: 'erase', page: 1, stroke }, false);
+  if (!store['1'] || store['1'].length === 0) { pass++; console.log('PASS annApply: erase removes the hit stroke'); } else { fail++; console.log('FAIL annApply erase'); }
+  apply({ type: 'erase', page: 1, stroke }, true);
+  if (store['1'] && store['1'].length === 1) { pass++; console.log('PASS annApply: erase-undo restores the stroke'); } else { fail++; console.log('FAIL annApply erase-undo'); }
+  apply({ type: 'clear', page: 1, strokes: store['1'].slice() }, false);
+  if (!store['1'] || store['1'].length === 0) { pass++; console.log('PASS annApply: clear empties the page'); } else { fail++; console.log('FAIL annApply clear'); }
+  apply({ type: 'clear', page: 1, strokes: [{ t: 'pen', c: '#000', w: 4, pts: [[0, 0], [1, 1]] }] }, true);
+  if (store['1'] && store['1'].length === 1) { pass++; console.log('PASS annApply: clear-undo restores the page'); } else { fail++; console.log('FAIL annApply clear-undo'); }
+} catch (e) { fail++; console.log('FAIL pen replay: ' + e.message); }
+
+if (pagesSrc.includes('((page.rotate || 0) + rotation) % 360')) { pass++; console.log('PASS user rotation adds to a page built-in /Rotate'); }
+else { fail++; console.log('FAIL rotation no longer adds to the built-in /Rotate'); }
+if (pagesSrc.includes('function ensureAnnLayer(wrap, vp)') && pagesSrc.includes("cv.style.pointerEvents = annOn && annTool !== 'pointer' ? 'auto' : 'none'")) { pass++; console.log('PASS annotation overlay is pointer-transparent until a pen tool is active'); }
+else { fail++; console.log('FAIL annotation overlay gating missing'); }
+
+// ---- the settle pass: bounded, auto-only ----
+// The old guard re-laid out whenever the rendered width differed from the
+// container width, for 'auto' AND 'fit', with NO retry limit. In page fit the
+// page is legitimately narrower than the container (the height governs), so
+// the mismatch was always > 2px and relayout() re-ran every 60 ms FOREVER:
+// the page flashed, the annotation canvases were torn down and rebuilt under
+// the cursor (the pen cursor flickered to the arrow and strokes vanished
+// mid-line), and drawing did nothing. The fixed logic: 'auto' only, at most
+// two retries, reset on every user-driven relayout, plus a width-gated and
+// rate-limited ResizeObserver for container changes (rail animation, ann bar,
+// split drags) that never fires for a no-change width.
+if (pagesSrc.includes("if (scaleMode === 'auto' && !relayoutReQueued && relayoutRetries < 2 && !annActive) {")) { pass++; console.log('PASS settle pass is auto-only, bounded (relayoutRetries < 2) and never mid-stroke'); }
+else { fail++; console.log('FAIL settle pass is not bounded to auto with a retry budget'); }
+if (!pagesSrc.includes("(scaleMode === 'auto' || scaleMode === 'fit') && !relayoutReQueued")) { pass++; console.log('PASS the old unbounded auto||fit settle is gone (page fit no longer flaps)'); }
+else { fail++; console.log('FAIL the old unbounded settle condition is still present'); }
+if (pagesSrc.includes('function relayout(fromSettle)') && pagesSrc.includes('if (!fromSettle) relayoutRetries = 0;') && pagesSrc.includes('relayout(true); }')) { pass++; console.log('PASS settle re-runs keep the budget; user relayouts reset it'); }
+else { fail++; console.log('FAIL fromSettle budget wiring missing'); }
+if (pagesSrc.includes('var relayoutRetries = 0;')) { pass++; console.log('PASS settle retry budget is declared'); }
+else { fail++; console.log('FAIL relayoutRetries is not declared'); }
+if (pagesSrc.includes('new ResizeObserver(scheduleSettle).observe(scrollBox)') && pagesSrc.includes("window.addEventListener('resize', scheduleSettle);")) { pass++; console.log('PASS container changes settle through a ResizeObserver (rail, ann bar, split, window)'); }
+else { fail++; console.log('FAIL ResizeObserver settle missing'); }
+if (pagesSrc.includes('roTimes.length >= 3') && pagesSrc.includes('if (w === lastSettleW) return;')) { pass++; console.log('PASS settle observer is width-gated and rate-limited (cannot become the flap)'); }
+else { fail++; console.log('FAIL settle observer gates missing'); }
+if (pagesSrc.includes('touch-action: none') && pagesSrc.includes('.pv-ann.draw { cursor: crosshair; }')) { pass++; console.log('PASS ink layer keeps the drag from scrolling and shows the pen cursor'); }
+else { fail++; console.log('FAIL ink layer touch-action/cursor CSS missing'); }
+if (pagesSrc.includes('if (!wrap._vp) {\n        requestRender(Number(wrap.getAttribute(\'data-page\')));')) { pass++; console.log('PASS drawing on a not-yet-rendered page requests its render instead of silently missing'); }
+else { fail++; console.log('FAIL unrendered-page draw request missing'); }
+if (pagesSrc.includes('for (var pass = 0; pass < 2; pass++)')) { pass++; console.log('PASS highlighter paints under pen ink (two-pass redraw)'); }
+else { fail++; console.log('FAIL two-pass redraw missing'); }
+
+// ---- the settle arithmetic replayed to convergence ----
+// Real geometry functions out of pages.js, replayed across scrollbar states
+// exactly like the browser does between JS turns: relayout -> render ->
+// scrollbars appear/disappear -> settle check. Every case must converge.
+try {
+  const geoStart2 = pagesSrc.indexOf('function availWidth() {');
+  const geoEnd2 = pagesSrc.indexOf("// A page's base size", geoStart2);
+  if (geoStart2 === -1 || geoEnd2 === -1) throw new Error('geometry block not found');
+  const geoText2 = pagesSrc.slice(geoStart2, geoEnd2);
+  function simulate(scaleMode, vw, vh, base, numPages, SB, vscroll0) {
+    const sb = { clientWidth: 0, clientHeight: vh };
+    const pb = { padL: 0, padR: 0 };
+    const cs = () => ({ paddingLeft: '0', paddingRight: '0' });
+    const geo = new Function('scrollBox', 'pagesBox', 'getComputedStyle', 'scaleMode', 'ACTUAL',
+      geoText2 + '\nvar rotation = 0;\nreturn { availWidth, fitWidth, fitPage, scaleOf, rotatedSize };')(sb, pb, cs, scaleMode, 96 / 72);
+    let vscroll = vscroll0, hscroll = false, retries = 0, requeued = false, relayouts = 0;
+    const setState = () => { sb.clientWidth = vw - (vscroll ? SB : 0); sb.clientHeight = vh - (hscroll ? SB : 0); };
+    setState();
+    let pageW = 0;
+    for (let iter = 0; iter < 40; iter++) {
+      relayouts++;
+      const size = geo.rotatedSize(base, geo.scaleOf(base));
+      pageW = Math.floor(size.w);
+      const totalH = numPages * size.h + 36;
+      const vNow = totalH > vh;
+      const hNow = pageW > vw - (vNow ? SB : 0);
+      if (vNow !== vscroll || hNow !== hscroll) { vscroll = vNow; hscroll = hNow; setState(); }
+      if (scaleMode === 'auto' && !requeued && retries < 2) {
+        if (Math.abs(pageW - Math.floor(geo.fitWidth())) > 2) { requeued = true; retries++; continue; }
+      }
+      requeued = false;
+      if (Math.abs(pageW - (vw - (vscroll ? SB : 0) - 2)) <= 2 || scaleMode === 'fit') return { settled: true, relayouts, pageW, retries };
+    }
+    return { settled: false, relayouts, pageW, retries };
+  }
+  const P = { w: 612, h: 792 }, L = { w: 792, h: 612 };
+  const cases = [
+    ['auto portrait tall', 'auto', 1366, 724, P, 10, 17, false],
+    ['auto portrait short', 'auto', 1366, 724, P, 1, 17, false],
+    ['auto landscape tall', 'auto', 1366, 724, L, 24, 17, true],
+    ['auto overlay scrollbars', 'auto', 1200, 800, P, 3, 0, true],
+    ['fit portrait tall', 'fit', 1366, 724, P, 10, 17, true],
+    ['fit portrait short', 'fit', 1366, 724, P, 1, 17, false]
+  ];
+  let allOK = true;
+  const lines = [];
+  for (const [name, mode, vw, vh, base, n, SB, vs0] of cases) {
+    const r = simulate(mode, vw, vh, base, n, SB, vs0);
+    lines.push(name + (r.settled ? ' settled' : ' FLAPS'));
+    if (!r.settled) allOK = false;
+    // 'auto' must fill the container width to within 2px (the margin complaint)
+    if (mode === 'auto') {
+      const wantW = vw - SB - 2;
+      if (Math.abs(r.pageW - wantW) > 2) allOK = false;
+    }
+  }
+  if (allOK) { pass++; console.log('PASS settle replay converges in every scrollbar/mode case and auto fills the width (' + lines.join('; ') + ')'); }
+  else { fail++; console.log('FAIL settle replay: ' + lines.join('; ')); }
+} catch (e) { fail++; console.log('FAIL settle replay: ' + e.message); }
+
 // ---- the reader layout: every page gets a base size BEFORE the first relayout ----
 // The old boot measured pages 1-3 eagerly and placeholder-filled the rest —
 // but the fill loop ran only to the eagerly measured array's length (3) while
