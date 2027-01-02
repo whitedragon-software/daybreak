@@ -116,6 +116,15 @@ const BASE_STYLE = `
     padding: 18px; transition: border-color .12s ease, transform .12s ease;
   }
   .app-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+  /* The designed icon tile: the app's own 24px stroke glyph on a soft wash
+     of its hue (replaces the old accent square that read the same for every
+     app). Same footprint as the text mark it replaces, so cards keep their
+     rhythm. */
+  .app-card-ic {
+    width: 34px; height: 34px; border-radius: 10px;
+    margin-bottom: 12px; display: flex; align-items: center; justify-content: center;
+  }
+  .app-card-ic svg { width: 22px; height: 22px; display: block; }
   .app-card-mark {
     width: 30px; height: 30px; border-radius: 8px; background: var(--accent);
     margin-bottom: 12px; display: flex; align-items: center; justify-content: center;
@@ -406,6 +415,14 @@ const PANEL_STYLE = `
     color: var(--text-dim); font-size: 13px; line-height: 1.3;
   }
   .pn-item:hover { background: var(--hover); color: var(--text); }
+  /* The app shell's single rail entry: "Back to apps". Same rhythm as the
+     nav items, with its arrow glyph inline before the label. */
+  .pn-item.pn-back {
+    display: flex; align-items: center; gap: 8px;
+    color: var(--accent); font-weight: 600;
+  }
+  .pn-item.pn-back svg { width: 15px; height: 15px; flex-shrink: 0; }
+  .pn-item.pn-back:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); }
   .pn-item.active {
     background: color-mix(in srgb, var(--accent) 14%, transparent);
     color: var(--accent); font-weight: 600;
@@ -535,7 +552,11 @@ const PANEL_SCRIPT = `
 // The shared page skeleton. `active` is the nav id of the current page
 // (settings / bookmarks / history / downloads / apps / performance / about);
 // `search` is the sidebar search placeholder — omitted on pages with
-// nothing to filter (view source, error pages).
+// nothing to filter (view source, error pages). `app: true` puts an APP
+// page into the app shell: the sidebar carries ONLY the "Back to apps"
+// link (plus the page's own search box when the page uses the shared
+// filter) — an app is a tool, not a settings surface, so Settings /
+// Bookmarks / History and the rest stay out of its rail.
 function panelShell(opts) {
   const active = String(opts.active || '');
   const NAV_ITEMS = [
@@ -547,11 +568,18 @@ function panelShell(opts) {
     ['apps', 'Apps', 'daybreak://apps'],
     ['performance', 'Performance', 'daybreak://performance']
   ];
-  const navHtml = NAV_ITEMS.map((it) =>
-    '<a class="pn-item' + (it[0] === active ? ' active' : '') + '" href="' + it[2] + '">' + it[1] + '</a>'
-  ).join('') +
-    '<div class="pn-sep"></div>' +
-    '<a class="pn-item' + (active === 'about' ? ' active' : '') + '" href="daybreak://about">About Daybreak</a>';
+  let navHtml;
+  if (opts.app) {
+    navHtml = '<a class="pn-item pn-back" href="daybreak://apps">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="13.5 6.5 8 12 13.5 17.5"/></svg>' +
+      'Back to apps</a>';
+  } else {
+    navHtml = NAV_ITEMS.map((it) =>
+      '<a class="pn-item' + (it[0] === active ? ' active' : '') + '" href="' + it[2] + '">' + it[1] + '</a>'
+    ).join('') +
+      '<div class="pn-sep"></div>' +
+      '<a class="pn-item' + (active === 'about' ? ' active' : '') + '" href="daybreak://about">About Daybreak</a>';
+  }
   const searchHtml = opts.search
     ? '<div class="pn-search">' +
       '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"></circle><line x1="16.5" y1="16.5" x2="21" y2="21"></line></svg>' +
@@ -11450,6 +11478,7 @@ function weatherPage() {
     <div class="wx-root">
       <header class="wx-top">
         <div class="wx-brand"><span class="wx-mark"></span>Weather</div>
+        <a class="wx-chipbtn" href="daybreak://apps" title="Back to the Apps hub" style="text-decoration:none">&larr; Apps</a>
         <div class="wx-searchbox">
           <input type="search" id="wxSearch" placeholder="Search any city worldwide&hellip;" autocomplete="off" aria-label="Search for a city">
           <div class="wx-results" id="wxResults"></div>
@@ -12769,7 +12798,7 @@ function timePage() {
     renderWorld();
   `;
 
-  return panelShell({ title: 'Time', active: 'apps', search: 'Search reminders', body: body, script: script });
+  return panelShell({ title: 'Time', active: 'apps', app: true, search: 'Search reminders', body: body, script: script });
 }
 
 // ---------------- tasks (daybreak://tasks, the Apps hub's planner) ----------------
@@ -13042,7 +13071,7 @@ function tasksPage() {
     render();
   `;
 
-  return panelShell({ title: 'Tasks', active: 'apps', search: 'Search tasks', body: body, script: script });
+  return panelShell({ title: 'Tasks', active: 'apps', app: true, search: 'Search tasks', body: body, script: script });
 }
 
 // ---------------- app lock cover (daybreak://lock, 1.6.0) ----------------
@@ -13521,7 +13550,7 @@ function currencyPage() {
       load();
     })();
   `;
-  return panelShell({ title: 'Currency', active: 'apps', search: 'Search currency', body: body, script: script });
+  return panelShell({ title: 'Currency', active: 'apps', app: true, search: 'Search currency', body: body, script: script });
 }
 
 // ---------------- saved pages (daybreak://saved, 1.6.0) ----------------
@@ -13639,7 +13668,7 @@ function savedPagesPage() {
       load();
     })();
   `;
-  return panelShell({ title: 'Saved pages', active: 'apps', search: 'Search saved pages', body: body, script: script });
+  return panelShell({ title: 'Saved pages', active: 'apps', app: true, search: 'Search saved pages', body: body, script: script });
 }
 
 // ---------------- translate (daybreak://translate, 1.6.0) ----------------
@@ -14403,17 +14432,26 @@ function translatePage() {
       onStoreSync('translate', loadHistory);
     })();
   `;
-  return panelShell({ title: 'Translate', active: 'apps', search: 'Search translations', body: body, script: script });
+  return panelShell({ title: 'Translate', active: 'apps', app: true, search: 'Search translations', body: body, script: script });
 }
 
 // Small self-contained tools bundled into Daybreak, reachable from the new
 // tab page and the Apps hub. Add an entry here (and its route in main.js's
 // protocol.handle) for anything added later — nothing else needs to change.
+//
+// Every app carries its own 24px stroke icon (`icon`) plus a soft tint
+// (`tint`/`fg`) — the tile paints the icon in the app's hue on a translucent
+// wash of the same hue, the way a desktop launcher marks each app as its own
+// object instead of a text row. `mark` remains as the text fallback for
+// anything that ever lands without an icon.
 const APPS = [
   {
     id: 'tasks',
     name: 'Tasks',
     mark: '\u2713',
+    tint: 'rgba(26, 115, 232, .12)',
+    fg: '#1a73e8',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="17" height="17" rx="3.5"/><path d="M8 12.2l2.6 2.6L16 9.4"/></svg>',
     description: 'A local to-do list with due dates, filters and a progress line. Open tasks also show on the New Tab\u2019s Tasks widget. Everything stays on this device.',
     url: 'daybreak://tasks'
   },
@@ -14421,6 +14459,9 @@ const APPS = [
     id: 'notes',
     name: 'Notes',
     mark: 'N',
+    tint: 'rgba(251, 146, 60, .13)',
+    fg: '#e8710a',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5h8.5L19 8v12.5H6z"/><path d="M14.5 3.5V8H19"/><path d="M9 12.5h6M9 15.5h6M9 9.5h2.5"/></svg>',
     description: 'A full writing app: rich text like a word processor, Markdown shortcuts, and real math formulas. Autosaved on this device.',
     url: 'daybreak://notes'
   },
@@ -14428,6 +14469,9 @@ const APPS = [
     id: 'calendar',
     name: 'Calendar',
     mark: '31',
+    tint: 'rgba(147, 52, 230, .12)',
+    fg: '#9334e6',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="16" rx="3"/><path d="M8 2.8v3.4M16 2.8v3.4"/><path d="M3.5 9.5h17"/><rect x="7.2" y="12" width="4" height="3.6" rx="1" fill="currentColor" stroke="none"/></svg>',
     description: 'A local planner in the Proton Calendar shape: month, week and day views, colored calendars, drag-to-move events. Everything stays on this device.',
     url: 'daybreak://calendar'
   },
@@ -14435,6 +14479,9 @@ const APPS = [
     id: 'weather',
     name: 'Weather',
     mark: '\u00b0',
+    tint: 'rgba(52, 168, 83, .13)',
+    fg: '#188038',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.5" cy="8.5" r="3.4"/><path d="M8.5 2.4v1.4M8.5 13.2v1.4M2.4 8.5h1.4M13.2 8.5h1.4M4.3 4.3l1 1M11.7 11.7l1 1M12.7 4.3l-1 1M5.3 11.7l-1 1"/><path d="M10.5 19.5a3.4 3.4 0 0 1 .6-6.7 4.6 4.6 0 0 1 8.9 1.2 2.8 2.8 0 0 1-.5 5.5z"/></svg>',
     description: 'Current conditions, the next 24 hours and a seven-day outlook for your saved places, in \u00b0C or \u00b0F. Shares the New Tab widget\u2019s places and unit.',
     url: 'daybreak://weather'
   },
@@ -14442,6 +14489,9 @@ const APPS = [
     id: 'time',
     name: 'Time',
     mark: 'T',
+    tint: 'rgba(11, 87, 208, .12)',
+    fg: '#0b57d0',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6"/><path d="M12 7v5l3.4 2"/></svg>',
     description: 'A desk clock with world clocks for the cities you follow, plus reminders that fire real system notifications. Everything stays on this device.',
     url: 'daybreak://time'
   },
@@ -14449,6 +14499,9 @@ const APPS = [
     id: 'authenticator',
     name: 'Authenticator',
     mark: '2F',
+    tint: 'rgba(13, 148, 136, .13)',
+    fg: '#0d9488',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 3v6c0 4.6-3.2 7.6-7.5 9-4.3-1.4-7.5-4.4-7.5-9V6z"/><path d="M9 12.2l2.1 2.1L15.3 10"/></svg>',
     description: 'Local two-factor authentication codes. Everything stays on this device.',
     url: 'daybreak://2FA'
   },
@@ -14456,6 +14509,9 @@ const APPS = [
     id: 'clipboard',
     name: 'Clipboard history',
     mark: 'CB',
+    tint: 'rgba(120, 119, 198, .13)',
+    fg: '#5f6bc8',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4.5" width="14" height="17" rx="2"/><rect x="9" y="2.5" width="6" height="4" rx="1.2"/><path d="M8.8 11.5h6.4M8.8 15h6.4"/></svg>',
     description: 'Everything you copy on this computer, kept one click away. The last 1,000 copies, searchable.',
     url: 'daybreak://clipboard'
   },
@@ -14463,6 +14519,9 @@ const APPS = [
     id: 'currency',
     name: 'Currency',
     mark: '\u20ac',
+    tint: 'rgba(52, 168, 83, .13)',
+    fg: '#188038',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6"/><path d="M14.8 8.9a3.6 3.6 0 0 0-5.6 3.1 3.6 3.6 0 0 0 5.6 3.1"/><path d="M6.9 10.7h5M6.9 13.3h5"/></svg>',
     description: 'A live converter for 160+ currencies with a searchable rate table. The New Tab\u2019s Currency widget shares its pair and rates.',
     url: 'daybreak://currency'
   },
@@ -14470,6 +14529,9 @@ const APPS = [
     id: 'translate',
     name: 'Translate',
     mark: 'A\u6587',
+    tint: 'rgba(11, 132, 181, .12)',
+    fg: '#1a84b5',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 5.5h8M7.5 5.5v-2M5.6 5.5a9.4 9.4 0 0 0 4 5.6"/><path d="M10.8 5.5a11.6 11.6 0 0 1-5.4 6.6"/><path d="M13.5 20.5l3.6-9 3.6 9M14.9 17.4h4.4"/></svg>',
     description: 'Translate text between 100+ languages \u2014 online, and offline for anything you translated before. Right-click a selection on any page to translate it in one click.',
     url: 'daybreak://translate'
   },
@@ -14477,6 +14539,9 @@ const APPS = [
     id: 'saved',
     name: 'Saved pages',
     mark: '\u2913',
+    tint: 'rgba(234, 88, 12, .12)',
+    fg: '#ea580c',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5v9"/><polyline points="8.5 9.5 12 13 15.5 9.5"/><path d="M4 14v4.5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V14"/></svg>',
     description: 'Full offline copies of web pages, saved from each page\u2019s site-info popup. They open exactly as saved, with no internet.',
     url: 'daybreak://saved'
   },
@@ -14484,15 +14549,21 @@ const APPS = [
     id: 'screenshot',
     name: 'Screenshot',
     mark: '\u25fa',
+    tint: 'rgba(139, 92, 246, .12)',
+    fg: '#7c3aed',
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 7.5h3l1.8-2.5h5.4l1.8 2.5h3A1.5 1.5 0 0 1 21 9v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18V9a1.5 1.5 0 0 1 1.5-1.5z"/><circle cx="12" cy="13.2" r="3.6"/><circle cx="17.6" cy="10" r="0.7" fill="currentColor" stroke="none"/></svg>',
     description: 'Capture the page in front of you, any open page from the picker (even one in the background), the whole Daybreak window or the whole screen behind it \u2014 crop and mark it up, and keep every shot in a searchable history.',
     url: 'daybreak://screenshot'
   }
 ];
 
 function appCardHtml(app) {
+  const mark = app.icon
+    ? '<div class="app-card-ic" style="background:' + app.tint + ';color:' + app.fg + '">' + app.icon + '</div>'
+    : '<div class="app-card-mark">' + escapeHtml(app.mark || app.name[0]) + '</div>';
   return `
     <a class="app-card" data-filter href="${app.url}">
-      <div class="app-card-mark">${escapeHtml(app.mark || app.name[0])}</div>
+      ${mark}
       <div class="app-card-name">${escapeHtml(app.name)}</div>
       <div class="app-card-desc">${escapeHtml(app.description)}</div>
     </a>
@@ -14544,6 +14615,18 @@ function screenshotPage() {
     #spTitle { font-size: 17px; font-weight: 650; letter-spacing: .1px; display: flex; align-items: center; gap: 10px; }
     #spTitle svg { width: 21px; height: 21px; stroke: #0b57d0; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
     body.dark #spTitle svg { stroke: #8ab4f8; }
+    /* The app's one piece of navigation: back to the Apps hub. Sits left of
+       the title so the capture controls keep the right side to themselves. */
+    #spBack {
+      display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 12px 0 9px;
+      border: none; border-radius: 15px; background: transparent; color: #5f6368;
+      font: inherit; font-size: 12.5px; font-weight: 550; cursor: pointer; text-decoration: none;
+      flex-shrink: 0; transition: background-color .12s ease, color .12s ease;
+    }
+    body.dark #spBack { color: #9aa0a6; }
+    #spBack:hover { background: rgba(60, 64, 67, .09); color: #202124; }
+    body.dark #spBack:hover { background: rgba(232, 234, 237, .1); color: #e8eaed; }
+    #spBack svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
     .sp-spring { flex: 1 1 auto; }
     .sp-cap {
       display: inline-flex; align-items: center; gap: 8px; height: 37px; padding: 0 17px;
@@ -15413,9 +15496,10 @@ function screenshotPage() {
 <div id="spRoot">
   <header id="spHead">
     <div id="spHeadTop">
+      <a id="spBack" href="daybreak://apps" title="Back to the Apps hub"><svg viewBox="0 0 24 24"><polyline points="13.5 6.5 8 12 13.5 17.5"/></svg>Apps</a>
       <div id="spTitle"><svg viewBox="0 0 24 24"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.2-1.8a1 1 0 0 1 .83-.45h4.74a1 1 0 0 1 .83.45L16.4 6h1.6A2.5 2.5 0 0 1 20.5 8.5v8A2.5 2.5 0 0 1 18 19h-11.5A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.4"/></svg>Screenshot</div>
       <div class="sp-spring"></div>
-      <label class="sp-hideopt" id="hideWrap" title="Drop the Daybreak window out of the way for the capture, then bring it straight back"><input type="checkbox" id="capHide" checked> Hide Daybreak while capturing</label>
+      <label class="sp-hideopt" id="hideWrap" title="Used by the screen capture: drop the Daybreak window out of the way so the shot shows what is behind it, then bring it straight back"><input type="checkbox" id="capHide" checked> Hide Daybreak for the screen capture</label>
     </div>
     <div id="spHeadActions">
       <button class="sp-cap alt" id="capVisible"><svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="11" rx="2"/><circle cx="12" cy="12.5" r="3"/></svg>Capture visible area</button>
@@ -15623,7 +15707,7 @@ function clipboardPage() {
       window.internalAPI.getClipboard().then(function (list) { all = list; render(all); });
     });
   `;
-  return panelShell({ title: 'Clipboard', active: '', search: 'Search copies', body: body, script: script });
+  return panelShell({ title: 'Clipboard', active: '', app: true, search: 'Search copies', body: body, script: script });
 }
 
 // Live process metrics straight from Electron (app.getAppMetrics), matched
@@ -16026,6 +16110,25 @@ function pdfViewerPage() {
       -webkit-font-smoothing: antialiased; }
     body.dark { background: #17181a; color: #e8eaed; }
     #pvRoot { height: 100vh; display: flex; flex-direction: column; }
+    /* ---- print (the toolbar Print button) ----
+       The print sheet is its own hidden container: one canvas per PDF page
+       at true physical size, ink composited on top. On screen it never
+       displays; in print media it is the ONLY visible thing (everything else
+       is visibility-hidden, so the toolbar, rail and covers cannot leak
+       onto paper) and every page breaks onto its own sheet. */
+    #pvPrintRoot { display: none; }
+    @media print {
+      body { background: #ffffff !important; }
+      body * { visibility: hidden; }
+      #pvPrintRoot, #pvPrintRoot * { visibility: visible; }
+      #pvPrintRoot { display: block !important; position: absolute; left: 0; top: 0; width: 100%; margin: 0; padding: 0; }
+      #pvPrintRoot canvas {
+        display: block; margin: 0 auto;
+        page-break-after: always; break-after: page;
+        page-break-inside: avoid; break-inside: avoid;
+      }
+      #pvPrintRoot canvas:last-child { page-break-after: auto; break-after: auto; }
+    }
     /* ---- toolbar ---- */
     #pvToolbar {
       height: 44px; flex-shrink: 0; display: flex; align-items: center; gap: 6px;
@@ -16224,6 +16327,7 @@ function pdfViewerPage() {
     sun: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><line x1="12" y1="2.8" x2="12" y2="5.2"/><line x1="12" y1="18.8" x2="12" y2="21.2"/><line x1="2.8" y1="12" x2="5.2" y2="12"/><line x1="18.8" y1="12" x2="21.2" y2="12"/><line x1="5.4" y1="5.4" x2="7.1" y2="7.1"/><line x1="16.9" y1="16.9" x2="18.6" y2="18.6"/><line x1="5.4" y1="18.6" x2="7.1" y2="16.9"/><line x1="16.9" y1="7.1" x2="18.6" y2="5.4"/></svg>',
     moon: '<svg viewBox="0 0 24 24"><path d="M20 13.5A8.2 8.2 0 0 1 10.5 4a8.2 8.2 0 1 0 9.5 9.5z"/></svg>',
     dl: '<svg viewBox="0 0 24 24"><path d="M12 4v10"/><polyline points="7.5 10.5 12 15 16.5 10.5"/><path d="M4.5 16.5v2A1.5 1.5 0 0 0 6 20h12a1.5 1.5 0 0 0 1.5-1.5v-2"/></svg>',
+    print: '<svg viewBox="0 0 24 24"><path d="M7 8V4h10v4M7 17H5a1.5 1.5 0 0 1-1.5-1.5v-5A1.5 1.5 0 0 1 5 9h14a1.5 1.5 0 0 1 1.5 1.5v5A1.5 1.5 0 0 1 19 17h-2"/><rect x="7" y="14" width="10" height="6.5" rx="1"/></svg>',
     warn: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="7.5" x2="12" y2="13"/><circle cx="12" cy="16.4" r="0.9" fill="currentColor" stroke="none"/></svg>',
     pen: '<svg viewBox="0 0 24 24"><path d="M4.5 19.5l4-1L19 8a2.1 2.1 0 0 0-3-3L5.5 15.5l-1 4z"/><path d="M13.5 6.5l3 3"/></svg>',
     hl: '<svg viewBox="0 0 24 24"><path d="M5 15.5l6-9.5 4.5 2.8-6 9.5"/><path d="M3.5 19.5h7"/><path d="M11 6l4.5 2.8"/></svg>',
@@ -16958,6 +17062,112 @@ function pdfViewerPage() {
     document.getElementById('pvDl').addEventListener('click', function () {
       if (API && API.pdfDownload && src) API.pdfDownload(src);
     });
+
+    // ---- print: one paper sheet per PDF page, the ink composited on top ----
+    // The sheet is a hidden container (#pvPrintRoot) rebuilt on demand: each
+    // page renders through the SAME PDF.js pipeline the screen uses (the
+    // page's own /Rotate plus the user rotation ride along) at true physical
+    // size — 96 CSS dpi, the print pipeline's native unit — with the page's
+    // saved strokes drawn over it through the same viewport math the screen
+    // ink layer uses. window.print() then prints ONLY that container (the
+    // @media print rules visibility-hide everything else), and the sheet is
+    // torn down on afterprint so the raster memory never lingers.
+    var printing = false;
+    var printQ = 2; // raster quality multiplier over physical size
+    function printStrokeCtx(ctx, vp, pageNo) {
+      // The same two-pass ink painter redrawAnn uses: highlighter under
+      // pen, both in PDF user space riding the print viewport.
+      var list = annStore[String(pageNo)];
+      if (!list || !list.length) return;
+      for (var pass = 0; pass < 2; pass++) {
+        for (var s = 0; s < list.length; s++) {
+          var st2 = list[s];
+          if (!st2 || !st2.pts || st2.pts.length < 2) continue;
+          var isHl = st2.t === 'hl';
+          if ((pass === 0) !== isHl) continue;
+          ctx.save();
+          ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+          ctx.strokeStyle = st2.c;
+          ctx.globalAlpha = isHl ? 0.32 : 1;
+          ctx.globalCompositeOperation = isHl ? 'multiply' : 'source-over';
+          ctx.lineWidth = Math.max(0.5, st2.w * vp.scale);
+          ctx.beginPath();
+          var p0 = vp.convertToViewportPoint(st2.pts[0][0], st2.pts[0][1]);
+          ctx.moveTo(p0[0], p0[1]);
+          for (var q = 1; q < st2.pts.length; q++) {
+            var pq = vp.convertToViewportPoint(st2.pts[q][0], st2.pts[q][1]);
+            ctx.lineTo(pq[0], pq[1]);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+    async function printDocument() {
+      if (!pdfDoc || printing) return;
+      printing = true;
+      var btn = document.getElementById('pvPrint');
+      var sheetBuilt = false;
+      try {
+        if (btn) btn.classList.add('on');
+        printQ = pdfDoc.numPages > 50 ? 1.5 : 2; // very long documents raster lighter
+        var root = document.getElementById('pvPrintRoot');
+        root.innerHTML = '';
+        for (var p = 1; p <= pdfDoc.numPages; p++) {
+          var page = await pdfDoc.getPage(p);
+          var base = baseAt(p);
+          if (!bases[p - 1]) {
+            var bv = page.getViewport({ scale: 1 });
+            base = { w: bv.width, h: bv.height };
+            bases[p - 1] = base;
+          }
+          // ACTUAL (96/72) turns the page's PDF points into CSS px at true
+          // physical size, so the paper shows the document exactly as wide
+          // as it printed from any desktop reader.
+          var totalRot = ((page.rotate || 0) + rotation) % 360;
+          var vp = page.getViewport({ scale: ACTUAL, rotation: totalRot });
+          var cv = document.createElement('canvas');
+          cv.width = Math.max(1, Math.ceil(vp.width * printQ));
+          cv.height = Math.max(1, Math.ceil(vp.height * printQ));
+          cv.style.width = (vp.width / 96) + 'in';
+          cv.style.height = (vp.height / 96) + 'in';
+          var ctx = cv.getContext('2d');
+          ctx.setTransform(printQ, 0, 0, printQ, 0, 0);
+          await page.render({ canvasContext: ctx, viewport: vp, transform: printQ !== 1 ? [printQ, 0, 0, printQ, 0, 0] : null }).promise;
+          printStrokeCtx(ctx, vp, p);
+          root.appendChild(cv);
+        }
+        if (!root.childNodes.length) return;
+        sheetBuilt = true;
+        window.print();
+      } catch (e) {
+        // A page that will not render must not leave a half-built sheet in
+        // the DOM — the next print attempt starts from scratch anyway.
+        sheetBuilt = false;
+      } finally {
+        // The sheet stays in the DOM after window.print() — clearing it in
+        // the same tick as the call can race the print pipeline (the dialog
+        // does not block JS) and print blank paper. The afterprint listener
+        // owns the teardown; a failure path clears here instead.
+        if (!sheetBuilt) {
+          var root2 = document.getElementById('pvPrintRoot');
+          if (root2) root2.innerHTML = '';
+        }
+        if (btn) btn.classList.remove('on');
+        printing = false;
+      }
+    }
+    window.addEventListener('afterprint', function () {
+      var root = document.getElementById('pvPrintRoot');
+      if (root) root.innerHTML = '';
+      printing = false;
+      var btn = document.getElementById('pvPrint');
+      if (btn) btn.classList.remove('on');
+    });
+    document.getElementById('pvPrint').addEventListener('click', function () { printDocument(); });
+    document.addEventListener('keydown', function (e) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') { e.preventDefault(); printDocument(); }
+    });
     // The error cover's "Save a copy": the same pipeline as the toolbar
     // Download (the tab's downloadURL → the will-download queue). Frame-
     // hosted pages have no bridge and hide the button the same way the
@@ -17188,6 +17398,7 @@ function pdfViewerPage() {
       <span id="pvThemeSun" style="display:block">${I.sun}</span>
       <span id="pvThemeMoon" style="display:none">${I.moon}</span>
     </button>
+    <button class="pv-btn" id="pvPrint" title="Print" aria-label="Print the document">${I.print}</button>
     <button class="pv-btn" id="pvDl" title="Download" aria-label="Download">${I.dl}</button>
   </div>
   <div id="pvAnnBar">
@@ -17233,6 +17444,7 @@ function pdfViewerPage() {
     </div>
   </div>
 </div>
+<div id="pvPrintRoot" aria-hidden="true"></div>
 <script type="module">
 ${script}
 </script>

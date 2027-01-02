@@ -1005,6 +1005,20 @@
     <div class="menu-item danger" id="bmCtxDelete"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="4.5 6.5 19.5 6.5"/><path d="M8.5 6.5V4.8a1 1 0 0 1 1-1h5a1 1 0 0 1 1 1v1.7"/><path d="M6.5 6.5l1 13.2a1 1 0 0 0 1 .9h7a1 1 0 0 0 1-.9l1-13.2"/></svg></span><span class="mi-label">Delete</span></div>
   </div>
 
+  <!-- The URL bar's own right-click menu: the mainstream address bar's edit
+       actions with Daybreak's "Paste and go" first — pasting a link straight
+       from the menu navigates the current tab (a new tab when none is
+       active) without the extra Paste + Enter detour. Opening the menu also
+       selects the bar's whole contents, so Copy/Cut act on the full URL the
+       way a first click does. -->
+  <div id="urlContextMenu" class="floating-menu">
+    <div class="menu-item" id="urlCtxPasteGo"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><line x1="20" y1="4" x2="12" y2="12"/><path d="M19 13.5V19a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5.5"/></svg></span><span class="mi-label">Paste and go</span></div>
+    <div class="menu-item" id="urlCtxPaste"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4.5" width="14" height="16" rx="2"/><rect x="9" y="2.5" width="6" height="4" rx="1"/></svg></span><span class="mi-label">Paste</span></div>
+    <div class="menu-item" id="urlCtxCopy"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="8" y="8" width="11" height="11" rx="1.5"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/></svg></span><span class="mi-label">Copy</span></div>
+    <div class="menu-divider"></div>
+    <div class="menu-item" id="urlCtxSelectAll"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4.5" width="16" height="15" rx="2"/><path d="M8 12l2.5 2.5L16 9"/></svg></span><span class="mi-label">Select all</span></div>
+  </div>
+
   <!-- One folder chip on the bookmarks bar opens this menu (rebuilt per
        open from the window's state push): "Open all", the folder's
        bookmarks, and a jump to the bookmark manager. -->
@@ -1583,22 +1597,29 @@
     if (tab.favicon) fav.src = tab.favicon; else fav.removeAttribute('src');
     hoverCard.querySelector('.thc-title').textContent = tab.loading ? 'Loading\u2026' : (tab.title || 'New Tab');
     hoverCard.querySelector('.thc-host').textContent = hostOf(tab.url) || 'New Tab';
-    // Memory Saver row: only parked tabs (frozen JS-paused, or fully
-    // discarded) carry a real saving — main.js measured it at park/discard
-    // time. Every other tab hides the row again. Request id guards the
+    // Memory Saver row: every parked tab (frozen JS-paused, or fully
+    // discarded) reports its park here — the saving figure when main.js
+    // measured one (0.1 MB precision), or the park itself without a number
+    // when no measurement came back. The old row required a whole-MB figure
+    // before it showed at all, so hovering a parked tab told the user
+    // nothing about what the Memory Saver did for it. Request id guards the
     // async answer against the card having moved on.
     var memRow = hoverCard.querySelector('.thc-mem');
     memRow.classList.remove('show');
     if (tab.frozen || tab.discarded) {
       window.api.tabMemInfo(tab.id).then(function (info) {
         if (req !== hoverCardReqId || hoverCardTabId !== tab.id) return;
-        if (info && info.savedMB >= 1) {
-          memRow.querySelector('span').textContent =
-            (info.tier === 'discarded' ? 'Discarded by Memory Saver \u2014 saving ' : 'Frozen by Memory Saver \u2014 saving ')
-            + info.savedMB + ' MB';
-          memRow.classList.add('show');
+        if (!info) return;
+        var tier = info.tier === 'discarded' ? 'Discarded' : 'Frozen';
+        var who = tier + ' by Memory Saver \u2014 ';
+        if (typeof info.savedMB === 'number' && info.savedMB > 0) {
+          var mb = info.savedMB >= 100 ? Math.round(info.savedMB) : Math.round(info.savedMB * 10) / 10;
+          memRow.querySelector('span').textContent = who + 'saving ' + mb + ' MB';
+        } else {
+          memRow.querySelector('span').textContent = who + 'page parked, memory held in reserve';
         }
-      }).catch(function () { /* no number, no row */ });
+        memRow.classList.add('show');
+      }).catch(function () { /* no row, no invention */ });
     }
     // Placeholder first, then the screenshot fades in over it when the
     // capture/cache round-trip answers.
@@ -2261,7 +2282,10 @@
   // ---- bookmark folder chips ----
   // One chip per folder; clicking it opens bmFolderMenu with the folder's
   // members. Folder chips carry data-folder-id (never data-bm-id), so the
-  // bookmark drag-reorder scans skip them; they do not drag.
+  // bookmark drag-reorder scans can tell the two chip kinds apart. Folder
+  // chips DRAG too now — among themselves on the bar, the same gesture the
+  // bookmark chips have always had (a folder cannot be filed into another
+  // folder: folders are one flat level).
   function buildFolderChip(f) {
     var chip = document.createElement('div');
     chip.className = 'bm-chip bm-folder-chip';
@@ -2272,8 +2296,13 @@
     label.className = 'bm-label';
     label.textContent = f.name;
     chip.appendChild(label);
+    chip.addEventListener('mousedown', function (e) {
+      if (e.button !== 0) return;
+      bmDrag = { kind: 'folder', id: f.id, el: chip, startX: e.clientX, startY: e.clientY, dragging: false };
+    });
     chip.addEventListener('click', function (e) {
       e.stopPropagation(); // keep the document-level menu closer out of the way
+      if (suppressNextBmClick) { suppressNextBmClick = false; return; }
       var wasOpen = bmFolderMenu.classList.contains('show') && bmFolderMenu.dataset.folderId === f.id;
       if (wasOpen) { closeAllMenus(); return; }
       openBmFolderMenu(f, chip);
@@ -2460,14 +2489,18 @@
       bmDrag.homeNext = bmDrag.el.nextSibling;
     }
     // Folder drop targeting: the topmost folder chip under the cursor wins.
-    // Folder chips are never draggable themselves, so a hit is always a
-    // genuine "file this bookmark here" target — except the folder the
-    // member was dragged FROM, which is a no-op, not a move.
+    // Only BOOKMARK drags can file into a folder — a dragged folder is
+    // reordering the folder row, and folders are one flat level (no nesting),
+    // so for a folder drag every folder chip stays a plain reorder target.
+    // Except the folder the member was dragged FROM, which is a no-op, not a
+    // move.
     var folderHit = null;
-    var under = document.elementFromPoint(e.clientX, e.clientY);
-    if (under && under.closest) {
-      var fc = under.closest('.bm-chip[data-folder-id]');
-      if (fc && bookmarksBar.contains(fc) && fc.dataset.folderId !== bmDrag.fromFolder) folderHit = fc;
+    if (bmDrag.kind !== 'folder') {
+      var under = document.elementFromPoint(e.clientX, e.clientY);
+      if (under && under.closest) {
+        var fc = under.closest('.bm-chip[data-folder-id]');
+        if (fc && bookmarksBar.contains(fc) && fc.dataset.folderId !== bmDrag.fromFolder) folderHit = fc;
+      }
     }
     if (folderHit !== bmDrag.overFolder) {
       if (bmDrag.overFolder) bmDrag.overFolder.classList.remove('folder-drop-target');
@@ -2493,19 +2526,24 @@
     if (bmDrag.zone === 'menu') {
       // Live insertion preview between the member chips (the dragged chip
       // is skipped): this both reorders a member within its folder and
-      // previews where a top-level chip would land in the folder.
-      var mList = bmFolderMenu.querySelector('.fmi-list');
-      if (mList) {
-        var rows = mList.querySelectorAll('.bm-chip.fmi');
-        var mTarget = null;
-        for (var i = 0; i < rows.length; i++) {
-          var mc = rows[i];
-          if (mc === bmDrag.el) continue;
-          var mr = mc.getBoundingClientRect();
-          if (e.clientY < mr.top + mr.height / 2) { mTarget = mc; break; }
+      // previews where a top-level chip would land in the folder. A dragged
+      // FOLDER is never previewed here — folders cannot join a folder's
+      // contents — it just waits at its home slot for the release to
+      // restore it.
+      if (bmDrag.kind !== 'folder') {
+        var mList = bmFolderMenu.querySelector('.fmi-list');
+        if (mList) {
+          var rows = mList.querySelectorAll('.bm-chip.fmi');
+          var mTarget = null;
+          for (var i = 0; i < rows.length; i++) {
+            var mc = rows[i];
+            if (mc === bmDrag.el) continue;
+            var mr = mc.getBoundingClientRect();
+            if (e.clientY < mr.top + mr.height / 2) { mTarget = mc; break; }
+          }
+          if (mTarget) mList.insertBefore(bmDrag.el, mTarget);
+          else if (mList.lastElementChild !== bmDrag.el) mList.appendChild(bmDrag.el);
         }
-        if (mTarget) mList.insertBefore(bmDrag.el, mTarget);
-        else if (mList.lastElementChild !== bmDrag.el) mList.appendChild(bmDrag.el);
       }
       return;
     }
@@ -2521,8 +2559,12 @@
     // 'bar' zone: top-level reorder preview, exactly like the bare bar drag.
     // The dragged chip is skipped while scanning, so the insertion point is
     // the first other chip whose midpoint the cursor has passed; past all
-    // of them means the right end.
-    var chips = bookmarksBar.querySelectorAll('.bm-chip');
+    // of them means the right end. A DRAGGED FOLDER only scans the folder
+    // chips — the store keeps bookmarks and folders as separate orders (the
+    // bar renders bookmarks first, then folders), so previewing a slot
+    // between two bookmarks would commit to a position that renders
+    // somewhere else and the chip would visibly jump on release.
+    var chips = bookmarksBar.querySelectorAll(bmDrag.kind === 'folder' ? '.bm-chip[data-folder-id]' : '.bm-chip[data-bm-id]');
     var target = null;
     for (var j = 0; j < chips.length; j++) {
       var c = chips[j];
@@ -2573,6 +2615,24 @@
     // clear the suppressor after it so it can never eat a LATER,
     // unrelated click on a chip.
     setTimeout(function () { suppressNextBmClick = false; }, 0);
+    // A DRAGGED FOLDER reorders the folder chips among themselves — it can
+    // never be filed into another folder (one flat level) and the folder
+    // menu zones do not apply to it. Released anywhere on the bar, the
+    // folder order currently previewed commits; released off the bar, the
+    // gesture snaps back (a folder cannot leave the bar).
+    if (drag.kind === 'folder') {
+      if (drag.overFolder) drag.overFolder.classList.remove('folder-drop-target');
+      var menuOpenNow = bmFolderMenu.classList.contains('show');
+      if (drag.zone !== 'bar' && drag.zone !== 'menu') { cancelBmDragFrom(drag); return; }
+      if (drag.zone === 'menu') { // a folder never joins another folder's menu
+        cancelBmDragFrom(drag);
+        return;
+      }
+      if (menuOpenNow) closeAllMenus();
+      var folderIds = Array.prototype.map.call(bookmarksBar.querySelectorAll('.bm-chip[data-folder-id]'), function (c) { return c.dataset.folderId; });
+      window.api.reorderFolders(folderIds);
+      return;
+    }
     if (drag.overFolder) {
       // Dropped on a folder chip: file the bookmark into that folder.
       // main.js validates the id and the next state push rebuilds the
@@ -2739,19 +2799,30 @@
 
   // Clicking the address bar grabs the whole URL, the way desktop browsers
   // do: the first click selects everything so typing replaces it, while a
-  // click into an already-focused bar just places the caret normally (and
-  // never wipes a sub-selection the user is dragging out). Ctrl+L keeps its
-  // own select-all via focus-urlbar.
+  // click into an already-focused bar just places the caret normally. The
+  // first-click select-all happens in the FOCUS handler — focus fires in
+  // the middle of the click sequence (after mousedown's caret placement,
+  // before the drag/mouseup), so a drag started on that first click still
+  // lays down the user's own range over the select-all, exactly like the
+  // mainstream bar. The old click-time check compared the STALE selection
+  // an earlier interaction had left in the bar — a leftover selection
+  // survived the blur, failed the "is something selected" test and quietly
+  // swallowed the select-all on every first click. Ctrl+L keeps its own
+  // select-all via focus-urlbar.
   var urlbarFocusedBeforeClick = false;
   urlbar.addEventListener('mousedown', function () {
     urlbarFocusedBeforeClick = document.activeElement === urlbar;
   });
+  urlbar.addEventListener('focus', function () {
+    editingUrl = true;
+    if (!urlbarFocusedBeforeClick) urlbar.select();
+  });
   urlbar.addEventListener('click', function () {
     if (urlbarFocusedBeforeClick) return;
+    // The drag-won range from the same first click is the user's — keep it.
     if (urlbar.selectionStart !== urlbar.selectionEnd) return;
     urlbar.select();
   });
-  urlbar.addEventListener('focus', function () { editingUrl = true; });
   urlbar.addEventListener('blur', function () { editingUrl = false; renderToolbarState(); });
   urlbar.addEventListener('keydown', function (e) {
     if (e.key === 'Enter') {
@@ -2760,6 +2831,85 @@
     } else if (e.key === 'Escape') {
       urlbar.blur();
     }
+  });
+
+  // ---- the URL bar's right-click menu ----
+  // Right-clicking the bar selects all of its contents first (so Copy acts
+  // on the whole URL without a prior left click) and opens the edit menu:
+  // Paste and go, Paste, Copy, Select all. Paste reads the clipboard through
+  // the main process — the sandboxed overlay cannot call navigator.clipboard
+  // directly, and the OS paste command cannot be trusted once focus moved to
+  // the menu.
+  var urlContextMenu = document.getElementById('urlContextMenu');
+  function openUrlContextMenu(x, y) {
+    closeAllMenus();
+    urlContextMenu.style.top = (y + 2) + 'px';
+    urlContextMenu.style.left = x + 'px';
+    urlContextMenu.style.right = '';
+    capMenuHeight(urlContextMenu, y + 2);
+    urlContextMenu.classList.add('show');
+    var rect = urlContextMenu.getBoundingClientRect();
+    if (rect.right > window.innerWidth - 8) {
+      urlContextMenu.style.left = Math.max(8, window.innerWidth - rect.width - 8) + 'px';
+    }
+    if (rect.bottom > window.innerHeight - 8) {
+      urlContextMenu.style.top = Math.max(8, window.innerHeight - rect.height - 8) + 'px';
+    }
+    growToFit(urlContextMenu);
+  }
+  urlbar.addEventListener('contextmenu', function (e) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!editingUrl) { editingUrl = true; }
+    urlbar.focus();
+    urlbar.select();
+    openUrlContextMenu(e.clientX, e.clientY);
+  });
+  function pasteUrlbarText(text) {
+    if (!text) return;
+    var start = urlbar.selectionStart || 0, end = urlbar.selectionEnd || 0;
+    urlbar.setRangeText(text, start, end, 'end');
+    urlbar.focus();
+  }
+  document.getElementById('urlCtxPasteGo').addEventListener('click', function () {
+    closeAllMenus();
+    var text = '';
+    try { text = (window.api.readClipboardText() || '').trim(); } catch (err) { text = ''; }
+    if (!text) { showToast('The clipboard is empty'); return; }
+    if (state.activeId) window.api.navigate(state.activeId, text);
+    else window.api.createTab(text);
+  });
+  document.getElementById('urlCtxPaste').addEventListener('click', function () {
+    closeAllMenus();
+    var text = '';
+    try { text = (window.api.readClipboardText() || '').trim(); } catch (err) { text = ''; }
+    if (!text) { showToast('The clipboard is empty'); return; }
+    pasteUrlbarText(text);
+  });
+  document.getElementById('urlCtxCopy').addEventListener('click', function () {
+    closeAllMenus();
+    if (!urlbar.value) return;
+    var text = urlbar.value;
+    // The selection survives the click on the menu (the items are plain
+    // divs and never take focus), but a caret-only bar copies the whole URL.
+    if (urlbar.selectionStart !== urlbar.selectionEnd) {
+      text = urlbar.value.substring(urlbar.selectionStart, urlbar.selectionEnd);
+    }
+    var done = false;
+    try {
+      urlbar.focus();
+      if (urlbar.selectionStart === urlbar.selectionEnd) urlbar.select();
+      done = document.execCommand('copy');
+    } catch (err) { done = false; }
+    if (!done) {
+      try { navigator.clipboard.writeText(text).catch(function () { showToast('Copy failed'); }); }
+      catch (err) { showToast('Copy failed'); }
+    }
+  });
+  document.getElementById('urlCtxSelectAll').addEventListener('click', function () {
+    closeAllMenus();
+    urlbar.focus();
+    urlbar.select();
   });
 
   // ---- window controls ----
@@ -2795,6 +2945,7 @@
     tabContextMenu.classList.remove('show');
     bmContextMenu.classList.remove('show');
     bmFolderMenu.classList.remove('show');
+    urlContextMenu.classList.remove('show');
     // The hover preview card is part of the same family: any menu opening
     // or focus change dismisses it (its timers are cancelled too, so a
     // pending show can't pop the card back up under an open menu).
@@ -2823,6 +2974,7 @@
            tabContextMenu.classList.contains('show') ||
            bmContextMenu.classList.contains('show') ||
            bmFolderMenu.classList.contains('show') ||
+           urlContextMenu.classList.contains('show') ||
            bmBarMenu.classList.contains('show') ||
            bmFolderCtx.classList.contains('show') ||
            bmEditor.classList.contains('show') ||
@@ -3781,6 +3933,27 @@
       '<div class="si-row si-static"><span class="si-label" id="siteInfoCookieText">' +
       (st.cookieCount === 1 ? '1 cookie in use' : (st.cookieCount || 0) + ' cookies in use') +
       '</span><button class="si-clear" id="siteInfoClear' + (st.cookieCount ? '"' : '" disabled') + '>Clear</button></div>';
+    // --- Website theme + Pictures (back in the bubble) ---
+    // The two per-site rendering rules the site settings page also lists,
+    // inline again: Dark/Light forces how THIS site renders (separate from
+    // the browser theme), and the pictures row flips the site between its
+    // normal images and a no-picture page. Both write through the same
+    // bridges main.js validates and persists; a re-read re-renders the
+    // selects with the stored truth.
+    var themeMode = st.themeMode || 'default';
+    var imageMode = st.imageMode || 'default';
+    rowsHtml += '<div class="si-seclabel">Website rendering</div>' +
+      '<div class="si-row si-static"><span class="si-label" title="Force how this site renders — Dark uses the site\u2019s own dark styling and auto-darkens sites without one; Light forces the light look">Website theme</span>' +
+      '<select id="siteInfoThemeSel" aria-label="Website theme">' +
+      '<option value="default"' + (themeMode === 'default' ? ' selected' : '') + '>Site default</option>' +
+      '<option value="dark"' + (themeMode === 'dark' ? ' selected' : '') + '>Dark</option>' +
+      '<option value="light"' + (themeMode === 'light' ? ' selected' : '') + '>Light</option>' +
+      '</select></div>' +
+      '<div class="si-row si-static"><span class="si-label" title="Load this site\u2019s pages without images — text and layout only">Pictures</span>' +
+      '<select id="siteInfoImageSel" aria-label="Pictures setting">' +
+      '<option value="default"' + (imageMode === 'default' ? ' selected' : '') + '>Allowed</option>' +
+      '<option value="block"' + (imageMode === 'block' ? ' selected' : '') + '>Blocked (no pictures)</option>' +
+      '</select></div>';
     // --- Permissions: the chip grid ---
     var eff = st.effective || {};
     Object.keys(eff).forEach(function (kind) {
@@ -3852,6 +4025,25 @@
             refreshSiteInfoState();
           }
         }).catch(function () { refreshSiteInfoState(); });
+      });
+    }
+    // The website theme + pictures selects write straight through their
+    // bridges; a re-read re-renders the rows with the stored truth (and
+    // reverts the select if main.js rejected the write).
+    var themeSel = document.getElementById('siteInfoThemeSel');
+    if (themeSel && siteInfoUrl) {
+      themeSel.addEventListener('change', function () {
+        window.api.setSiteTheme(siteInfoUrl, themeSel.value)
+          .then(function () { refreshSiteInfoState(); })
+          .catch(function () { refreshSiteInfoState(); });
+      });
+    }
+    var imageSel = document.getElementById('siteInfoImageSel');
+    if (imageSel && siteInfoUrl) {
+      imageSel.addEventListener('change', function () {
+        window.api.setSiteImages(siteInfoUrl, imageSel.value)
+          .then(function () { refreshSiteInfoState(); })
+          .catch(function () { refreshSiteInfoState(); });
       });
     }
   }
@@ -4173,7 +4365,14 @@
     if (!st.enabled) statusEl.textContent = 'Ad blocker is off';
     else if (!st.isWeb) statusEl.textContent = 'Nothing to block here';
     else statusEl.textContent = st.siteAllowed ? 'Ads are allowed on this site' : 'Ads are blocked';
-    siteEl.textContent = st.isWeb ? st.site : 'Daybreak page — no site to manage';
+    // The honest non-web label, by page kind: a LOCAL FILE is not a Daybreak
+    // page — only daybreak:// documents are. The old single label read
+    // "Daybreak page — no site to manage" for everything that was not http(s),
+    // which told anyone viewing a local PDF or HTML file that they were
+    // looking at an internal page.
+    siteEl.textContent = st.isWeb ? st.site
+      : (st.pageKind === 'file' ? 'Local file — no site to manage'
+        : (st.pageKind === 'internal' ? 'Daybreak page — no site to manage' : 'No site to manage'));
     var html = '';
     if (st.enabled && st.isWeb) {
       html += '<div class="sh-row"><span>Requests blocked on this site</span><span class="sh-count">' + st.blockedOnSite + '</span></div>' +
@@ -4181,6 +4380,8 @@
         (st.siteAllowed ? 'Block ads on this site again' : 'Always allow ads on this site') + '</button>';
     } else if (!st.enabled) {
       html += '<button type="button" class="sh-toggle" id="shieldPopEnable">Turn the ad blocker on</button>';
+    } else if (st.pageKind === 'file') {
+      html += '<div class="sh-note">This page is stored on your device — the ad blocker only applies to websites.</div>';
     } else {
       html += '<div class="sh-note">This page is part of Daybreak — the ad blocker only applies to websites.</div>';
     }

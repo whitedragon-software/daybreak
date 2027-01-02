@@ -566,11 +566,14 @@ if (window.location.protocol === 'daybreak:') {
 
     // Bookmark folders: one flat level of named groups. Members are
     // bookmarks whose folderId points at a folder; deleting a folder moves
-    // its members back to the top level (never deletes them).
+    // its members back to the top level (never deletes them). reorderFolders
+    // carries the folder order from a drag commit (the manager page and the
+    // bar's folder chips share the same gesture contract).
     listFolders: () => ipcRenderer.invoke('folders:list'),
     createFolder: (name) => ipcRenderer.invoke('folders:create', name),
     renameFolder: (id, name) => ipcRenderer.invoke('folders:rename', { id, name }),
     deleteFolder: (id) => ipcRenderer.invoke('folders:delete', id),
+    reorderFolders: (orderedIds) => ipcRenderer.send('folders:reorder', orderedIds),
 
     getHistory: () => ipcRenderer.invoke('history:list'),
     removeHistory: (id) => ipcRenderer.invoke('history:remove', id),

@@ -1542,10 +1542,25 @@ function layout(st) {
     return;
   }
 
-  // Normal single-tab layout.
+  // Normal single-tab layout. A paint-held tab (a fresh tab still loading
+  // its real target over a reused warm spare) stays out of the way: its
+  // view keeps 0x0 and the tab that was in front when it was created keeps
+  // the content area, so the user never sees the spare's parked homepage
+  // flash past before the target paints.
+  const activeTabObj = st.tabs.get(st.activeId) || null;
+  const holding = activeTabObj && activeTabObj.paintHold ? activeTabObj : null;
   for (const [id, tab] of st.tabs) {
     if (!tab.view) continue; // discarded by Memory Saver — nothing to lay out until revived
-    if (id === st.activeId) {
+    if (holding) {
+      // While the hold is up: the held tab and every bystander go 0x0, the
+      // cover tab (the one that was active when the held tab was created)
+      // fills the content area. A cover that was closed meanwhile cannot
+      // keep anything on screen — everything just stays blank for the
+      // last frames of the hold (bounded by the safety timer).
+      const coverId = holding._paintHoldCover;
+      const onScreen = tab.id === coverId && st.tabs.has(coverId) && st.tabs.get(coverId).view;
+      tab.view.setBounds(onScreen ? { x: 0, y: tabTop, width, height: Math.max(0, height - tabTop) } : { x: 0, y: 0, width: 0, height: 0 });
+    } else if (id === st.activeId) {
       tab.view.setBounds({ x: 0, y: tabTop, width, height: Math.max(0, height - tabTop) });
     } else {
       tab.view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
@@ -3451,6 +3466,9 @@ function attachTabListeners(st, id, tab) {
   });
 
   wc.on('did-navigate', (_e, navUrl) => {
+    // The paint-hold's whole purpose was the first committed navigation of
+    // the target — the moment it lands, the tab can take the screen.
+    releasePaintHold(st, id);
     // The error page lives at daybreak://error?…, but the ADDRESS BAR and
     // the tab strip must keep showing the URL that failed (Chrome does the
     // same). Navigation events that carry the error page's own URL are
@@ -3846,6 +3864,21 @@ function reloadTab(tab) {
   wc.reload();
 }
 
+// Drops a tab's paint-hold: the target document is ready (or the safety
+// timer fired), so the tab's view joins layout normally and the tab that
+// kept the screen warm steps out. The layout key must be bumped manually —
+// the window, size and active id have not changed, so the memoized layout()
+// would otherwise skip the pass that swaps the two views.
+function releasePaintHold(st, id) {
+  const tab = st && st.tabs ? st.tabs.get(id) : null;
+  if (!tab || !tab.paintHold) return;
+  tab.paintHold = false;
+  tab._paintHoldCover = null;
+  if (tab._paintHoldTimer) { clearTimeout(tab._paintHoldTimer); tab._paintHoldTimer = null; }
+  st.lastLayoutKey = null;
+  layout(st);
+}
+
 function createTab(st, url, opts) {
   if (!winAlive(st)) return null;
   const id = randomUUID();
@@ -3931,9 +3964,26 @@ function createTab(st, url, opts) {
     // both calls are safe no-ops.
     try { view.webContents.stop(); } catch (e) { /* nothing loading */ }
     try { view.webContents.navigationHistory.clear(); } catch (e) { /* fresh enough */ }
+    // Paint-hold: a warm spare sits parked on the internal homepage — its
+    // document is already parsed and painted, and the moment it becomes the
+    // visible tab it shows THAT page for the few frames the real target
+    // needs to load. Opening the Apps page (or any other internal page) from
+    // the homepage therefore flashed the homepage first and the target a
+    // beat later. While `paintHold` is up the view stays out of layout and
+    // the tab that was in front stays on screen; the hold releases on the
+    // target's first committed navigation (plus a safety timer), and the
+    // swap then lands on the target itself.
+    tab.paintHold = true;
+    view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    tab._paintHoldCover = st.activeId; // the tab that keeps the screen warm meanwhile
     view.webContents.loadURL(target)
       .then(() => restorePageState(st, id))
       .catch(() => { /* error page or aborted load — nothing to restore into */ });
+    // Safety net: whatever happens (an aborted load, an error page the
+    // listeners never see commit, a wedged renderer) the hold can never
+    // outlive a few seconds — a tab stuck invisible would read as a dead
+    // click, which is strictly worse than the old brief flash.
+    tab._paintHoldTimer = setTimeout(() => releasePaintHold(st, id), 4000);
   }
 
   if (opts && opts.background) {
@@ -4754,6 +4804,11 @@ function setActiveTab(st, id) {
   tab.lastActiveAt = Date.now();
   tab.everVisible = true;
   st.activeId = id;
+  // Clicking a still paint-held tab brings it back on screen the honest way:
+  // the hold (which exists only to keep a reused spare's parked page out of
+  // sight during the first frames of a NEW tab's load) ends, and the user
+  // sees that tab — never the tab the hold was keeping warm.
+  if (tab.paintHold) releasePaintHold(st, id);
   // The Screenshot app's "capture the page you were looking at" needs the
   // last WEB page this window had in front of it (shooting the app itself is
   // useless) — record it here, the one moment a tab is verifiably on screen.
@@ -8291,6 +8346,85 @@ async function cdpShot(wc, opts) {
   }
 }
 
+// The compositor frame grab, through CDP screencast. Unlike
+// Page.captureScreenshot — which answers "Compositing surface not
+// initialized or has zero size" for a view that is not being composited —
+// screencast asks the renderer to PRODUCE frames, and with background
+// throttling disabled (the caller turns it off before this runs) a covered
+// view keeps producing them. This is the fallback that reads a background
+// tab's pixels while the tab stays exactly where it is.
+async function cdpScreencastShot(wc) {
+  let attached = false;
+  try {
+    wc.debugger.attach('1.3');
+    attached = true;
+    const frame = await new Promise((resolve) => {
+      let done = false;
+      const finish = (buf) => {
+        if (done) return;
+        done = true;
+        try { wc.debugger.removeListener('message', onMsg); } catch (e) { /* already detached */ }
+        resolve(buf && buf.length ? buf : null);
+      };
+      const onMsg = (_ev, method, params) => {
+        if (done || method !== 'Page.screencastFrame' || !params) return;
+        try { wc.debugger.sendCommand('Page.screencastFrameAck', { sessionId: params.metadata && params.metadata.sessionId }).catch(() => {}); } catch (e) { /* ack is cosmetic */ }
+        try { finish(Buffer.from(params.data, 'base64')); } catch (e) { finish(null); }
+      };
+      wc.debugger.on('message', onMsg);
+      wc.debugger.sendCommand('Page.startScreencast', { format: 'png', everyNthFrame: 1 }).catch(() => {});
+      try { wc.invalidate(); } catch (e) { /* best effort */ }
+      setTimeout(() => finish(null), SHOT_CAPTURE_TIMEOUT + 900);
+    });
+    return frame;
+  } catch (e) {
+    return null;
+  } finally {
+    if (attached) {
+      try { wc.debugger.sendCommand('Page.stopScreencast').catch(() => {}); } catch (e) { /* best effort */ }
+      try { wc.debugger.detach(); } catch (e) { /* already gone */ }
+    }
+  }
+}
+
+// The certain fallback: the target view is briefly re-added at the TOP of
+// the window's view stack, so the compositor genuinely paints it for a
+// moment, then its original z-position is restored. This always produces
+// pixels (the view is really visible while the capture runs) — it is the
+// path that turns "This page cannot be captured" into a working shot even
+// for a tab the compositor had fully parked. The swing costs a brief visual
+// swap on the tab in front, which the Screenshot app's busy state frames as
+// the capture itself.
+async function raisedCapture(st, view) {
+  const cv = st.win.contentView;
+  let origIndex = -1;
+  try {
+    if (!cv || !view || view.webContents.isDestroyed()) return null;
+    origIndex = cv.children.indexOf(view);
+    if (origIndex === -1) return null; // discarded view — nothing attached to raise
+    cv.removeChildView(view);
+    cv.addChildView(view); // re-add at the top of the stack
+    try { view.webContents.invalidate(); } catch (e) { /* best effort */ }
+    await shotSleep(170);
+    let img = await timed(view.webContents.capturePage(), SHOT_CAPTURE_TIMEOUT + 500);
+    if (!img || img.isEmpty()) {
+      await shotSleep(240); // one patient re-try after a longer settle
+      img = await timed(view.webContents.capturePage(), SHOT_CAPTURE_TIMEOUT + 500);
+    }
+    if (img && !img.isEmpty()) return img.toPNG();
+    return (await cdpShot(view.webContents)) || null;
+  } catch (e) {
+    return null;
+  } finally {
+    if (cv && view && view.webContents && !view.webContents.isDestroyed() && origIndex !== -1) {
+      try {
+        cv.removeChildView(view);
+        cv.addChildView(view, Math.min(origIndex, cv.children.length));
+      } catch (e) { /* cosmetic — layout() re-asserts bounds on the next pass */ }
+    }
+  }
+}
+
 // The visible-area capture of a view. A BACKGROUND tab's view sits at 0x0
 // (capturePage of a zero-sized view returns an empty image), so for the brief
 // capture the view is temporarily given the window's content size at the
@@ -8316,11 +8450,26 @@ async function captureViewAtFullSize(st, view) {
     }
     try { wc.setBackgroundThrottling(false); } catch (e) { /* older builds */ }
     try { wc.invalidate(); } catch (e) { /* best effort */ }
-    // Visible surface first (fast and exact when it paints), the CDP frame
-    // grab second (works for background, occluded and hidden views alike).
-    const img = await timed(wc.capturePage(), SHOT_CAPTURE_TIMEOUT);
+    // The ladder, most convenient first:
+    //   1. the plain visible capture (fast and exact when the view paints);
+    //   2. capturePage with stayHidden/stayAwake — Electron's own hidden-
+    //      page capture path, which works for covered views that refuse
+    //      the plain call;
+    //   3. the CDP screencast frame (the renderer PRODUCES frames with
+    //      throttling off, even while covered);
+    //   4. the CDP one-shot frame grab;
+    //   5. raisedCapture — the view is brought to the top of the stack for
+    //      the moment of the shot, which the compositor cannot refuse.
+    let img = null;
+    try { img = await timed(wc.capturePage(), SHOT_CAPTURE_TIMEOUT); } catch (e) { img = null; }
+    if (!img || img.isEmpty()) {
+      try { img = await timed(wc.capturePage({ stayHidden: true, stayAwake: true }), SHOT_CAPTURE_TIMEOUT); } catch (e) { img = null; }
+    }
     if (img && !img.isEmpty()) return img.toPNG();
-    return (await cdpShot(wc)) || null;
+    let png = await cdpScreencastShot(wc);
+    if (!png) png = await cdpShot(wc);
+    if (png) return png;
+    return (await raisedCapture(st, view)) || null;
   } catch (e) {
     return null;
   } finally {
@@ -8432,15 +8581,27 @@ async function captureScreen(st, hideWindow) {
     const tw = Math.max(640, target ? target.bounds.width : 1280);
     const th = Math.max(480, target ? target.bounds.height : 720);
     const sf = (target && target.scaleFactor) || 1;
-    const sources = await timed(desktopCapturer.getSources({
-      types: ['screen'],
-      thumbnailSize: { width: Math.round(tw * sf), height: Math.round(th * sf) }
-    }), 6000);
-    if (!sources || !sources.length) return { ok: false, error: 'The screen could not be captured.' };
-    let src = target ? sources.find((s) => String(s.display_id || '') === String(target.id)) : null;
-    if (!src) src = sources[0];
-    const img = src && src.thumbnail;
-    if (!img || img.isEmpty()) return { ok: false, error: 'The screen could not be captured.' };
+    // Two attempts: full resolution first, then a plain-1080p retry. Some
+    // GPU/driver combinations fail the oversized thumbnail silently (an
+    // empty image, no error), and a second pass at a size every display
+    // pipeline handles brings the shot home.
+    const grabs = [
+      { width: Math.round(tw * sf), height: Math.round(th * sf) },
+      { width: 1920, height: 1080 }
+    ];
+    let img = null;
+    for (const size of grabs) {
+      const sources = await timed(desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: size
+      }), 6000);
+      if (!sources || !sources.length) continue;
+      let src = target ? sources.find((s) => String(s.display_id || '') === String(target.id)) : null;
+      if (!src) src = sources[0];
+      const candidate = src && src.thumbnail;
+      if (candidate && !candidate.isEmpty()) { img = candidate; break; }
+    }
+    if (!img) return { ok: false, error: 'The screen could not be captured.' };
     return { ok: true, png: img.toPNG() };
   } catch (e) {
     return { ok: false, error: 'The screen could not be captured.' };
@@ -8515,15 +8676,17 @@ async function takeScreenshot(st, tab, mode, hideWindow) {
   }
   const id = randomUUID();
   const at = Date.now();
-  // "Hide Daybreak while capturing": the window drops out for the duration —
-  // essential for the screen mode (capture what is BEHIND Daybreak) and
-  // harmless for the page modes (the capture paths work while hidden). The
-  // window always comes back, in every path below.
+  // "Hide Daybreak while capturing" applies to the SCREEN mode only — that
+  // is the mode whose whole point is showing what is BEHIND the browser, so
+  // the window drops out while desktopCapturer reads the display and comes
+  // straight back (the hide itself runs inside captureScreen). The page and
+  // window modes never hide the window: a hidden window's compositor stops
+  // painting entirely, so every one of those captures used to read back as
+  // empty while the option's default-on checkbox silently hid the window
+  // under them — the user pressed any capture button and got "This page
+  // cannot be captured" for every mode with nothing on screen. The pixels
+  // those modes need are Daybreak's OWN, which hiding can only destroy.
   let hiddenForCapture = false;
-  if (hideWindow && kind !== 'screen' && st.win.isVisible()) {
-    try { st.win.hide(); hiddenForCapture = true; } catch (e) { /* already hidden */ }
-    if (hiddenForCapture) await shotSleep(300);
-  }
   try {
     if (kind === 'screen') {
       const r = await captureScreen(st, hideWindow !== false);
@@ -9635,8 +9798,8 @@ ipcMain.handle('tabs:archive', async (_e, id) => {
 //   - at the moment a tab is DISCARDED (tier 3 / pressure / force-fresh) →
 //     _memGoneMB: the process dies, so its whole working set at death is
 //     what came back to the system.
-// Every measurement failure is silent — a hover row that says nothing is
-// strictly better than a wrong number.
+// A failed measurement answers honestly instead of silently: the hover row
+// still reports the park, just without a number it does not have.
 function tabWorkingSetMB(wc) {
   if (!wc || wc.isDestroyed()) return 0;
   const pid = safeCall(() => wc.getOSProcessId(), 0);
@@ -9644,7 +9807,9 @@ function tabWorkingSetMB(wc) {
   try {
     const m = app.getAppMetrics().find((x) => x.pid === pid);
     if (!m || !m.memory) return 0;
-    return Math.round((m.memory.workingSetSize || 0) / 1024); // KB → MB
+    // One decimal of MB: a whole-MB figure rounds a small parked tab down to
+    // 0, which then read as "nothing was saved" in the hover card.
+    return Math.round(((m.memory.workingSetSize || 0) / 1024) * 10) / 10; // KB → MB
   } catch (e) { return 0; }
 }
 
@@ -9652,18 +9817,30 @@ function tabWorkingSetMB(wc) {
 // tabs the Memory Saver actually parked: frozen (tier 2 — saving is the
 // park-time working set minus what the frozen process still holds) or
 // discarded (tier 3 — the whole renderer working set at death). Memory
-// Saver off → no answer; the row simply never shows.
+// Saver off → no answer; the row simply never shows. A measurement that
+// failed (no process metrics, a zero working set) still answers with
+// savedMB: null — the card then shows the park WITHOUT a made-up number,
+// because "hover a parked tab and learn nothing" was the report.
 ipcMain.handle('tabs:memInfo', (_e, id) => {
   if (settings.memorySaverEnabled !== true) return null;
   const hit = findTab(id);
   if (!hit) return null;
   const tab = hit.tab;
-  if (tab.frozen && tab._memAtParkMB > 0) {
-    const now = tab.view && !tab.view.webContents.isDestroyed() ? tabWorkingSetMB(tab.view.webContents) : 0;
-    const saved = Math.max(0, tab._memAtParkMB - now);
-    return saved >= 1 ? { tier: 'frozen', savedMB: saved } : null;
+  if (tab.frozen) {
+    if (tab._memAtParkMB > 0) {
+      const now = tab.view && !tab.view.webContents.isDestroyed() ? tabWorkingSetMB(tab.view.webContents) : 0;
+      const saved = Math.max(0, Math.round((tab._memAtParkMB - now) * 10) / 10);
+      if (saved >= 0.1) return { tier: 'frozen', savedMB: saved, parkedMB: tab._memAtParkMB };
+      // Frozen but the process has not given anything measurable back yet —
+      // still a parked tab; the card says so without inventing a figure.
+      return { tier: 'frozen', savedMB: null, parkedMB: tab._memAtParkMB };
+    }
+    return { tier: 'frozen', savedMB: null };
   }
-  if (!tab.view && tab._memGoneMB > 0) return { tier: 'discarded', savedMB: tab._memGoneMB };
+  if (!tab.view && tab._memGoneMB > 0) {
+    return { tier: 'discarded', savedMB: tab._memGoneMB };
+  }
+  if (!tab.view) return { tier: 'discarded', savedMB: null };
   return null;
 });
 
@@ -10164,6 +10341,25 @@ ipcMain.handle('folders:delete', (_e, id) => {
   saveBookmarks();
   pushStateAll();
   return { ok: true, folders: bookmarkFolders, bookmarks };
+});
+// Folder chips on the bookmarks bar drag-reorder among themselves, the same
+// gesture the bookmark chips have always had. The payload is the full
+// folder-chip order from the bar; unknown ids are ignored, folders missing
+// from the payload keep their relative order at the end (a drag commit is
+// always built from the live DOM, so this is only a corruption guard).
+ipcMain.on('folders:reorder', (_e, payload) => {
+  const ids = Array.isArray(payload) ? payload.filter((x) => typeof x === 'string') : null;
+  if (!ids || !ids.length) return;
+  const byId = new Map(bookmarkFolders.map((f) => [f.id, f]));
+  const next = [];
+  for (const id of ids) {
+    const f = byId.get(id);
+    if (f) { next.push(f); byId.delete(id); }
+  }
+  for (const f of byId.values()) next.push(f);
+  bookmarkFolders = next;
+  saveBookmarks();
+  pushStateAll();
 });
 
 // ---------------- IPC: history ----------------
@@ -13600,15 +13796,19 @@ ipcMain.handle('adblock:siteState', (_e, payload) => {
   // otherwise read as e.g. "settings" and look like a real site).
   let host = '';
   let isWeb = false;
+  let pageKind = 'other'; // 'web' | 'internal' | 'file' — for the popover's honest label
   try {
     const u = new URL(url);
-    if (/^https?:$/i.test(u.protocol)) { host = u.hostname; isWeb = true; }
+    if (/^https?:$/i.test(u.protocol)) { host = u.hostname; isWeb = true; pageKind = 'web'; }
+    else if (/^daybreak:$/i.test(u.protocol)) pageKind = 'internal';
+    else if (/^file:$/i.test(u.protocol)) pageKind = 'file';
   } catch (err) { /* non-URL */ }
   const site = isWeb ? adSiteKey(host) : '';
   return {
     enabled: settings.adBlockEnabled !== false,
     site,
     isWeb,
+    pageKind,
     siteAllowed: site ? adAllowSiteSet.has(site) : false,
     blockedOnSite: site ? (adBlockStats.bySite[site] || 0) : 0,
     blockedTotal: adBlockStats.total

@@ -156,10 +156,18 @@ contextBridge.exposeInMainWorld('api', {
   // offers rename and delete, both resolved in main.js (a delete there only
   // unfiles the members — it never deletes bookmarks). Shapes match the
   // daybreak:// bridge in tab-preload.js so both UIs behave identically.
+  // reorderFolders carries the folder-chip order from the bar's drag commit
+  // — folder chips drag-reorder among themselves, same gesture as the chips.
   listFolders: () => ipcRenderer.invoke('folders:list'),
   createFolder: (name) => ipcRenderer.invoke('folders:create', name),
   renameFolder: (id, name) => ipcRenderer.invoke('folders:rename', { id, name }),
   deleteFolder: (id) => ipcRenderer.invoke('folders:delete', id),
+  reorderFolders: (orderedIds) => ipcRenderer.send('folders:reorder', orderedIds),
+
+  // The URL bar's right-click menu reads the clipboard through the main
+  // process (the same trusted reader the internal pages use) — "Paste and
+  // go" and "Paste" both need the text without leaving the sandbox.
+  readClipboardText: () => ipcRenderer.invoke('clip:read'),
 
   // settings (adBlockEnabled lives in here too — see settings:get/set in main.js)
   getSettings: () => ipcRenderer.invoke('settings:get'),

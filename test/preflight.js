@@ -732,6 +732,62 @@ check(pagesSrc.includes('function availWidth()') && !pagesSrc.includes('clientWi
 check(pagesSrc.includes('relayoutReQueued'), 'pages: one guarded re-layout settles the exact fill once the scrollbar is real');
 check(pagesSrc.includes('((page.rotate || 0) + rotation) % 360'), 'pages: user rotation adds to a page built-in /Rotate instead of replacing it');
 
+// ---- S3. this round: print, app shell, folder drags, url bar, site rules --
+section('S3  PDF print + app shell + folder drag + url bar + site rules');
+
+// PDF printing: toolbar button, print sheet, media-only visibility, ink composite
+check(pagesSrc.includes("id=\"pvPrint\"") && pagesSrc.includes('I.print'), 'pdf print: the toolbar Print button exists with its icon');
+check(pagesSrc.includes('id="pvPrintRoot"') && pagesSrc.includes('#pvPrintRoot { display: none; }'), 'pdf print: a hidden print sheet container is rendered');
+check(pagesSrc.includes('@media print') && pagesSrc.includes('#pvPrintRoot canvas'), 'pdf print: print media shows ONLY the sheet, one canvas per page break');
+check(pagesSrc.includes('async function printDocument()') && pagesSrc.includes('window.print()'), 'pdf print: the pipeline builds the sheet then calls window.print()');
+check(pagesSrc.includes('printStrokeCtx(ctx, vp, p)') && pagesSrc.includes('convertToViewportPoint'), 'pdf print: annotations are composited onto the paper');
+check(pagesSrc.includes("scale: ACTUAL, rotation: totalRot"), 'pdf print: pages print at true physical size with the user rotation');
+check(pagesSrc.includes("addEventListener('afterprint'"), 'pdf print: the sheet is torn down on afterprint (raster memory is bounded)');
+check(pagesSrc.includes("e.key.toLowerCase() === 'p'"), 'pdf print: Ctrl+P prints from the reader');
+
+// Apps hub: designed icons + the app shell (Back to apps only)
+check(pagesSrc.includes('app-card-ic') && pagesSrc.includes('app.tint') && pagesSrc.includes('app.fg'), 'apps hub: every app tile renders its own icon in its tint');
+check(pagesSrc.includes("icon: '<svg viewBox=\"0 0 24 24\"") && pagesSrc.split('icon: \'<svg').length - 1 >= 11, 'apps hub: designed icons ship for all 11 apps');
+check(pagesSrc.includes("opts.app") && pagesSrc.includes('pn-back') && pagesSrc.includes('Back to apps'), 'apps shell: the app rail carries ONLY the Back to apps link');
+for (const app of ['Time', 'Tasks', 'Currency', 'Saved pages', 'Translate', 'Clipboard']) {
+  check(pagesSrc.includes("title: '" + app + "', active: 'apps', app: true") || pagesSrc.includes("title: '" + app + "', active: '', app: true"), 'apps shell: ' + app + ' runs the app shell');
+}
+check(pagesSrc.includes('id="spBack"') && pagesSrc.includes('href="daybreak://apps"'), 'apps shell: the Screenshot page carries a back-to-apps link');
+check(pagesSrc.includes('wx-chipbtn" href="daybreak://apps"'), 'apps shell: the Weather page carries a back-to-apps link');
+const twoFaSrc = read('2FA.html') || '';
+check(twoFaSrc.includes('class="backapps"') && twoFaSrc.includes('daybreak://apps'), 'apps shell: the Authenticator page carries a back-to-apps link');
+
+// Bookmarks: folder chips drag-reorder
+check(mainSrc.includes("ipcMain.on('folders:reorder'"), 'main: folders:reorder persists the folder order');
+check(preloadSrc.includes('reorderFolders') && tabPreloadSrc.includes('reorderFolders'), 'preload: reorderFolders bridged for the bar and the manager');
+check(indexSrc.includes("bmDrag = { kind: 'folder'"), 'index: folder chips start a drag');
+check(indexSrc.includes("'.bm-chip[data-folder-id]' : '.bm-chip[data-bm-id]'"), 'index: a folder drag previews among folder chips only');
+check(indexSrc.includes('window.api.reorderFolders(folderIds)'), 'index: a folder drag commits the folder order');
+check(indexSrc.includes("bmDrag.kind !== 'folder'") && indexSrc.includes("fc.dataset.folderId !== bmDrag.fromFolder"), 'index: bookmark drags still file into folder chips (folders never nest)');
+
+// URL bar: select-all on first click + the right-click menu
+check(indexSrc.includes("if (!urlbarFocusedBeforeClick) urlbar.select();"), 'index: the first click selects the whole URL (in focus, before the drag)');
+check(indexSrc.includes('id="urlContextMenu"') && indexSrc.includes('urlCtxPasteGo') && indexSrc.includes('urlCtxSelectAll'), 'index: the URL bar right-click menu exists (Paste and go + Select all)');
+check(indexSrc.includes("urlbar.addEventListener('contextmenu'"), 'index: right-click opens the menu and selects the contents');
+check(preloadSrc.includes("readClipboardText: () => ipcRenderer.invoke('clip:read')"), 'preload: the clipboard text read is bridged for Paste and go');
+check(indexSrc.includes("urlContextMenu.classList.remove('show')"), 'index: the URL context menu joins the shared menu closer');
+
+// Memory Saver hover: the saving is always reported for a parked tab
+check(mainSrc.includes('savedMB: null') && mainSrc.includes('saved >= 0.1'), 'main: memInfo answers with the park even without a measured saving (0.1 MB precision)');
+check(indexSrc.includes('page parked, memory held in reserve'), 'index: the hover card reports the park without inventing a number');
+
+// Site-info popup: website theme + pictures rows restored; honest file labels
+check(indexSrc.includes('id="siteInfoThemeSel"') && indexSrc.includes('id="siteInfoImageSel"'), 'index: Website theme + Pictures rows are back in the site popup');
+check(indexSrc.includes('api.setSiteTheme(siteInfoUrl, themeSel.value)') && indexSrc.includes('api.setSiteImages(siteInfoUrl, imageSel.value)'), 'index: the rows write through the per-site theme/images bridges');
+check(mainSrc.includes('pageKind'), 'main: the shield state carries the page kind');
+check(indexSrc.includes("'Local file — no site to manage'"), 'index: local files are never labeled Daybreak internal pages');
+
+// The apps-page flash: paint-hold until the target commits
+check(mainSrc.includes('tab.paintHold = true') && mainSrc.includes('function releasePaintHold'), 'main: a new tab paint-holds until its target commits (no parked-homepage flash)');
+check(mainSrc.includes("releasePaintHold(st, id);\n    // The error page lives"), 'main: the hold releases on the first committed navigation');
+check(mainSrc.includes('if (tab.paintHold) releasePaintHold(st, id);'), 'main: clicking a paint-held tab releases the hold');
+check(mainSrc.includes('const holding = activeTabObj && activeTabObj.paintHold ? activeTabObj : null;'), 'main: layout keeps the cover tab on screen while the hold is up');
+
 // ---- summary -------------------------------------------------------------
 console.log('\n--------------------------------------------');
 console.log('  ' + pass + ' passed, ' + fail + ' failed');
