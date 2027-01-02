@@ -927,7 +927,6 @@
     <div class="menu-item" id="menuPasswords"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15.5" r="4.5"/><path d="M11.3 12.2 20 3.5"/><path d="m16.5 7 2.6 2.6"/></svg></span><span class="mi-label">Passwords</span></div>
     <div class="menu-item" id="menuApps"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.2"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.2"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.2"/></svg></span><span class="mi-label">Apps</span></div>
     <div class="menu-item" id="menuTranslate"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h7M7.5 5.5c0 4.4-1.7 7.8-4.8 10"/><path d="M5.5 10.2c1.3 2.3 3.4 4.1 5.9 5.3"/><path d="M12.5 20.5l4.2-10.5 4.2 10.5M13.9 16.8h5.6"/></svg></span><span class="mi-label">Translate</span></div>
-    <div class="menu-item" id="menuScreenshot"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.6l1.2-1.8a1 1 0 0 1 .83-.45h4.74a1 1 0 0 1 .83.45L16.4 6h1.6A2.5 2.5 0 0 1 20.5 8.5v8A2.5 2.5 0 0 1 18 19h-11.5A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.5" r="3.4"/></svg></span><span class="mi-label">Take screenshot</span></div>
     <div class="menu-divider"></div>
     <div class="menu-item" id="menuFind"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><line x1="20" y1="20" x2="15.3" y2="15.3"/></svg></span><span class="mi-label">Find in page</span><span class="mi-shortcut">Ctrl+F</span></div>
     <div class="menu-item" id="menuViewSource"><span class="mi-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="8.5 8 4 12 8.5 16"/><polyline points="15.5 8 20 12 15.5 16"/></svg></span><span class="mi-label">View page source</span><span class="mi-shortcut">Ctrl+U</span></div>
@@ -1786,6 +1785,20 @@
     var appended = {};
     var appendedHeaders = {};
     var lastGroup = null;
+    // Order-skip fast path: busy pages fire many state pushes per second
+    // (spinners, titles, favicons) and every one used to re-append EVERY tab
+    // element — re-appending an attached node just reorders it, but it still
+    // dirtyies the strip's layout for a pass in which, almost always, nothing
+    // moved. Walking a child index and touching the DOM only when the node
+    // is not already exactly where it belongs removes that work from the
+    // hot path; the rare real reorder still lands in the right place through
+    // insertBefore.
+    var childIdx = 0;
+    var place = function (node) {
+      if (tabstrip.childNodes[childIdx] === node) { childIdx++; return; }
+      tabstrip.insertBefore(node, tabstrip.childNodes[childIdx] || null);
+      childIdx++;
+    };
     ordered.forEach(function (tab) {
       var el = ensureTabElement(tab);
       // Busy pages fire many state pushes in quick succession; a tab whose
@@ -1803,17 +1816,17 @@
       if (grp && grp.collapsed) {
         if (!appendedHeaders[grp.id]) {
           appendedHeaders[grp.id] = true;
-          tabstrip.appendChild(ensureGroupHeader(grp, true));
+          place(ensureGroupHeader(grp, true));
         }
         return;
       }
       if (grp && tab.group !== lastGroup && !appendedHeaders[grp.id]) {
         appendedHeaders[grp.id] = true;
-        tabstrip.appendChild(ensureGroupHeader(grp, false));
+        place(ensureGroupHeader(grp, false));
       }
       lastGroup = tab.group || null;
       appended[tab.id] = true;
-      tabstrip.appendChild(el); // re-appending an already-attached node just reorders it, no re-animation
+      place(el); // re-placing an already-positioned node is now a no-op (see place above)
       if (grp) {
         var n = grpCount[grp.id], i = grpIdx[tab.id];
         var pos = n === 1 ? 'g-single' : (i === 0 ? 'g-left' : (i === n - 1 ? 'g-right' : 'g-mid'));
@@ -3126,7 +3139,6 @@
   document.getElementById('menuPasswords').addEventListener('click', function () { window.api.createTab('daybreak://passwords'); closeAllMenus(); });
   document.getElementById('menuApps').addEventListener('click', function () { window.api.createTab('daybreak://apps'); closeAllMenus(); });
   document.getElementById('menuTranslate').addEventListener('click', function () { window.api.createTab('daybreak://translate'); closeAllMenus(); });
-  document.getElementById('menuScreenshot').addEventListener('click', function () { window.api.takeScreenshot('visible'); closeAllMenus(); });
   document.getElementById('menuPerformance').addEventListener('click', function () { window.api.createTab('daybreak://performance'); closeAllMenus(); });
   document.getElementById('menuReopen').addEventListener('click', function () { window.api.reopenClosedTab(); closeAllMenus(); });
   // Lock Daybreak: cover the whole browser behind the lock password (the

@@ -1,4 +1,4 @@
-const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Menu, clipboard, dialog, safeStorage, screen, nativeImage, net, Notification, nativeTheme, powerMonitor, webContents, desktopCapturer } = require('electron');
+const { app, BaseWindow, WebContentsView, ipcMain, protocol, session, shell, Menu, clipboard, dialog, safeStorage, screen, nativeImage, net, Notification, nativeTheme, powerMonitor, webContents } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { pathToFileURL, fileURLToPath } = require('url');
@@ -748,8 +748,25 @@ function saveDownloadsNow() {
   broadcastStore('downloads');
   dlQueuePump();
 }
-function saveSettings() {
+// Settings save, write-coalesced. Every toggle, slider and select on the
+// Settings page (and every site rule, theme flip and zoom persist) funnels
+// through here, and a Settings session can fire dozens of calls per minute —
+// each one used to pay a synchronous settings.json write ON TOP of the
+// broadcast. The write is now coalesced: at most one disk write per 250ms
+// burst, serializing the LIVE settings object (so the pending write always
+// lands on the newest state). In-memory state stays authoritative and
+// immediate; before-quit flushes anything still pending, so a normal quit
+// never loses a toggle. The broadcast stays synchronous — pages re-read
+// settings from main's memory, not from disk.
+let settingsSaveTimer = null;
+function flushSettingsSave() {
+  if (settingsSaveTimer) { clearTimeout(settingsSaveTimer); settingsSaveTimer = null; }
   saveJSON('settings.json', settings);
+}
+function saveSettings() {
+  if (!settingsSaveTimer) {
+    settingsSaveTimer = setTimeout(() => { settingsSaveTimer = null; saveJSON('settings.json', settings); }, 250);
+  }
   broadcastStore('settings');
 }
 
@@ -4809,10 +4826,6 @@ function setActiveTab(st, id) {
   // sight during the first frames of a NEW tab's load) ends, and the user
   // sees that tab — never the tab the hold was keeping warm.
   if (tab.paintHold) releasePaintHold(st, id);
-  // The Screenshot app's "capture the page you were looking at" needs the
-  // last WEB page this window had in front of it (shooting the app itself is
-  // useless) — record it here, the one moment a tab is verifiably on screen.
-  if (tab.url && !/^daybreak:/i.test(tab.url)) st.lastWebTabId = id;
   layout(st);
   // A tab that JUST unfroze gets one forced repaint now that its view has
   // real bounds again — the resume commands ran while the view was still
@@ -5438,9 +5451,6 @@ function handleShortcut(st, input, sourceTabId) {
     const t = st.tabs.get(st.activeId);
     if (t && t.view) { t.view.webContents.setAudioMuted(!safeCall(() => t.view.webContents.isAudioMuted(), false)); t.statsDirty = true; pushState(st); }
   }
-  // Ctrl+Shift+S captures the page in front of you into the Screenshot app
-  // (the editor opens in a new tab; the page itself stays where it was).
-  else if (ctrl && input.shift && input.key.toLowerCase() === 's') { const t = st.tabs.get(st.activeId); if (t && t.view) takeScreenshot(st, t, 'visible'); }
   else if (input.alt && input.key === 'ArrowLeft') { goBackInTab(st, st.activeId); }
   else if (input.alt && input.key === 'ArrowRight') { const t = st.tabs.get(st.activeId); if (t && t.view && t.view.webContents.navigationHistory.canGoForward()) t.view.webContents.navigationHistory.goForward(); }
   else return;
@@ -8271,627 +8281,6 @@ ipcMain.handle('page:savedUpdate', async (_e, id) => {
   }
 });
 
-// ---------------- screenshots (daybreak://screenshot, 1.6.0) ----------------
-//
-// The Screenshot app: capture the page in front of you (the visible area, the
-// WHOLE scrollable page, or the whole Daybreak window including its chrome),
-// edit it (crop, pen, highlighter, eraser, undo/redo, rotate), then keep it —
-// every shot lands in the Screenshots folder next to the profile and its
-// index rides screenshots.json, so the gallery survives restarts. Shots are
-// renamed, deleted, opened, copied and revealed from the gallery, which shows
-// them as blocks (grid) or rows (list). The images themselves are served to
-// the gallery through the gated daybreak://shotimg route — only files named
-// by an index entry can ever be read, so no URL can probe arbitrary files.
-
-const SCREENSHOTS_DIR = path.join(app.getPath('userData'), 'Screenshots');
-let shots = loadJSON('screenshots.json', []);
-if (!Array.isArray(shots)) shots = [];
-shots = shots.filter((s) => s && typeof s === 'object' && typeof s.id === 'string');
-function saveShots() {
-  saveJSON('screenshots.json', shots.filter((d) => !d.priv));
-}
-function shotsDirReady() {
-  try { fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true }); return true; } catch (e) { return false; }
-}
-function shotFilename(title) {
-  const base = String(title || 'Screenshot').replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Screenshot';
-  return base + ' - ' + Date.now().toString(36) + randomInt(1000, 9999).toString(36) + '.png';
-}
-function shotEntryByName(name) {
-  if (!name || typeof name !== 'string') return null;
-  const lower = path.basename(String(name)).toLowerCase();
-  return shots.find((s) => s.file && path.basename(s.file).toLowerCase() === lower) || null;
-}
-
-// Every capture await below is raced against this timeout. A capture that
-// cannot produce pixels (an occluded view the compositor refuses to paint,
-// a renderer wedged mid-frame, a hidden window) used to leave the shot:take
-// promise pending FOREVER — the Screenshot app's button just sat there: no
-// toast, no editor, nothing happening. Bounded waits plus the CDP fallback
-// make every path terminate: pixels come back, or the page gets an honest
-// error message. Nothing hangs.
-const SHOT_CAPTURE_TIMEOUT = 2200;
-function shotSleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
-function timed(promise, ms) {
-  return Promise.race([
-    Promise.resolve(promise),
-    new Promise((res) => setTimeout(() => res(null), ms || SHOT_CAPTURE_TIMEOUT)),
-  ]).catch(() => null);
-}
-
-// The CDP frame grab. Page.captureScreenshot asks the compositor for a frame
-// directly — it does NOT need the view to be visibly painting — so it is the
-// primary capture for every surface that is not in front of the user
-// (background tabs, a hidden window, an occluded view) and the fallback for
-// those that are. Detached in every path: the session is borrowed for one
-// shot and nothing else.
-async function cdpShot(wc, opts) {
-  const o = opts || {};
-  let attached = false;
-  try {
-    wc.debugger.attach('1.3');
-    attached = true;
-    const out = await timed(wc.debugger.sendCommand('Page.captureScreenshot', {
-      format: 'png',
-      captureBeyondViewport: !!o.beyond,
-      clip: o.clip || undefined
-    }), SHOT_CAPTURE_TIMEOUT + 800);
-    if (!out || !out.data) return null;
-    const buf = Buffer.from(out.data, 'base64');
-    return buf.length ? buf : null;
-  } catch (e) {
-    return null;
-  } finally {
-    if (attached) { try { wc.debugger.detach(); } catch (e) { /* already gone */ } }
-  }
-}
-
-// The compositor frame grab, through CDP screencast. Unlike
-// Page.captureScreenshot — which answers "Compositing surface not
-// initialized or has zero size" for a view that is not being composited —
-// screencast asks the renderer to PRODUCE frames, and with background
-// throttling disabled (the caller turns it off before this runs) a covered
-// view keeps producing them. This is the fallback that reads a background
-// tab's pixels while the tab stays exactly where it is.
-async function cdpScreencastShot(wc) {
-  let attached = false;
-  try {
-    wc.debugger.attach('1.3');
-    attached = true;
-    const frame = await new Promise((resolve) => {
-      let done = false;
-      const finish = (buf) => {
-        if (done) return;
-        done = true;
-        try { wc.debugger.removeListener('message', onMsg); } catch (e) { /* already detached */ }
-        resolve(buf && buf.length ? buf : null);
-      };
-      const onMsg = (_ev, method, params) => {
-        if (done || method !== 'Page.screencastFrame' || !params) return;
-        try { wc.debugger.sendCommand('Page.screencastFrameAck', { sessionId: params.metadata && params.metadata.sessionId }).catch(() => {}); } catch (e) { /* ack is cosmetic */ }
-        try { finish(Buffer.from(params.data, 'base64')); } catch (e) { finish(null); }
-      };
-      wc.debugger.on('message', onMsg);
-      wc.debugger.sendCommand('Page.startScreencast', { format: 'png', everyNthFrame: 1 }).catch(() => {});
-      try { wc.invalidate(); } catch (e) { /* best effort */ }
-      setTimeout(() => finish(null), SHOT_CAPTURE_TIMEOUT + 900);
-    });
-    return frame;
-  } catch (e) {
-    return null;
-  } finally {
-    if (attached) {
-      try { wc.debugger.sendCommand('Page.stopScreencast').catch(() => {}); } catch (e) { /* best effort */ }
-      try { wc.debugger.detach(); } catch (e) { /* already gone */ }
-    }
-  }
-}
-
-// The certain fallback: the target view is briefly re-added at the TOP of
-// the window's view stack, so the compositor genuinely paints it for a
-// moment, then its original z-position is restored. This always produces
-// pixels (the view is really visible while the capture runs) — it is the
-// path that turns "This page cannot be captured" into a working shot even
-// for a tab the compositor had fully parked. The swing costs a brief visual
-// swap on the tab in front, which the Screenshot app's busy state frames as
-// the capture itself.
-async function raisedCapture(st, view) {
-  const cv = st.win.contentView;
-  let origIndex = -1;
-  try {
-    if (!cv || !view || view.webContents.isDestroyed()) return null;
-    origIndex = cv.children.indexOf(view);
-    if (origIndex === -1) return null; // discarded view — nothing attached to raise
-    cv.removeChildView(view);
-    cv.addChildView(view); // re-add at the top of the stack
-    try { view.webContents.invalidate(); } catch (e) { /* best effort */ }
-    await shotSleep(170);
-    let img = await timed(view.webContents.capturePage(), SHOT_CAPTURE_TIMEOUT + 500);
-    if (!img || img.isEmpty()) {
-      await shotSleep(240); // one patient re-try after a longer settle
-      img = await timed(view.webContents.capturePage(), SHOT_CAPTURE_TIMEOUT + 500);
-    }
-    if (img && !img.isEmpty()) return img.toPNG();
-    return (await cdpShot(view.webContents)) || null;
-  } catch (e) {
-    return null;
-  } finally {
-    if (cv && view && view.webContents && !view.webContents.isDestroyed() && origIndex !== -1) {
-      try {
-        cv.removeChildView(view);
-        cv.addChildView(view, Math.min(origIndex, cv.children.length));
-      } catch (e) { /* cosmetic — layout() re-asserts bounds on the next pass */ }
-    }
-  }
-}
-
-// The visible-area capture of a view. A BACKGROUND tab's view sits at 0x0
-// (capturePage of a zero-sized view returns an empty image), so for the brief
-// capture the view is temporarily given the window's content size at the
-// BOTTOM of the stack — the same dance the park thumbnails already do — and
-// its real bounds go back exactly as they were afterwards. Background views
-// are compositor-throttled and may never paint a fresh frame, so the plain
-// capturePage is raced against a short timeout and the CDP frame grab (which
-// does not depend on painting) covers everything it misses. THE OLD VERSION
-// AWAITED capturePage UNBOUNDED: pressing the app's capture button while the
-// target page sat behind the editor hung the whole flow — pressed it and
-// nothing happened.
-async function captureViewAtFullSize(st, view) {
-  const wc = view.webContents;
-  let old = null;
-  try {
-    const content = st.win.getContentBounds();
-    if (!content || content.width < 2 || content.height < 2) return null;
-    old = view.getBounds();
-    if (old.width < content.width || old.height < content.height) {
-      view.setBounds({ x: 0, y: 0, width: content.width, height: content.height });
-    } else {
-      old = null;
-    }
-    try { wc.setBackgroundThrottling(false); } catch (e) { /* older builds */ }
-    try { wc.invalidate(); } catch (e) { /* best effort */ }
-    // The ladder, most convenient first:
-    //   1. the plain visible capture (fast and exact when the view paints);
-    //   2. capturePage with stayHidden/stayAwake — Electron's own hidden-
-    //      page capture path, which works for covered views that refuse
-    //      the plain call;
-    //   3. the CDP screencast frame (the renderer PRODUCES frames with
-    //      throttling off, even while covered);
-    //   4. the CDP one-shot frame grab;
-    //   5. raisedCapture — the view is brought to the top of the stack for
-    //      the moment of the shot, which the compositor cannot refuse.
-    let img = null;
-    try { img = await timed(wc.capturePage(), SHOT_CAPTURE_TIMEOUT); } catch (e) { img = null; }
-    if (!img || img.isEmpty()) {
-      try { img = await timed(wc.capturePage({ stayHidden: true, stayAwake: true }), SHOT_CAPTURE_TIMEOUT); } catch (e) { img = null; }
-    }
-    if (img && !img.isEmpty()) return img.toPNG();
-    let png = await cdpScreencastShot(wc);
-    if (!png) png = await cdpShot(wc);
-    if (png) return png;
-    return (await raisedCapture(st, view)) || null;
-  } catch (e) {
-    return null;
-  } finally {
-    try { wc.setBackgroundThrottling(true); } catch (e) { /* cosmetic */ }
-    if (old && view.webContents && !view.webContents.isDestroyed()) {
-      try { view.setBounds(old); } catch (e2) { /* layout may have moved on */ }
-    }
-  }
-}
-
-// The WHOLE scrollable page, through the page's own debugger: a clip over the
-// full content size with captureBeyondViewport renders everything the page
-// can scroll to, not just the window. Clamped to a sane maximum (a runaway
-// page cannot ask for a 100,000-px canvas); any failure falls back to the
-// visible-area capture. Detached in every path — the debugger session is
-// borrowed for one shot and nothing else. Debugger round-trips are timed too:
-// a renderer that dies mid-command can no longer leave the capture pending.
-const SHOT_MAX_W = 8000;
-const SHOT_MAX_H = 12000;
-async function captureFullPage(wc) {
-  let attached = false;
-  try {
-    wc.debugger.attach('1.3');
-    attached = true;
-    const metrics = await timed(wc.debugger.sendCommand('Page.getLayoutMetrics'), SHOT_CAPTURE_TIMEOUT);
-    const size = metrics && (metrics.cssContentSize || metrics.contentContentSize);
-    const w = Math.min(SHOT_MAX_W, Math.ceil((size && size.width) || 0));
-    const h = Math.min(SHOT_MAX_H, Math.ceil((size && size.height) || 0));
-    if (!w || !h) return null;
-    const out = await timed(wc.debugger.sendCommand('Page.captureScreenshot', {
-      format: 'png',
-      captureBeyondViewport: true,
-      clip: { x: 0, y: 0, width: w, height: h, scale: 1 }
-    }), SHOT_CAPTURE_TIMEOUT + 1600);
-    if (!out || !out.data) return null;
-    const buf = Buffer.from(out.data, 'base64');
-    return buf.length ? buf : null;
-  } catch (e) {
-    return null;
-  } finally {
-    if (attached) { try { wc.debugger.detach(); } catch (e) { /* already gone */ } }
-  }
-}
-
-// The whole Daybreak window: the chrome (tab strip, toolbar, bookmarks bar —
-// the overlay's own document) plus the page beneath it. Both captures are
-// device-pixel images from the same window, so the editor can simply draw the
-// page first and the chrome on top at the chrome band's device offset — the
-// chrome's content area is transparent, so the page shows through exactly
-// where it sits in the real window. While the window is HIDDEN (the capture
-// ran with "hide Daybreak" on) nothing paints, so the chrome comes through
-// the CDP path, which does not depend on painting.
-async function captureWindowComposite(st, view) {
-  try {
-    if (!overlayAlive(st)) return null;
-    const hidden = !st.win.isVisible();
-    let chromeImg = null;
-    if (hidden) {
-      const png = await cdpShot(st.overlay.webContents);
-      if (png) chromeImg = nativeImage.createFromBuffer(png);
-    } else {
-      try { chromeImg = await timed(st.overlay.webContents.capturePage(), SHOT_CAPTURE_TIMEOUT); } catch (e) { chromeImg = null; }
-      if (!chromeImg || chromeImg.isEmpty()) {
-        const png = await cdpShot(st.overlay.webContents);
-        if (png) chromeImg = nativeImage.createFromBuffer(png);
-      }
-    }
-    if (!chromeImg || chromeImg.isEmpty()) return null;
-    let pagePng = await captureViewAtFullSize(st, view);
-    if (!pagePng) return null;
-    const scale = chromeImg.getScaleFactor() || 1;
-    return {
-      chrome: chromeImg.toPNG(),
-      page: pagePng,
-      top: Math.round(chromeHeight() * scale),
-      width: chromeImg.getSize().width,
-      height: chromeImg.getSize().height
-    };
-  } catch (e) {
-    return null;
-  }
-}
-
-// The SCREEN — everything on the display the Daybreak window sits on, from
-// desktopCapturer. This is the "capture anything, even behind Daybreak" mode:
-// the window hides first (when the page's hide option is on, which is the
-// point of the mode), the OS compositor hands over the full-resolution frame,
-// and the window comes straight back. The source is matched to the display
-// the window lives on so a multi-monitor setup captures the screen in front
-// of the user, not whichever one enumerates first.
-async function captureScreen(st, hideWindow) {
-  let hidden = false;
-  try {
-    if (hideWindow && winAlive(st) && st.win.isVisible()) {
-      try { st.win.hide(); hidden = true; } catch (e) { /* already hidden */ }
-    }
-    if (hidden) await shotSleep(340); // the OS needs a beat to actually drop the window
-    let target = null;
-    try {
-      const wb = st.win.getBounds();
-      target = screen.getDisplayNearestPoint({ x: wb.x + Math.floor(wb.width / 2), y: wb.y + Math.floor(wb.height / 2) });
-    } catch (e) { target = null; }
-    if (!target) {
-      try {
-        const all = screen.getAllDisplays();
-        target = all.slice().sort((a, b) => (b.bounds.width * b.bounds.height) - (a.bounds.width * a.bounds.height))[0] || null;
-      } catch (e) { target = null; }
-    }
-    const tw = Math.max(640, target ? target.bounds.width : 1280);
-    const th = Math.max(480, target ? target.bounds.height : 720);
-    const sf = (target && target.scaleFactor) || 1;
-    // Two attempts: full resolution first, then a plain-1080p retry. Some
-    // GPU/driver combinations fail the oversized thumbnail silently (an
-    // empty image, no error), and a second pass at a size every display
-    // pipeline handles brings the shot home.
-    const grabs = [
-      { width: Math.round(tw * sf), height: Math.round(th * sf) },
-      { width: 1920, height: 1080 }
-    ];
-    let img = null;
-    for (const size of grabs) {
-      const sources = await timed(desktopCapturer.getSources({
-        types: ['screen'],
-        thumbnailSize: size
-      }), 6000);
-      if (!sources || !sources.length) continue;
-      let src = target ? sources.find((s) => String(s.display_id || '') === String(target.id)) : null;
-      if (!src) src = sources[0];
-      const candidate = src && src.thumbnail;
-      if (candidate && !candidate.isEmpty()) { img = candidate; break; }
-    }
-    if (!img) return { ok: false, error: 'The screen could not be captured.' };
-    return { ok: true, png: img.toPNG() };
-  } catch (e) {
-    return { ok: false, error: 'The screen could not be captured.' };
-  } finally {
-    if (hidden && winAlive(st)) { try { st.win.show(); st.win.focus(); } catch (e) { /* gone */ } }
-  }
-}
-
-// Which tab object an explicit picker pick names — the tab object does not
-// carry its own key, so the id is looked up through the window's map.
-function tabIdOf(st, tab) {
-  for (const [id, t] of st.tabs) { if (t === tab) return id; }
-  return null;
-}
-
-// Captures waiting for their editor. The flow is capture → editor tab: main
-// takes the pixels, hands them over under a one-time id, and the editor page
-// pulls them with shot:pending. Swept like everything transient.
-const pendingShots = new Map();
-const PENDING_SHOT_TTL = 30 * 60 * 1000;
-setInterval(() => {
-  const now = Date.now();
-  for (const [id, p] of pendingShots) { if (now - p.at > PENDING_SHOT_TTL) pendingShots.delete(id); }
-}, 5 * 60 * 1000).unref();
-
-// Which tab a capture names: an explicit tab wins (menu, shortcut, the
-// app's page picker); the app page's own buttons shoot the last WEB page
-// the window had in front of it — capturing the screenshot app's own
-// chrome is useless.
-function resolveShotSource(st, sender) {
-  if (sender) {
-    const active = st.tabs.get(st.activeId);
-    let senderTab = null;
-    for (const [, t] of st.tabs) {
-      if (t.view && !t.view.webContents.isDestroyed() && t.view.webContents === sender) { senderTab = t; break; }
-    }
-    if (senderTab) {
-      const onAppPage = /^daybreak:\/\/screenshot/i.test(senderTab.url || '') || (active && active === senderTab && /^daybreak:\/\/screenshot/i.test(active.url || ''));
-      if (onAppPage) {
-        const last = st.lastWebTabId ? st.tabs.get(st.lastWebTabId) : null;
-        if (last && last.view && !last.view.webContents.isDestroyed()) return last;
-        return null; // no web page to shoot yet — the handler says so honestly
-      }
-      return active || senderTab;
-    }
-  }
-  return st.tabs.get(st.activeId) || null;
-}
-
-async function takeScreenshot(st, tab, mode, hideWindow) {
-  if (!st || !winAlive(st)) return { ok: false, error: 'No window to capture from.' };
-  if (st.win.isMinimized()) return { ok: false, error: 'The window is minimized — bring it back up first.' };
-  const kind = mode === 'full' ? 'full' : (mode === 'window' ? 'window' : (mode === 'screen' ? 'screen' : 'visible'));
-  if (kind !== 'screen') {
-    if (!tab || !tab.view || tab.view.webContents.isDestroyed()) return { ok: false, error: 'There is no page to capture.' };
-    // A frozen tab cannot be captured (its renderer is paused); wake it and
-    // give the resume a beat to land before pointing capture engines at it.
-    // The wake never reloads the page — the freeze keeps the DOM in RAM and
-    // the resume restores it exactly where it was.
-    if (tab.frozen) {
-      try { unfreezeTab(st, tabIdOf(st, tab)); } catch (e) { /* best effort */ }
-      await shotSleep(700);
-      if (!tab.view || tab.view.webContents.isDestroyed()) return { ok: false, error: 'There is no page to capture.' };
-    }
-  }
-  const wc = kind === 'screen' ? null : tab.view.webContents;
-  let url = '';
-  let title = '';
-  if (wc) {
-    try { url = wc.getURL() || ''; } catch (e) { /* gone */ }
-    try { title = wc.getTitle() || ''; } catch (e) { /* cosmetic */ }
-  }
-  const id = randomUUID();
-  const at = Date.now();
-  // "Hide Daybreak while capturing" applies to the SCREEN mode only — that
-  // is the mode whose whole point is showing what is BEHIND the browser, so
-  // the window drops out while desktopCapturer reads the display and comes
-  // straight back (the hide itself runs inside captureScreen). The page and
-  // window modes never hide the window: a hidden window's compositor stops
-  // painting entirely, so every one of those captures used to read back as
-  // empty while the option's default-on checkbox silently hid the window
-  // under them — the user pressed any capture button and got "This page
-  // cannot be captured" for every mode with nothing on screen. The pixels
-  // those modes need are Daybreak's OWN, which hiding can only destroy.
-  let hiddenForCapture = false;
-  try {
-    if (kind === 'screen') {
-      const r = await captureScreen(st, hideWindow !== false);
-      if (!r.ok) return r;
-      pendingShots.set(id, { kind, png: r.png, at, meta: shotMeta(tab, url, title, kind) });
-    } else if (kind === 'window') {
-      const comp = await captureWindowComposite(st, tab.view);
-      if (!comp) return { ok: false, error: 'The window could not be captured.' };
-      pendingShots.set(id, { kind, comp, at, meta: shotMeta(tab, url, title, kind) });
-    } else if (kind === 'full') {
-      let png = await captureFullPage(wc);
-      if (!png) png = await captureViewAtFullSize(st, tab.view);
-      if (!png) return { ok: false, error: 'The page could not be captured.' };
-      pendingShots.set(id, { kind, png, at, meta: shotMeta(tab, url, title, kind) });
-    } else {
-      const png = await captureViewAtFullSize(st, tab.view);
-      if (!png) return { ok: false, error: 'The page could not be captured.' };
-      pendingShots.set(id, { kind, png, at, meta: shotMeta(tab, url, title, kind) });
-    }
-  } finally {
-    if (hiddenForCapture && winAlive(st)) {
-      try { st.win.show(); st.win.focus(); } catch (e) { /* gone */ }
-    }
-  }
-  while (pendingShots.size > 16) {
-    const oldest = [...pendingShots.entries()].sort((a, b) => a[1].at - b[1].at)[0];
-    if (!oldest) break;
-    pendingShots.delete(oldest[0]);
-  }
-  // The editor opens in a NEW tab, so the page that was captured stays put.
-  createTab(st, 'daybreak://screenshot?edit=' + encodeURIComponent(id));
-  return { ok: true, id };
-}
-function shotMeta(tab, url, title, kind) {
-  return {
-    source: url,
-    title: String(title || '').slice(0, 200),
-    kind,
-    host: (() => { try { return url ? new URL(url).hostname : ''; } catch (e) { return ''; } })()
-  };
-}
-
-// The gallery's image route. Only a file named by an index entry can be read
-// — the name is matched against the store, never used as a path directly.
-function serveShotImage(request) {
-  let name = '';
-  try { name = new URL(request.url).searchParams.get('name') || ''; } catch (e) { name = ''; }
-  const entry = shotEntryByName(name);
-  if (!entry || !entry.file) return new Response('Not found', { status: 404 });
-  try {
-    const buf = fs.readFileSync(entry.file);
-    return new Response(buf, { headers: { 'content-type': 'image/png', 'cache-control': 'no-cache' } });
-  } catch (e) {
-    return new Response('Not found', { status: 404 });
-  }
-}
-
-ipcMain.handle('shot:take', async (e, payload) => {
-  const st = stateFromEvent(e);
-  if (!st || !winAlive(st)) return { ok: false, error: 'No window to capture from.' };
-  const p = payload || {};
-  let tab = null;
-  if (p.tabId) {
-    // An explicit pick from the app's page picker: capture THAT tab, even
-    // though it sits in the background. The tab must belong to this window
-    // and still have a live view; a discarded (Memory Saver) tab is revived
-    // by the capture path itself, a closed one is reported honestly.
-    const t = st.tabs.get(String(p.tabId));
-    if (!t || !t.view || t.view.webContents.isDestroyed()) return { ok: false, error: 'That page is gone — it may have been closed.' };
-    tab = t;
-  } else {
-    tab = resolveShotSource(st, e.sender);
-    if (!tab) return { ok: false, error: 'Open a page first — there is nothing to capture yet.' };
-  }
-  return takeScreenshot(st, tab, p.mode, p.hideWindow);
-});
-// The page picker's source list: every tab in THIS window with a live view,
-// title + url + host, whether it is the active tab, and whether it is
-// currently frozen (the picker shows the badge; the capture wakes it).
-ipcMain.handle('shot:tabs', async (e) => {
-  const st = stateFromEvent(e);
-  if (!st || !winAlive(st)) return { ok: false, error: 'No window to list.' };
-  const items = [];
-  for (const [id, t] of st.tabs) {
-    if (!t.view || t.view.webContents.isDestroyed()) continue;
-    let url = '';
-    let title = '';
-    try { url = t.view.webContents.getURL() || ''; } catch (err) { url = ''; }
-    try { title = t.view.webContents.getTitle() || ''; } catch (err) { title = ''; }
-    if (/^about:blank/i.test(url)) url = '';
-    items.push({
-      id: String(id),
-      title: String(title || url || 'Untitled').slice(0, 160),
-      url: String(url).slice(0, 500),
-      host: (() => { try { return url ? new URL(url).hostname : ''; } catch (err) { return ''; } })(),
-      active: id === st.activeId,
-      frozen: !!t.frozen
-    });
-  }
-  return { ok: true, items };
-});
-ipcMain.handle('shot:pending', async (e, payload) => {
-  const id = payload && payload.id;
-  const p = pendingShots.get(id);
-  if (!p) return { ok: false, error: 'That capture is no longer waiting to be edited.' };
-  if (p.kind === 'window') {
-    return { ok: true, kind: 'window', chrome: p.comp.chrome, page: p.comp.page, top: p.comp.top, width: p.comp.width, height: p.comp.height, meta: p.meta };
-  }
-  return { ok: true, kind: p.kind, png: p.png, meta: p.meta };
-});
-ipcMain.handle('shot:save', async (e, payload) => {
-  const st = stateFromEvent(e);
-  if (!st || !winAlive(st)) return { ok: false, error: 'No window to save into.' };
-  const p = payload || {};
-  const raw = p.png instanceof ArrayBuffer ? Buffer.from(p.png) : null;
-  if (!raw || !raw.length) return { ok: false, error: 'The edited image never arrived.' };
-  const title = String(p.title || '').replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) || ('Screenshot ' + new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }));
-  if (!shotsDirReady()) return { ok: false, error: 'The Screenshots folder could not be created.' };
-  const file = path.join(SCREENSHOTS_DIR, shotFilename(title));
-  try { fs.writeFileSync(file, raw); } catch (err) {
-    return { ok: false, error: 'The screenshot could not be written to disk.' };
-  }
-  let dims = { width: 0, height: 0 };
-  try {
-    const img = nativeImage.createFromBuffer(raw);
-    const size = img.getSize();
-    dims = { width: size.width, height: size.height };
-  } catch (err) { /* cosmetic metadata only */ }
-  const entry = {
-    id: randomUUID(),
-    file,
-    title,
-    width: dims.width,
-    height: dims.height,
-    size: raw.length,
-    createdAt: Date.now(),
-    source: (p.meta && p.meta.source) || '',
-    host: (p.meta && p.meta.host) || '',
-    kind: (p.meta && p.meta.kind) || 'visible',
-    priv: !!st.priv
-  };
-  shots.unshift(entry);
-  if (shots.length > 500) shots = shots.slice(0, 500);
-  saveShots();
-  broadcastStore('screenshots');
-  if (p.id) pendingShots.delete(p.id);
-  return { ok: true, entry: { id: entry.id, title: entry.title, width: entry.width, height: entry.height, size: entry.size, createdAt: entry.createdAt, name: path.basename(entry.file), source: entry.source, host: entry.host, kind: entry.kind } };
-});
-ipcMain.handle('shot:copy', async (e, payload) => {
-  const p = payload || {};
-  const raw = p.png instanceof ArrayBuffer ? Buffer.from(p.png) : null;
-  if (!raw || !raw.length) return { ok: false, error: 'Nothing to copy.' };
-  const img = nativeImage.createFromBuffer(raw);
-  if (img.isEmpty()) return { ok: false, error: 'That image could not be placed on the clipboard.' };
-  clipboard.writeImage(img);
-  return { ok: true };
-});
-ipcMain.handle('shot:list', async () => {
-  return {
-    ok: true,
-    dir: SCREENSHOTS_DIR,
-    items: shots.map((s) => ({ id: s.id, title: s.title, width: s.width, height: s.height, size: s.size, createdAt: s.createdAt, name: path.basename(s.file), source: s.source, host: s.host, kind: s.kind, priv: !!s.priv }))
-  };
-});
-ipcMain.handle('shot:rename', async (e, payload) => {
-  const p = payload || {};
-  const entry = shots.find((s) => s.id === p.id);
-  if (!entry) return { ok: false, error: 'That screenshot is gone.' };
-  const title = String(p.title || '').replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
-  if (!title) return { ok: false, error: 'Give the screenshot a name.' };
-  entry.title = title;
-  saveShots();
-  broadcastStore('screenshots');
-  return { ok: true, title: entry.title };
-});
-ipcMain.handle('shot:delete', async (e, payload) => {
-  const p = payload || {};
-  const entry = shots.find((s) => s.id === p.id);
-  if (!entry) return { ok: false, error: 'That screenshot is gone.' };
-  try { fs.rmSync(entry.file, { force: true }); } catch (err) { /* file already gone */ }
-  shots = shots.filter((s) => s.id !== entry.id);
-  saveShots(); // a Remove must not leave a phantom row if the app quits right after
-  broadcastStore('screenshots');
-  return { ok: true };
-});
-ipcMain.handle('shot:discard', async (e, payload) => {
-  const id = payload && payload.id;
-  if (id) pendingShots.delete(id);
-  return { ok: true };
-});
-ipcMain.handle('shot:open', async (e, payload) => {
-  const st = stateFromEvent(e);
-  if (!st || !winAlive(st)) return { ok: false, error: 'No window to open into.' };
-  const entry = shots.find((s) => s.id === (payload && payload.id));
-  if (!entry || !entry.file) return { ok: false, error: 'That screenshot is gone.' };
-  createTab(st, pathToFileURL(entry.file).href);
-  return { ok: true };
-});
-ipcMain.handle('shot:reveal', async (e, payload) => {
-  const entry = shots.find((s) => s.id === (payload && payload.id));
-  if (!entry || !entry.file) return { ok: false, error: 'That screenshot is gone.' };
-  shell.showItemInFolder(entry.file);
-  return { ok: true };
-});
-
 // Internal page HTML is pure/static — the generated strings never depend on
 // request data (only view-source does) — so each page is built ONCE and kept
 // as the exact UTF-8 bytes the protocol will hand out. Serving is then a Map
@@ -9080,15 +8469,6 @@ function handleDaybreakRequest(request, ses) {
     // rides the query string and the bytes arrive over IPC after load —
     // so it is cached like every other internal page.
     case 'pdf': return serveInternalPage('pdf', pages.pdfViewerPage);
-    // The Screenshot app (1.6.0): capture the active page (visible area, the
-    // whole scrollable page, or the whole Daybreak window), edit it, keep it.
-    // Its HTML is pure — captures arrive over the shot:* IPC family, gallery
-    // images ride the gated shotimg route below.
-    case 'screenshot': return serveInternalPage('screenshot', pages.screenshotPage);
-    // The screenshots gallery's image route (1.6.0): serves ONLY the PNGs the
-    // screenshots index names — the name is matched against the store, never
-    // used as a path, so no URL can probe the filesystem.
-    case 'shotimg': return serveShotImage(request);
     // The reader's byte route (1.6.0): frame-hosted reader pages (inside a
     // swapped <iframe>) have no preload bridge and pull the document through
     // here instead of pdf:fetchSource. Session-scoped on purpose — the
@@ -9152,12 +8532,18 @@ app.whenReady().then(async () => {
   // assembly on the navigation path, which is part of what made internal
   // pages feel slower than a cached web page.
   // The build runs on the NEXT tick after the first window can show rather
-  // than synchronously inside ready: fifteen template assemblies sat on the
+  // than synchronously inside ready: twenty template assemblies sat on the
   // critical "click → first window" path, and none of them is needed before
   // the user has actually opened something. A miss still builds on demand,
   // so nothing degrades.
+  // The builds are CHUNKED one page per macrotask (setImmediate) instead of
+  // one long loop: twenty heavy template assemblies back-to-back read as a
+  // single long main-process task, which stalled IPC answers (tab switches,
+  // state pushes) for the whole batch right at startup. One page per turn
+  // keeps every inter-turn event answered; the whole set still finishes in
+  // the same handful of milliseconds of actual work.
   setTimeout(() => {
-    for (const [key, build] of [
+    const warmList = [
       ['newtab', pages.newTabPage],
       ['bookmarks', pages.bookmarksPage],
       ['history', pages.historyPage],
@@ -9177,9 +8563,13 @@ app.whenReady().then(async () => {
       ['currency', pages.currencyPage],
       ['translate', pages.translatePage],
       ['saved', pages.savedPagesPage],
-      ['pdf', pages.pdfViewerPage],
-      ['screenshot', pages.screenshotPage]
-    ]) serveInternalPage(key, build);
+      ['pdf', pages.pdfViewerPage]
+    ];
+    (function warmNext(i) {
+      if (i >= warmList.length) return;
+      try { serveInternalPage(warmList[i][0], warmList[i][1]); } catch (e) { /* a miss builds on demand */ }
+      setImmediate(() => warmNext(i + 1));
+    })(0);
   }, 0);
 
   // Check the OS credential store and decrypt the saved-login store once,
@@ -9237,6 +8627,9 @@ app.on('before-quit', () => {
   });
   saveJSON('history.json', history);
   saveJSON('downloads.json', downloads.filter((d) => !d.priv));
+  // The coalesced settings write flushes the same way — a quit right after
+  // flipping a toggle must not lose it.
+  flushSettingsSave();
   // The notes store flushes the same way — a quit right after typing must
   // not lose the last debounced autosave.
   saveJSON('notes.json', notesDocs);
@@ -13956,11 +13349,6 @@ ipcMain.handle('settings:set', (_e, partial) => {
   // 'light' (white default) or 'dark'. The document pages themselves keep
   // their own colors in both modes; only the surroundings change.
   if (!['light', 'dark'].includes(settings.pdfViewerTheme)) settings.pdfViewerTheme = 'light';
-  // Screenshot app prefs (1.6.0): gallery display mode (blocks/rows) and the
-  // "hide the Daybreak window while capturing" option (default ON — it is
-  // what makes the screen mode useful).
-  settings.screenshotView = settings.screenshotView === 'rows' ? 'rows' : 'blocks';
-  settings.screenshotHideWhileCapture = settings.screenshotHideWhileCapture !== false;
   saveSettings();
   refreshAdBlockSets();
   if (settings.adBlockEnabled !== adBlockWas) setAdBlockerActive();

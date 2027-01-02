@@ -23,10 +23,7 @@ about) served from a genuine registered `daybreak://` protocol, and private
 - `main.js` — main process: window and tab lifecycle (including tab
   groups), layout, ad blocker, downloads (with the turbo segmented
   multi-connection download engine and its probe, resume and sidecar
-  bookkeeping, plus the enterprise-grade layer: the download queue, the
-  total bandwidth limit, checksum verification, the min-free-space guard,
-  file pre-allocation and congestion-aware retries), bookmarks/history/
-  settings persistence, JSON export/import
+  bookkeeping), bookmarks/history/settings persistence, JSON export/import
   for bookmarks, history and passwords,
   the password manager, store-change broadcasts that keep the open
   internal pages in sync, the shared page store (cross-page state —
@@ -52,7 +49,7 @@ about) served from a genuine registered `daybreak://` protocol, and private
   process. Since 1.6.0 it also carries the lock/vault actions (state,
   set/remove password, unlock, lock-now), the shared currency rates
   table and the saved-pages (offline) actions
-- `pages.js` — HTML generators for the internal pages and apps: new tab (the Vivaldi-style widget board — Time, Weather, Currency, Translate, Recently visited, Recent notes, Tasks, Clipboard history and Frequently visited widgets, plus the page's own background picker: White, Aurora, Black or a custom uploaded picture), bookmarks, history, downloads,
+- `pages.js` — HTML generators for the internal pages and apps: new tab (the Vivaldi-style widget board — Time, Weather, Currency, Recently visited, Recent notes, Tasks, Clipboard history and Frequently visited widgets, plus the page's own background picker: White, Aurora, Black or a custom uploaded picture), bookmarks, history, downloads,
   ad blocker, passwords (with its vault-lock gate), clipboard history, settings, about, apps, notes,
   calendar, weather, time, tasks, currency, saved pages, the app-lock cover, performance, view source, error pages
 - `index.html` — the overlay UI itself: tab strip (with tab groups),
@@ -236,7 +233,7 @@ bookmark list on the right, like a desktop bookmark manager:
   bookmarked site renaming itself — re-renders the rail and the list
   without a manual reload.
 
-### New Tab widgets: Time, Weather, Currency, Translate, Recently visited, Recent notes, Tasks, Clipboard history
+### New Tab widgets: Time, Weather, Currency, Recently visited, Recent notes, Tasks, Clipboard history
 
 Under the search bar, the New Tab page carries a dashboard of widget
 cards (arranged by the user — see the widget board section below). The
@@ -305,17 +302,6 @@ list". Rows **drag to reorder**; the manual order and removals persist in
 the page again brings it back (which is the point of the widget). The
 list refreshes itself through the same store auto-sync the tiles use.
 
-**Translate.** The board's ninth card and the Translate app's mirror:
-Detect/from/to language pickers with a swap button, a small input, and
-the answer underneath with a `detected → target · provider · offline`
-stamp. It runs on the SAME main-process engine as the app — provider
-preference, offline history tier and all — so typing translates after
-the app's own debounce and Enter translates at once, with no private
-fetching and no polling. The language pair persists through the shared
-page store (`translateWidgetPrefs`); the target language seeds from the
-app's "Translate into" setting on first load, and the header and footer
-links open the full app.
-
 **Recent notes.** The Notes app's document list, newest first (up to six
 documents, title + how long ago it was edited). Clicking a row deep-links
 into the app — `daybreak://notes?doc=<id>` opens exactly that document —
@@ -348,10 +334,9 @@ app until "Clear completed".
 
 The New Tab page is a widget board in the Vivaldi shape: the search bar on
 top, and below it a grid of widget cards — **Time**, **Weather**,
-**Currency**, **Translate**, **Recently visited**, **Recent notes**,
-**Tasks**, **Clipboard history** and **Frequently visited** (see the
-section above and below) — that the user arranges. Every card is a
-first-class widget:
+**Recently visited**, **Recent notes**, **Tasks**, **Clipboard history**
+and **Frequently visited** (see the section above and below) — that the
+user arranges. Every card is a first-class widget:
 
 - **Drag to rearrange** — grab a card's header (the dotted handle in front
   of the title) and the whole card reorders live among the others; the
@@ -485,7 +470,7 @@ mechanism available to build a custom set of edge/corner handles.
 `bookmarks`, `history`, `downloads`, `passwords`, `settings`, `adblock`,
 `clipboard`, `about`, `apps`, `performance`, `weather`, `view-source`, `2FA`,
 plus the 1.6.0 additions `notes`, `calendar`, `time`, `tasks`, `currency`,
-`translate`, `saved`, `screenshot`, `pdf` and `lock`),
+`translate`, `saved`, `pdf` and `lock`),
 handled by `protocol.handle`
 in the main process — the same mechanism a browser uses for its own
 built-in pages, not a special-cased string inside a tab. The
@@ -827,7 +812,7 @@ The password itself is stored only as a random-salt scrypt hash
 (`lock.json`), compared in constant time; it is never written in
 plaintext anywhere, and every lock path re-checks that a password exists,
 so the browser can never lock itself into a state with no way back in.
-Removing the password (Change… → current password → empty) disarms both
+Removing the password (the Remove button next to Change…) disarms both
 switches with it.
 
 ### Saved pages: read the web offline
@@ -862,53 +847,6 @@ pair in one and the other follows. The widget itself is the board's
 eighth card — amount, from/to, the live result — movable, resizable and
 removable like every other widget.
 
-### Translate
-
-The Translate app (`daybreak://translate`, also in the Apps hub) turns
-text between 100+ languages over an engine that lives in the main
-process — the page calls one IPC and renders the answer, exactly the
-shape the Currency app uses for its rates. Online, the engine asks the
-PROVIDER the Settings card picks. **Auto** (the default) runs the
-built-in chain — the free Google translate endpoint (auto-detect
-included, no key, no quota) with MyMemory as the fallback for short
-texts — and **LibreTranslate** (with endpoint + API key fields, so a
-self-hosted instance works) and **DeepL** (key + Free/Pro pick; free
-`:fx` keys are detected automatically) are one pick away. The **Your
-providers** card below takes any translate-shaped REST endpoint: a URL
-template with `{text}` / `{from}` / `{to}` placeholders, GET or POST
-with a JSON body template, the JSON path of the answer (common shapes
-are detected when it is left empty), and an API key delivered in a
-header (name configurable) or the query string. Definitions are
-validated on both sides of the IPC, up to eight persist in
-`translate.json`, and a **Test** button runs one real request before
-anything is saved. The honesty rules: an explicitly chosen provider is
-asked ALONE — nothing is rerouted to another service behind your back —
-and every success is remembered in `translate.json`, which is the
-offline tier: when the connection is gone, anything translated before
-still translates, stamped "from history — offline", while a never-seen
-text renders an honest offline state instead of pretending. Results
-everywhere (app, widget, right-click card) carry the provider's name.
-
-The two-pane page carries a Detect-language source picker, a swap
-button, a 5,000 character counter, type-to-translate (a short pause
-after typing, or Ctrl+Enter, or the Translate button) and a Copy
-action; the Settings card holds **"Translate into"** — the automatic
-target language, which is the same one the right-click flow and the
-home widget use — plus the type-to-translate and history switches; and
-the History card lists everything translated, newest first, with Use /
-Remove per row, Clear all, live auto-sync and one entry per text+target
-so re-translating refreshes instead of duplicating. Selecting text
-anywhere and right-clicking adds **"Translate …"** to the page menu —
-since the 1.6.0 feedback round it answers IN PLACE: a small floating
-card appears right at the selection, positioned in document coordinates
-so it moves with the page as you scroll, shows "Translating…" until the
-same shared engine answers, then renders the translation with its
-language pair and provider stamp. **Copy** works in the card and
-**"Open in Translate"** hands the selection to the full app; outside-
-click, Escape, the × and a resize dismiss it. The app is also one click
-away in the three-dot menu (right under Apps), and the New Tab's
-Translate widget brings the same engine onto the home board.
-
 ### PDF reader
 
 PDF documents open in Daybreak's own reader (`daybreak://pdf`) instead of
@@ -936,42 +874,6 @@ moment the pointer tool returns, text selection works again. The address
 bar and tab strip still name the document itself, so bookmarking and
 history talk about the PDF, not the viewer plumbing.
 
-### Screenshot
-
-The Screenshot app (`daybreak://screenshot`, also in the Apps hub and the
-three-dot menu) captures, edits and keeps shots. Five capture modes over
-one engine: **Capture visible area** (what the page in front of you is
-showing right now), **Capture full page** (the whole scrollable page,
-rendered off-screen through the page's own debugger), **Capture a page…**
-(a picker listing every open page in the window — capture an individual
-web page even though it sits in the background; a suspended page is woken
-for the shot, never reloaded), **Capture screen** (the whole display the
-window sits on) and **Capture Daybreak window** (the browser's own frame —
-tab strip, toolbar and page — composited exactly as on screen). The
-**"Hide Daybreak while capturing"** option (on by default, remembered in
-settings) drops the window out of the way for the capture and brings it
-straight back, so a screen shot shows what is BEHIND the browser. Every
-capture opens the editor in a NEW tab, so the page being shot stays exactly
-where it was; Ctrl+Shift+S or the menu's "Take screenshot" grabs the active
-page from anywhere, and every capture is raced against a timeout with a
-compositor-level fallback — background, occluded and hidden views are
-capturable, and a failed capture is reported instead of hanging the button.
-
-The editor crops with an 8-handle drag box (cut margins so only what you
-want stays), draws with a pen (8 colors, three widths), a translucent
-highlighter and a stroke eraser, undoes/redoes the whole edit
-(Ctrl+Z / Ctrl+Shift+Z) and rotates 90° — strokes live in image
-coordinates, so crop and rotate remap them with the picture and every
-output is exactly what the canvas shows. Save keeps the flat PNG in the
-`Screenshots/` folder and indexes it in `screenshots.json`; Copy puts it
-on the clipboard; Discard throws it away. The History below the editor
-lists every shot ever saved — newest first, still there tomorrow — with
-**Blocks** (grid) or **Rows** (list) display, a search box, and
-rename / open / copy / reveal-in-folder / delete per shot (delete asks
-twice). Gallery images ride a gated `daybreak://shotimg` route that only
-ever serves files the index names, so no URL can probe the filesystem; the
-view preference persists in settings, and open galleries auto-sync live.
-
 ### Settings
 
 `daybreak://settings` is built like a desktop browser's settings home: a
@@ -979,12 +881,9 @@ fixed left navigation (a search box on top, then one link per section)
 next to the ACTIVE section's card. The page never scrolls top-to-bottom
 through the whole document — clicking a section shows only that section.
 
-- **Sections** — Appearance (theme, show bookmarks bar, a link to the New
-  Tab's own background picker), Search engine
+- **Sections** — Appearance (theme, show bookmarks bar), Search engine
   (Google / Bing / DuckDuckGo as a radio list), On startup (the homepage
-  opened at launch and for every new tab), Lock (the app lock, the
-  Passwords-page vault lock and the lock password — see "Lock Daybreak"
-  below), Downloads (open the downloads
+  opened at launch and for every new tab), Downloads (open the downloads
   page, clear the list), Privacy and security (ad & tracker blocking,
   delete browsing history, offer to save passwords, auto-fill passwords,
   a link to the Passwords page), Site settings (the permissions websites
@@ -1927,13 +1826,7 @@ downloads can never break. Stability rides on top of speed:
   watchdog's whole silence window), and every state flip — Finishing,
   Completed, Failed, Paused, held for the network — broadcasts to every
   window IMMEDIATELY instead of riding the debounced store write, so the
-  gap from 100% to Done is the file close, not a silence. The percent
-  itself is honest too: it is FLOORED, with one decimal inside the last
-  percent (a 99.4% tail used to round UP to a frozen-looking "100%" while
-  the final megabytes still crawled), and the endgame carve floor dropped
-  from 2 MB to 512 KB so the last pieces split and download on up to the
-  full connection budget instead of one throttled socket crawling the tail
-  alone.
+  gap from 100% to Done is the file close, not a silence.
 - **Failed shows fast when the internet dies** — the OS connectivity flag
   can stay "online" while the actual route is dead (router up, WAN down,
   a captive portal, a VPN tunnel that dropped inside a still-connected
@@ -1974,24 +1867,11 @@ controls without touching any of the correctness machinery above:
   the retry budget, resuming from the exact offsets the instant one probe
   gets a real answer. That is what shrank the "it reconnected, but I
   waited up to a minute for it to continue" gap down to about a second.
-- **Concurrent downloads share the host fairly (the host-share dial
-  governor)** — Chromium's stock HTTP/1.1 pool allows only 6 sockets per
-  host (the `max-connections-per-host` switch Daybreak sets is a
-  Bromite/ungoogled-chromium patch that stock builds silently ignore), and
-  the engine's whole connection budget used to queue INSIDE that pool,
-  served FIFO: a second download from the same host — its probe, its first
-  segments, even its native fallback — waited behind the first download's
-  entire queued pile and sat at 0% until the first one fully drained. The
-  engine now dials every ranged request through a per-engine slot gate
-  sized to its fair share (connections ÷ live engines on that host — a
-  download alone keeps the full budget and behaves exactly as before);
-  when a newcomer appears, the established engines shrink by dropping
-  their NEWEST — queued — requests first (live sockets keep streaming,
-  dropped requests re-dial from their own offsets with no retry-budget
-  burn and no backoff); and while a probe is pending on a host, every
-  engine there halves its share so the probe dials within a round trip.
-  Two downloads of one site now progress side by side instead of one
-  starving the other.
+- **The whole connection budget can actually dial** — Chromium's per-host
+  socket ceiling is raised to 32, so on HTTP/1.1 servers that throttle
+  each TCP stream the engine's parallel connections no longer queue
+  ten-deep behind the stock 6-socket pool; that idle queue was the real
+  speed cap on those hosts.
 - **Per-download diagnostics** — each row shows a dim line with the time
   to first byte, the probe duration, live/peak/average socket count,
   retries, stalls, dynamic splits and the slowest segment; the main
@@ -2002,82 +1882,20 @@ controls without touching any of the correctness machinery above:
   and add one connection every couple of seconds only while the total
   speed keeps climbing.
 
-**The enterprise-grade layer.** On top of everything above, 1.5.0 ports the
-control layer the serious open-source download managers (aria2, Free
-Download Manager, IDM, AB Download Manager) are known for — deliberately
-as a layer that never touches a single byte of the correctness machinery
-(resume, If-Range, the completion gate, the host-share governor), so the
-features Daybreak already ships keep behaving exactly as they did:
-
-- **A download queue** — "Max parallel downloads" in Download settings
-  caps how many downloads run at once (default: unlimited; 1–8 otherwise,
-  aria2's `--max-concurrent-downloads`). Beyond the cap a new download
-  parks as **Queued** — its item is paused before it writes a byte — and
-  the queue pump promotes waiters in start order the moment a slot frees
-  (a completion, a failure, a Pause or a Cancel all free slots within a
-  tick). A queued download's probe decision is recorded while it waits and
-  applied at promotion, so it starts instantly with no second round trip;
-  **Start now** jumps the queue on purpose, and the toolbar tray labels
-  queued rows too. The queue is soft for self-healing: an interrupted
-  download resuming on its own may momentarily exceed the limit, but a NEW
-  download never starts past it, and a queued row left by a restart
-  becomes an honest Failed row with a working Resume.
-- **A total bandwidth limit** — "Total bandwidth limit" caps ALL running
-  downloads COMBINED (aria2's `--max-overall-download-limit`, the IDM
-  Speed Limiter). The budget is split evenly between the running
-  downloads and rebalanced every 250 ms: a lone download gets the whole
-  cap, a newcomer's share flows back to the rest with no relaunch. Where
-  a per-download cap also exists, whichever is tighter wins. Turbo
-  downloads only — the native path is Electron's own streamer.
-- **Checksum verification** — a **Verify** button on every completed row
-  opens a strip where the publisher's digest is pasted: `sha-256=9f86…`,
-  `SHA256: 9f86…`, a bare hash (MD5/32, SHA-1/40, SHA-256/64, SHA-512/128
-  hex digits are recognized by length), or even a `<digest>  <filename>`
-  line from a SHA256SUMS-style checksums file. The file is hashed
-  streaming in 16 MB windows — a multi-GB verification never blocks the
-  main process — the row reads "Verifying…" meanwhile, and the verdict
-  (**Checksum verified** in the accent color, or **CHECKSUM MISMATCH — do
-  not trust this copy** in red) is recorded on the entry permanently.
-- **A min-free-space guard** — a download whose remaining bytes do not
-  fit on the target disk (plus a 16 MB working margin) fails at START
-  with the reason on the row instead of dying mid-stream minutes later
-  (the aria2 free-space check). Both engines check: the turbo engine at
-  every launch, the native path before its item streams. A full disk
-  settles as Failed immediately — no auto-resume ladder burns retries
-  against a disk that will not heal itself; free space, then Continue or
-  Retry.
-- **File pre-allocation** — the file occupies its full size before the
-  first byte is written (aria2's `--file-allocation=trunc`): no
-  fragmentation from N parallel positional writers, disk-full surfaces
-  immediately, and the size in the file manager is honest from the first
-  second. The received counters — never the file size — remain the truth
-  of what is valid, so the pre-allocated hole is never mistaken for
-  progress.
-- **Congestion-aware retries** — HTTP 429 (rate limit) and the 5xx
-  gateway family (502/503/504) are transient, not fatal: the segment
-  re-requests from its own offset inside the existing retry budget, and
-  the server's `Retry-After` hint steers the backoff (capped at 60 s so a
-  hostile header cannot park a download forever). Real refusals
-  (401/403/404 and friends) stay fatal exactly as before.
-
 The **Download settings section** on the Downloads page
 (`daybreak://downloads`) holds the whole configuration where downloads
 live: the Turbo master switch, the parallel connections per download
-(1–32), the experimental connection ramp-up switch (default off), the
+(1–16), the experimental connection ramp-up switch (default off), the
 split threshold (files below 1/2/5/10/20 MB use one
 connection — splitting tiny files costs more than it saves), the
 auto-retry attempts (3/8/16/30), the speed limit (Unlimited up to
 10 MB/s — a cap over one download's connections combined, applied with a
-smooth token bucket rather than abrupt drops), the **max parallel
-downloads** (the queue, Unlimited up to 8 at a time), the **total
-bandwidth limit** (all running downloads combined, Unlimited up to
-100 MB/s), and the save Location (Change… / Use default). Every value
-reads live from the settings store — a change applies to the next
-download without a restart — and the Turbo-dependent rows dim while
-Turbo is off. Running rows on the page and in the tray show percentage,
-a smoothed bytes/s speed, the active connection count and an ETA; queued
-rows read **Queued** with Start now; completed rows carry the Verify
-action and, once run, the checksum verdict.
+smooth token bucket rather than abrupt drops), and the save Location
+(Change… / Use default). Every value reads live from the settings store —
+a change applies to the next download without a restart — and the
+dependent rows dim while Turbo is off. Running rows on the page and in
+the tray show percentage, a smoothed bytes/s speed, the active connection
+count and an ETA.
 
 ### Ad blocking
 
@@ -2453,21 +2271,11 @@ pages.js                   → generators for the daybreak:// pages (incl.
                              error pages, the bookmarks manager with its
                              folder rail, the passwords manager with its
                              vault folders, the New Tab's widget board
-                             (eight widgets, drag / remove / add / half-full
+                             (five widgets, drag / remove / add / half-full
                              sizing), and Settings with its Site
                              settings section) + the store-sync wiring +
                              APPS hub
 2FA.html                   → self-contained TOTP authenticator app
-docs.html                  → the hostable single-file documentation page:
-                             the complete 1.6.0 docs (features, download
-                             engine, Memory Saver and its no-reload rule,
-                             locks, apps, shortcuts, daybreak:// map,
-                             performance, data files, FAQ, versions) with
-                             zero external assets — upload it anywhere
-test/download-queue-test.js   → the download engine's queue / bandwidth
-                             governor checks (node test/download-queue-test.js)
-test/download-verify-test.js  → the download engine's checksum / resume
-                             verification checks (node test/download-verify-test.js)
 test/preflight.js         → the runnable automated pre-flight (section 0
                              of CHECKLIST.md): node test/preflight.js
 ```

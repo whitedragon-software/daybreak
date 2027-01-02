@@ -693,31 +693,7 @@ check(/lastViewSource\.url \|\| ''/.test(mainSrc) && /\.searchParams\.get\('src'
 // tab-preload: settings-page site rule setters bridged
 check(tabPreloadSrc.includes('setSiteTheme') && tabPreloadSrc.includes('setSiteImages'), 'tab-preload: setSiteTheme + setSiteImages bridged for Site settings');
 
-// ---- S1. the Screenshot app (daybreak://screenshot, 1.6.0) ---------------
-section('S1  the Screenshot app — capture, editor, history');
-check(pagesSrc.includes('function screenshotPage()'), 'pages: the screenshotPage builder exists');
-check(mainSrc.includes("case 'screenshot': return serveInternalPage('screenshot', pages.screenshotPage)"), 'main: daybreak://screenshot is a served internal page');
-check(mainSrc.includes("case 'shotimg': return serveShotImage(request)"), 'main: daybreak://shotimg image route exists');
-check(mainSrc.includes("['screenshot', pages.screenshotPage]"), 'main: the screenshot page joins the warm internal-page cache');
-check(mainSrc.includes("ipcMain.handle('shot:take'") && mainSrc.includes("ipcMain.handle('shot:pending'") && mainSrc.includes("ipcMain.handle('shot:save'") && mainSrc.includes("ipcMain.handle('shot:copy'") && mainSrc.includes("ipcMain.handle('shot:list'") && mainSrc.includes("ipcMain.handle('shot:rename'") && mainSrc.includes("ipcMain.handle('shot:delete'") && mainSrc.includes("ipcMain.handle('shot:discard'") && mainSrc.includes("ipcMain.handle('shot:open'") && mainSrc.includes("ipcMain.handle('shot:reveal'"), 'main: the full shot:* IPC family is registered');
-check(mainSrc.includes('function captureFullPage(wc)') && mainSrc.includes('captureBeyondViewport: true'), 'main: full-page capture rides the debugger (captureBeyondViewport)');
-check(mainSrc.includes('async function captureWindowComposite(st, view)') && mainSrc.includes('st.overlay.webContents.capturePage()'), 'main: whole-window capture composites chrome + page');
-check(mainSrc.includes('function captureViewAtFullSize(st, view)') && mainSrc.includes('view.setBounds(old)'), 'main: background views are captured at full size with bounds restored');
-check(mainSrc.includes('function serveShotImage(request)') && mainSrc.includes('shotEntryByName(name)'), 'main: the shotimg route serves ONLY files the screenshots index names');
-check(mainSrc.includes("loadJSON('screenshots.json', [])") && mainSrc.includes("'Screenshots'"), 'main: shots persist in Screenshots/ + screenshots.json');
-check(mainSrc.includes('function takeScreenshot(st, tab, mode, hideWindow)') && mainSrc.includes("createTab(st, 'daybreak://screenshot?edit='"), 'main: capture opens the editor in a NEW tab (the page stays put)');
-check(mainSrc.includes('function resolveShotSource(st, sender)') && mainSrc.includes('st.lastWebTabId'), 'main: app-page captures shoot the last web page, not the app itself');
-check(mainSrc.includes("input.shift && input.key.toLowerCase() === 's'"), 'main: Ctrl+Shift+S takes a screenshot');
-check(tabPreloadSrc.includes('shotCapture') && tabPreloadSrc.includes('shotSave') && tabPreloadSrc.includes('shotRename') && tabPreloadSrc.includes('shotList'), 'tab-preload: the shot:* bridge exists for internal pages');
-check(preloadSrc.includes('takeScreenshot'), 'preload: the chrome bridge can trigger a capture (three-dot menu)');
-check(indexSrc.includes('id="menuScreenshot"') && indexSrc.includes("menuScreenshot').addEventListener"), 'index: "Take screenshot" sits in the three-dot menu');
-check(pagesSrc.includes("id: 'screenshot'") && pagesSrc.includes('url: \'daybreak://screenshot\''), 'pages: Screenshot is listed in the Apps hub');
-check(pagesSrc.includes("id=\"capVisible\"") && pagesSrc.includes("id=\"capFull\"") && pagesSrc.includes("id=\"capWindow\""), 'pages: three capture modes on the app page');
-check(pagesSrc.includes('id="cropBox"') && pagesSrc.includes('tCropApply'), 'pages: the editor has the crop tool with apply/cancel');
-check(pagesSrc.includes("class=\"sp-tool on\" id=\"tPen\"") && pagesSrc.includes('id="tHl"') && pagesSrc.includes('id="tEr"') && pagesSrc.includes('id="tUndo"') && pagesSrc.includes('id="tRedo"') && pagesSrc.includes('id="tRot"'), 'pages: pen / highlighter / eraser / undo / redo / rotate in the editor');
-check(pagesSrc.includes('id="vmBlocks"') && pagesSrc.includes('id="vmRows"') && pagesSrc.includes('screenshotView'), 'pages: Blocks/Rows gallery toggle persists via settings');
-check(pagesSrc.includes('data-rename') && pagesSrc.includes('shotRename(id, v)'), 'pages: screenshots are renamable from the gallery');
-check(pagesSrc.includes('daybreak://shotimg?name=') && pagesSrc.includes('onStoreChanged'), 'pages: gallery images ride the gated route and auto-sync on store changes');
+// ---- S1. the Screenshot app is GONE (abandoned: capture never worked) ----,section('S1  the Screenshot app is fully removed (abandoned in the 1.6.0 final round)');,check(!pagesSrc.includes('screenshotPage'), 'pages: no screenshotPage builder remains');,check(!pagesSrc.includes('daybreak://screenshot') && !pagesSrc.includes("id: 'screenshot'"), 'pages: no screenshot app entry or URL remains');,check(!mainSrc.includes("ipcMain.handle('shot:"), 'main: the shot:* IPC family is gone');,check(!mainSrc.includes('desktopCapturer'), 'main: desktopCapturer is no longer imported');,check(!mainSrc.includes('daybreak://shotimg') && !mainSrc.includes('serveShotImage'), 'main: the shotimg image route is gone');,check(!mainSrc.includes("case 'screenshot'"), 'main: no daybreak://screenshot protocol case');,check(!mainSrc.includes('takeScreenshot'), 'main: no takeScreenshot entry point remains');,check(!mainSrc.includes("input.shift && input.key.toLowerCase() === 's'"), 'main: the Ctrl+Shift+S capture shortcut is gone');,check(!mainSrc.includes('screenshotView') && !mainSrc.includes('screenshotHideWhileCapture'), 'main: the screenshot settings defaults are gone');,check(!mainSrc.includes('screenshots.json') && !mainSrc.includes("'Screenshots'"), 'main: no screenshots store or folder remains');,check(!indexSrc.includes('menuScreenshot'), 'index: no "Take screenshot" menu item or handler');,check(!preloadSrc.includes('takeScreenshot') && !preloadSrc.includes("invoke('shot:"), 'preload: the chrome screenshot bridge is gone');,check(!tabPreloadSrc.includes('shotCapture') && !tabPreloadSrc.includes("invoke('shot:"), 'tab-preload: the shot:* bridge is gone');,check(!fs.existsSync(path.join(ROOT, 'test', 'screenshot-engine-test.js')), 'test: the screenshot engine test file is deleted');
 
 // ---- S2. the PDF reader pen set + edge-to-edge pages ---------------------
 section('S2  PDF reader — pen set + full-width pages');
@@ -745,17 +721,7 @@ check(pagesSrc.includes("scale: ACTUAL, rotation: totalRot"), 'pdf print: pages 
 check(pagesSrc.includes("addEventListener('afterprint'"), 'pdf print: the sheet is torn down on afterprint (raster memory is bounded)');
 check(pagesSrc.includes("e.key.toLowerCase() === 'p'"), 'pdf print: Ctrl+P prints from the reader');
 
-// Apps hub: designed icons + the app shell (Back to apps only)
-check(pagesSrc.includes('app-card-ic') && pagesSrc.includes('app.tint') && pagesSrc.includes('app.fg'), 'apps hub: every app tile renders its own icon in its tint');
-check(pagesSrc.includes("icon: '<svg viewBox=\"0 0 24 24\"") && pagesSrc.split('icon: \'<svg').length - 1 >= 11, 'apps hub: designed icons ship for all 11 apps');
-check(pagesSrc.includes("opts.app") && pagesSrc.includes('pn-back') && pagesSrc.includes('Back to apps'), 'apps shell: the app rail carries ONLY the Back to apps link');
-for (const app of ['Time', 'Tasks', 'Currency', 'Saved pages', 'Translate', 'Clipboard']) {
-  check(pagesSrc.includes("title: '" + app + "', active: 'apps', app: true") || pagesSrc.includes("title: '" + app + "', active: '', app: true"), 'apps shell: ' + app + ' runs the app shell');
-}
-check(pagesSrc.includes('id="spBack"') && pagesSrc.includes('href="daybreak://apps"'), 'apps shell: the Screenshot page carries a back-to-apps link');
-check(pagesSrc.includes('wx-chipbtn" href="daybreak://apps"'), 'apps shell: the Weather page carries a back-to-apps link');
-const twoFaSrc = read('2FA.html') || '';
-check(twoFaSrc.includes('class="backapps"') && twoFaSrc.includes('daybreak://apps'), 'apps shell: the Authenticator page carries a back-to-apps link');
+// Apps hub: designed icons + the standalone app shell (no browser nav),check(pagesSrc.includes('app-card-ic') && pagesSrc.includes('app.tint') && pagesSrc.includes('app.fg'), 'apps hub: every app tile renders its own icon in its tint');,check(pagesSrc.includes("icon: '<svg viewBox=\"0 0 24 24\"") && pagesSrc.split("icon: '<svg").length - 1 >= 10, 'apps hub: designed icons ship for all 10 apps');,check(pagesSrc.includes('function appShell(') && pagesSrc.includes('class="app-top"') && pagesSrc.includes('app-home'), 'apps shell: the app frame has a floating top bar with an Apps home chip');,check(pagesSrc.includes('<a class="app-home" href="daybreak://apps"'), 'apps shell: the ONLY in-shell navigation is the Apps home chip');,for (const app of ['Time', 'Tasks', 'Currency', 'Saved pages', 'Translate', 'Clipboard history']) {,  check(pagesSrc.includes("name: '" + app + "',"), 'apps shell: ' + app + ' renders on the app frame');,},check(!pagesSrc.includes("panelShell({ title: 'Apps'"), 'apps hub: the hub itself is NOT on the settings-style panel skeleton (no Daybreak nav rail beside Apps)');,check(pagesSrc.includes('app-search') && pagesSrc.includes('hub-title') && pagesSrc.includes('apps-grid'), 'apps hub: hero headline + search pill + tile grid');,check(pagesSrc.includes('app-card-go') && pagesSrc.includes('.app-card:hover'), 'apps hub: tiles carry an Open affordance and a hover treatment');,check(pagesSrc.includes('1.6.0 app-grade reskin') && pagesSrc.includes('wx-hero::before'), 'weather: the app-grade hero reskin is present');,check(pagesSrc.includes('wx-chipbtn" href="daybreak://apps"'), 'apps shell: the Weather page carries a back-to-apps link');,const twoFaSrc = read('2FA.html') || '';,check(twoFaSrc.includes('class="backapps"') && twoFaSrc.includes('daybreak://apps'), 'apps shell: the Authenticator page carries a back-to-apps link');
 
 // Bookmarks: folder chips drag-reorder
 check(mainSrc.includes("ipcMain.on('folders:reorder'"), 'main: folders:reorder persists the folder order');

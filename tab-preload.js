@@ -805,24 +805,6 @@ if (window.location.protocol === 'daybreak:') {
     pdfAnnLoad: (key) => ipcRenderer.invoke('pdf:annLoad', { key }),
     pdfAnnSave: (key, pages) => ipcRenderer.invoke('pdf:annSave', { key, pages }),
 
-    // The Screenshot app (daybreak://screenshot): capture, edit and keep
-    // screenshots. shotCapture names the capture mode ('visible' | 'full' |
-    // 'window' | 'screen'); extra carries the page picker's explicit tab id
-    // (capture THAT page even though it sits in the background) and the
-    // hide-while-capturing option. Gallery images are <img> URLs on the gated
-    // daybreak://shotimg route, not IPC.
-    shotCapture: (mode, extra) => ipcRenderer.invoke('shot:take', { mode: mode || 'visible', tabId: (extra && extra.tabId) || '', hideWindow: extra ? extra.hideWindow : undefined }),
-    shotTabs: () => ipcRenderer.invoke('shot:tabs'),
-    shotPending: (id) => ipcRenderer.invoke('shot:pending', { id }),
-    shotSave: (payload) => ipcRenderer.invoke('shot:save', payload),
-    shotCopy: (png) => ipcRenderer.invoke('shot:copy', { png }),
-    shotList: () => ipcRenderer.invoke('shot:list'),
-    shotRename: (id, title) => ipcRenderer.invoke('shot:rename', { id, title }),
-    shotDelete: (id) => ipcRenderer.invoke('shot:delete', { id }),
-    shotDiscard: (id) => ipcRenderer.invoke('shot:discard', { id }),
-    shotOpen: (id) => ipcRenderer.invoke('shot:open', { id }),
-    shotReveal: (id) => ipcRenderer.invoke('shot:reveal', { id }),
-
     // Error pages (daybreak://error): retry the failed URL, or — only after
     // the user explicitly clicked through the certificate warning — accept
     // the certificate for that host and load again. The main process
